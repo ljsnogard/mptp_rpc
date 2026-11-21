@@ -18,11 +18,14 @@ mod session;
 
 pub mod config;
 
-pub use crate::error_::ClientError;
 pub use client_::MptpClient;
 pub use method_::{RequestBuilder, Response};
 pub use prep_ctx_::ClientPrepCtx;
 pub use session::{
-    IntoRespSuffixAsync, MptpSession, RequestSuffixFinishAsync, RequestSuffixStream,
-    RequestSuffixWriteAsync, RequestSuffixWriter, RespBodyError, RespBodyRead, RespSuffixRead,
+    BytesBody, ChunkedBody, IntoRespSuffixAsync, MptpSession, NilBody, NoSuffix, ReadyMayCancel,
+    RequestSuffixFinishAsync, RequestSuffixStream, RequestSuffixWriteAsync, RequestSuffixWriter,
+    RespBodyError, RespBodyRead, RespSuffixRead, SendRequestAsync, SizedBody, Suffix, TrBodySend,
+    TrSuffixSend,
 };
+
+pub use crate::error_::ClientError;

@@ -1,7 +1,7 @@
 //! 请求级 arena future：把 future 放进请求级 allocator，并在轮询时保持其位置固定。
 //!
 //! 直接用 `Pin<Box<dyn Future, &A>>` 在当前 nightly 上会要求 `A: StaticAllocator`；
-//! 而 [`RequestAlloc`] 的析构**会**让分配块失效，因此不能虚假实现
+//! 而请求级 `BumpListAlloc` 的析构**会**让分配块失效，因此不能虚假实现
 //! `StaticAllocator`。本模块用一个自定义 [`ArenaFuture`] 绕开这个约束：
 //!
 //! - 内层是普通的 `Box<dyn Future, ArenaBoxAlloc>`（不需要 `Pin`）；
@@ -19,7 +19,7 @@
 //! # 两个生命周期
 //!
 //! `'f` 是 future 自身的生命周期（它捕获的借用），`'a` 是请求级 arena 的生命周期。
-//! allocator 值里带着 `RequestAlloc<'a>`，所以 `'a: 'f`；把两者写进类型而不是擦除，
+//! allocator 值里带着 `BumpListAlloc`，所以 `'a: 'f`；把两者写进类型而不是擦除，
 //! 是为了不把 arena 句柄偷偷延长成 `'static`。
 //!
 //! # `arena_`: request-scoped arena futures
@@ -39,24 +39,24 @@ use core::{
     task::{Context, Poll},
 };
 
-use mptp_smux::RequestAlloc;
+use mptp_smux::BumpListAlloc;
 
 /// 请求级 arena future 的内部 allocator：正常走 arena，超大块回退 [`Global`]。
-enum ArenaBoxAlloc<'a> {
+enum ArenaBoxAlloc {
     /// 分配在请求级 arena 里。
-    Arena(RequestAlloc<'a>),
+    Arena(BumpListAlloc),
 
     /// 单块超过 arena 页容量时的兜底。
     Global,
 }
 
 // SAFETY: `allocate` / `deallocate` 都转发给同一个变体所表示的 allocator；`Box` 按值
-// 保存本枚举，因此 `deallocate` 看到的变体与分配时一致。`RequestAlloc` 与 `Global` 都
+// 保存本枚举，因此 `deallocate` 看到的变体与分配时一致。`BumpListAlloc` 与 `Global` 都
 // 满足 `Allocator` 契约。
-unsafe impl<'a> Allocator for ArenaBoxAlloc<'a> {
+unsafe impl Allocator for ArenaBoxAlloc {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         match self {
-            Self::Arena(arena) => <RequestAlloc<'a> as Allocator>::allocate(arena, layout),
+            Self::Arena(arena) => <BumpListAlloc as Allocator>::allocate(arena, layout),
             Self::Global => Global.allocate(layout),
         }
     }
@@ -65,7 +65,7 @@ unsafe impl<'a> Allocator for ArenaBoxAlloc<'a> {
         match self {
             Self::Arena(arena) => {
                 // SAFETY: 调用方保证 ptr/layout 来自本 allocator；变体与分配时相同。
-                unsafe { <RequestAlloc<'a> as Allocator>::deallocate(arena, ptr, layout) }
+                unsafe { <BumpListAlloc as Allocator>::deallocate(arena, ptr, layout) }
             }
             Self::Global => {
                 // SAFETY: 调用方保证 ptr/layout 来自本 allocator；变体与分配时相同。
@@ -78,12 +78,12 @@ unsafe impl<'a> Allocator for ArenaBoxAlloc<'a> {
 /// 分配在请求级 arena（或超大块时的 [`Global`]）上的类型擦除 future。
 ///
 /// `'f` 是内层 future 的生命周期，`'a` 是请求级 arena 的生命周期。
-pub struct ArenaFuture<'f, 'a, O> {
+pub struct ArenaFuture<'f, O> {
     /// 内层 future；盒子本身移动不会移动堆上的 future。
-    inner_: Box<dyn Future<Output = O> + 'f, ArenaBoxAlloc<'a>>,
+    inner_: Box<dyn Future<Output = O> + 'f, ArenaBoxAlloc>,
 }
 
-impl<O> Future for ArenaFuture<'_, '_, O> {
+impl<O> Future for ArenaFuture<'_, O> {
     type Output = O;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<O> {
@@ -99,14 +99,14 @@ impl<O> Future for ArenaFuture<'_, '_, O> {
 }
 
 /// 选择这次装箱使用的 allocator：先探测 arena 能否放下一个这样的块。
-fn select_alloc_<'a>(arena: RequestAlloc<'a>, layout: Layout) -> ArenaBoxAlloc<'a> {
+fn select_alloc_(arena: BumpListAlloc, layout: Layout) -> ArenaBoxAlloc {
     // SAFETY: 探测得到的块立即按同一 layout 归还；没有读取或移动未初始化内存。
-    let probe = <RequestAlloc<'a> as Allocator>::allocate(&arena, layout);
+    let probe = <BumpListAlloc as Allocator>::allocate(&arena, layout);
     match probe {
         Result::Ok(block) => {
             let ptr = block.cast::<u8>();
             // SAFETY: ptr/layout 来自上面同一次分配，且尚未交给其它人。
-            unsafe { <RequestAlloc<'a> as Allocator>::deallocate(&arena, ptr, layout) };
+            unsafe { <BumpListAlloc as Allocator>::deallocate(&arena, ptr, layout) };
             ArenaBoxAlloc::Arena(arena)
         }
         Result::Err(_) => ArenaBoxAlloc::Global,
@@ -116,13 +116,12 @@ fn select_alloc_<'a>(arena: RequestAlloc<'a>, layout: Layout) -> ArenaBoxAlloc<'
 /// 把 `fut` 分配进 `arena`，返回一个可在原地轮询的 [`ArenaFuture`]。
 ///
 /// 单块超过 arena 页容量时回退到 [`Global`]；见模块文档。
-pub fn arena_future_<'f, 'a, F, O>(arena: RequestAlloc<'a>, fut: F) -> ArenaFuture<'f, 'a, O>
+pub fn arena_future_<'f, F, O>(arena: BumpListAlloc, fut: F) -> ArenaFuture<'f, O>
 where
     F: Future<Output = O> + 'f,
-    'a: 'f,
 {
     let alloc = select_alloc_(arena, Layout::new::<F>());
-    let boxed: Box<F, ArenaBoxAlloc<'a>> = Box::new_in(fut, alloc);
+    let boxed: Box<F, ArenaBoxAlloc> = Box::new_in(fut, alloc);
     let (raw, alloc) = Box::into_raw_with_allocator(boxed);
     let raw: *mut (dyn Future<Output = O> + 'f) = raw;
     // SAFETY: `raw` 仍指向同一个 arena box，只是把 `*mut F` 拓宽成 `*mut dyn Future`；

@@ -102,15 +102,14 @@ impl<C> TrMiddleware<C> for TypeCheckMiddleware_
 where
     C: TrConfig + 'static,
 {
-    fn call<'x, 'f, 'a>(
+    fn call<'x, 'f>(
         &'x self,
         endpoint: &'x Endpoint<C>,
-        ctx: &'x mut MptpContext<'f, 'a, C>,
-        next: &'x mut NextFn<'x, 'f, 'a, C>,
-    ) -> MiddlewareFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C>,
+        next: &'x mut NextFn<'x, 'f, C>,
+    ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         let method = ctx.method();
@@ -138,10 +137,9 @@ where
     C: TrConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
 {
-    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, 'a, C>) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -169,10 +167,9 @@ where
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     ChannelTx<C>: TrBuffWrite<u8>,
 {
-    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, 'a, C>) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -205,10 +202,9 @@ where
     C: TrConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
 {
-    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, 'a, C>) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -240,10 +236,9 @@ impl<C> TrEndpointHandler<C> for FallbackHandler_
 where
     C: TrConfig + 'static,
 {
-    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, 'a, C>) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -381,7 +376,7 @@ fn main() {
     println!("[handler] 打开 response suffix，写 Snapshot + MessagePosted");
     println!("[A] 每 take 一条；handler finish 后 A 看到流结束");
 
-    let mut wrong_accept = headers.clone();
+    let mut wrong_accept = headers.realloc_in(Global);
     rpc_core_v1::serving::write_accept(
         &mut wrong_accept,
         rpc_core_v1::serving::AcceptType::new(
@@ -395,7 +390,7 @@ fn main() {
         rejection.status().inner()
     );
 
-    let mut wrong_direction = headers.clone();
+    let mut wrong_direction = headers.realloc_in(Global);
     rpc_core_v1::serving::write_data_type_id(
         &mut wrong_direction,
         DataTypeId::new(0x3002u64).unwrap(),

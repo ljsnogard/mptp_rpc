@@ -29,11 +29,7 @@
 //! numeric-or-textual; values are either numbers or a two-element MessagePack array
 //! `[type_id(u32), bin]`. Every string / byte container is allocated by `A: Allocator`.
 
-use alloc::{
-    boxed::Box,
-    collections::BTreeMap,
-    vec::Vec,
-};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{
     alloc::{Allocator, AllocatorClone},
     borrow::Borrow,
@@ -947,9 +943,7 @@ impl<A: AllocatorClone> Headers<A> {
     where
         K: Borrow<HeaderKey<A>>,
     {
-        self.map_
-            .remove_entry(key.borrow())
-            .map(|(_, val)| val)
+        self.map_.remove_entry(key.borrow()).map(|(_, val)| val)
     }
 }
 
@@ -1100,8 +1094,7 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
     where
         K: Borrow<Self::Key>,
     {
-        self.map_
-            .remove_entry(key.borrow())
+        self.map_.remove_entry(key.borrow())
     }
 }
 
@@ -1320,7 +1313,7 @@ mod tests_ {
         assert!(chunked.is_chunked());
         assert_eq!(chunked.body_size(), Option::None);
 
-        let mut both = chunked.clone();
+        let mut both = chunked.realloc_in(Global);
         both.set_num(StdHeaderKey::Body_Size, 8);
         assert!(both.is_chunked());
         assert_eq!(both.body_size(), Option::Some(8usize));
@@ -1443,11 +1436,11 @@ mod tests_ {
     /// 测试 `TrHeaders` 的按键查询与全量遍历都成立。
     /// Test that `TrHeaders` lookups and full iteration both work.
     ///
-    /// - 手段：写入一个数字头与一个对象头，先 `try_get_header`，再 `into_entries`。
+    /// - 手段：写入一个数字头与一个对象头，先 `try_get_header`，再用 `iter` 遍历。
     /// - 判断：两次查询命中写入的值；遍历得到两条，且每条对键与值都能 `Borrow`。
     ///
     /// - Means: store one numeric and one object header, look them up through
-    ///   `try_get_header`, then walk everything through `into_entries`.
+    ///   `try_get_header`, then walk everything through `iter`.
     /// - Verdict: both lookups hit, the walk yields two entries, and each entry borrows as
     ///   both key and value.
     #[test]
@@ -1464,17 +1457,19 @@ mod tests_ {
             Option::Some(&HeaderVal::from_num(1u16))
         );
 
-        let all: Vec<HeaderEntry<Global>> = headers.into_entries().collect();
+        let all: Vec<&HeaderVal<Global>> = headers.iter().map(|(_, val)| val).collect();
         assert_eq!(all.len(), 2usize);
-        let borrowed_key: &HeaderKey<Global> = all[0].borrow();
-        let borrowed_val: &HeaderVal<Global> = all[0].borrow();
-        assert!(matches!(
-            borrowed_key.as_u16_or_str(),
-            U16OrStr::U16(code)
-                if *code == u16::from(StdHeaderKey::Body_Type)
-                    || *code == u16::from(StdHeaderKey::Cookie)
-        ));
-        assert!(borrowed_val.as_num().is_some() || borrowed_val.type_id().is_some());
+        for borrowed_val in all {
+            assert!(borrowed_val.as_num().is_some() || borrowed_val.type_id().is_some());
+        }
+        for (borrowed_key, _) in headers.iter() {
+            assert!(matches!(
+                borrowed_key.as_u16_or_str(),
+                U16OrStr::U16(code)
+                    if *code == u16::from(StdHeaderKey::Body_Type)
+                        || *code == u16::from(StdHeaderKey::Cookie)
+            ));
+        }
     }
 
     /// 测试 `TrHeadersMut` 在空表与非空表上的回报符合契约。
@@ -1492,25 +1487,23 @@ mod tests_ {
     #[test]
     fn tr_headers_mut_reports_contract_() {
         let accept = std_key_(StdHeaderKey::Accept);
-        let headers = Headers::new_in(Global);
 
-        let added = headers
-            .clone()
-            .try_add_header(accept.clone(), |_| HeaderVal::from_num(1));
+        let mut headers = Headers::new_in(Global);
+        let added = headers.try_add_header(accept.clone(), |_| HeaderVal::from_num(1));
         assert!(added.is_ok(), "空表上添加应当成功");
-        assert_eq!(headers.clone().remove_header(accept.clone()), Option::None);
+
+        let mut empty = Headers::new_in(Global);
+        assert_eq!(empty.remove_header(accept.clone()), Option::None);
+
+        let mut empty = Headers::new_in(Global);
         assert_eq!(
-            headers
-                .clone()
-                .add_or_set_header(accept.clone(), HeaderVal::from_num(2)),
+            empty.add_or_set_header(accept.clone(), HeaderVal::from_num(2)),
             Option::None
         );
 
         let mut non_empty = Headers::new_in(Global);
         non_empty.set_num(StdHeaderKey::Accept, 1);
-        let duplicate = non_empty
-            .clone()
-            .try_add_header(accept.clone(), |_| HeaderVal::from_num(2));
+        let duplicate = non_empty.try_add_header(accept.clone(), |_| HeaderVal::from_num(2));
         assert!(
             matches!(duplicate, Result::Err(key) if key == accept),
             "已有键上重复添加必须交回冲突键"

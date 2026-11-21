@@ -17,6 +17,9 @@
 //
 // `MuxCfg` 也在其中：工厂实现者要写 `type Ctx<'a> = ClientPrepCtx<'a, MuxCfg<MyCfg>>`，
 // 拿不到它就写不出那个 GAT。
+use alloc::alloc::Global;
+use core::alloc::Allocator;
+
 pub use abs_mptp::client::config::{
     ChannelHandle, ChannelListener, ChannelRx, ChannelTx, Dock, DockBinding, MuxCfg, MuxConn,
     TrConfig as TrMptpClientConfig,
@@ -24,16 +27,19 @@ pub use abs_mptp::client::config::{
 
 use super::prep_ctx_::ClientPrepCtx;
 use crate::{
-    RequestAlloc,
+    BumpListAlloc,
     messaging::{RequestPrefix, ResponsePrefix},
     ring_prepare_::TrPrepFactory,
 };
 
-/// 本 crate 的请求前缀：location / 头表借用 per-request arena。
-pub type ReqPrefix<'a> = RequestPrefix<RequestAlloc<'a>>;
+/// 本 crate 的请求前缀：location / 头表由 per-request arena 分配。
+///
+/// `A` 是 arena 的底层分配器。前缀类型本身不借用任何生命周期：arena 句柄
+/// （`BumpListAlloc<A>`）由前缀 / 会话按值持有，谁最后一个 drop 谁释放页。
+pub type ReqPrefix<A = Global> = RequestPrefix<BumpListAlloc<A>>;
 
-/// 本 crate 的回复前缀：头表借用 per-request arena。
-pub type RespPrefix<'a> = ResponsePrefix<RequestAlloc<'a>>;
+/// 本 crate 的回复前缀：头表由同一个 per-request arena 分配。
+pub type RespPrefix<A = Global> = ResponsePrefix<BumpListAlloc<A>>;
 
 /// 一个 MPTP 客户端实现所需的**全部**配置。
 ///
@@ -42,14 +48,15 @@ pub type RespPrefix<'a> = ResponsePrefix<RequestAlloc<'a>>;
 /// 请求 / 回复前缀被钉成 [`crate::messaging`] 的具体类型：它们**就是** MPTP 的线格式，
 /// 不是使用者可以替换的「编码方式」。业务类型怎么序列化仍然是使用者自己的事；本 crate 只
 /// 负责把前缀按协议写出去、把对端的前缀读回来。
-pub trait TrConfig
+pub trait TrConfig<A = Global>
 where
     Self: 'static
         + Sized
         + for<'a> TrMptpClientConfig<
-            ReqPrefix<'a> = RequestPrefix<RequestAlloc<'a>>,
-            RespPrefix<'a> = ResponsePrefix<RequestAlloc<'a>>,
+            ReqPrefix<'a> = RequestPrefix<BumpListAlloc<A>>,
+            RespPrefix<'a> = ResponsePrefix<BumpListAlloc<A>>,
         >,
+    A: Allocator + Send,
 {
     /// 默认的 ring 准备**工厂类型**。
     ///
@@ -77,4 +84,4 @@ where
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
 /// 配置里声明的默认 ring 准备工厂类型。
-pub(crate) type DefaultPrepFactory<C> = <C as TrConfig>::DefaultPrepFactory;
+pub(crate) type DefaultPrepFactory<C, A = Global> = <C as TrConfig<A>>::DefaultPrepFactory;

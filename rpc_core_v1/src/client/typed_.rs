@@ -93,11 +93,12 @@ where
 
     // 从响应前缀核对 suffix codec 与 item 类型：对端返回 200 不代表类型契约成立。
     {
+        let alloc = client.new_request_alloc();
         let resp_headers = response
             .prefix()
             .headers()
-            .cloned()
-            .unwrap_or_else(|| Headers::new_in(client.new_request_alloc()));
+            .map(|headers| headers.realloc_in(alloc.clone()))
+            .unwrap_or_else(|| Headers::new_in(alloc));
         if let Result::Err(rejection) =
             validate_response_types(AccessMethod::Pull, &resp_headers, &info)
         {
@@ -131,8 +132,7 @@ pub fn open_push_async<'f, C, T>(
     client: &'f MptpClient<C>,
     path: &'static str,
     info: RpcDataTypeInfo,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedSlotFlux<'f, RequestSuffixStream<'f, C>, T>>>
-+ 'f
+) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedSlotFlux<'f, RequestSuffixStream<C>, T>>> + 'f
 where
     C: TrRpcClientConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
@@ -149,7 +149,7 @@ async fn open_push_async_<'f, C, T, K>(
     path: &'static str,
     info: RpcDataTypeInfo,
     cancel: K,
-) -> RpcResult<TypedSlotFlux<'f, RequestSuffixStream<'f, C>, T>>
+) -> RpcResult<TypedSlotFlux<'f, RequestSuffixStream<C>, T>>
 where
     C: TrRpcClientConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
@@ -179,7 +179,7 @@ where
 
 /// 非 `200` 时读出错误体并转成 [`RpcError::Remote`]。
 async fn ensure_ok_async_<'f, 'a, C, K>(
-    response: &'f mut Response<'a, C>,
+    response: &'f mut Response<C>,
     path: &'static str,
     cancel: K,
 ) -> RpcResult<()>

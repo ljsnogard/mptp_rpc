@@ -155,13 +155,9 @@ struct ScenePlanets {
 }
 
 impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for ScenePlanets {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -201,13 +197,12 @@ struct ScenePull {
 }
 
 impl<S, R> TrEndpointHandler<crate::scene::cfg_::ServingCfg, S, R> for ScenePull {
-    fn handle<'f, 'x, 'a>(
+    fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, crate::scene::cfg_::ServingCfg, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, crate::scene::cfg_::ServingCfg, S, R>,
+    ) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -245,7 +240,7 @@ const K_PULL_IDLE_HEARTBEAT: core::time::Duration = core::time::Duration::from_m
 /// `Pull /scene/planets/{id}`：先发 `Snapshot`，再持续写更新。
 async fn pull_async_<'f, 'a, K>(
     conn: &ConnectionCtx,
-    session: &'f mut ServingSession<'a, crate::scene::cfg_::ServingCfg>,
+    session: &'f mut ServingSession<crate::scene::cfg_::ServingCfg>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
@@ -278,7 +273,7 @@ where
         sub_id_: sub_id,
     };
 
-    let mut stream: SuffixStream<'_, '_, crate::scene::cfg_::ServingCfg> = session
+    let mut stream: SuffixStream<'_, crate::scene::cfg_::ServingCfg> = session
         .response(Status::Ok)
         .suffix_stream_async()
         .may_cancel_with(cancel.child_token())
@@ -327,7 +322,7 @@ where
 
 /// 写一条无体状态回复。
 async fn reply_status_async_<'f, 'a, C>(
-    session: &'f mut ServingSession<'a, C>,
+    session: &'f mut ServingSession<C>,
     status: Status,
 ) -> Result<(), ServeError>
 where
@@ -342,13 +337,9 @@ where
 struct SceneRoot;
 
 impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for SceneRoot {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {

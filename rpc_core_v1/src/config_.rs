@@ -194,12 +194,12 @@ where
     type SharedConn = Shared<TyConn, TyAllocCfg::SharedConnAlloc>;
 
     type ReqPrefix<'a>
-        = mptp_wire::RequestPrefix<mptp_smux::RequestAlloc<'a>>
+        = mptp_wire::RequestPrefix<mptp_smux::BumpListAlloc>
     where
         Self: 'a;
 
     type RespPrefix<'a>
-        = mptp_wire::ResponsePrefix<mptp_smux::RequestAlloc<'a>>
+        = mptp_wire::ResponsePrefix<mptp_smux::BumpListAlloc>
     where
         Self: 'a;
 }
@@ -268,22 +268,22 @@ where
     type MuxConn = TyConn;
 
     type ReqHeaders<'a>
-        = mptp_wire::Headers<mptp_smux::RequestAlloc<'a>>
+        = mptp_wire::Headers<mptp_smux::BumpListAlloc>
     where
         Self: 'a;
 
     type RespHeaders<'a>
-        = mptp_wire::Headers<mptp_smux::RequestAlloc<'a>>
+        = mptp_wire::Headers<mptp_smux::BumpListAlloc>
     where
         Self: 'a;
 
     type ReqPrefix<'a>
-        = mptp_wire::RequestPrefix<mptp_smux::RequestAlloc<'a>>
+        = mptp_wire::RequestPrefix<mptp_smux::BumpListAlloc>
     where
         Self: 'a;
 
     type RespPrefix<'a>
-        = mptp_wire::ResponsePrefix<mptp_smux::RequestAlloc<'a>>
+        = mptp_wire::ResponsePrefix<mptp_smux::BumpListAlloc>
     where
         Self: 'a;
 }

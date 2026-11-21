@@ -429,13 +429,12 @@ fn handler_impl_(
         where
             C: TrConfig,
         {
-            fn handle<'f, 'x, 'a>(
+            fn handle<'f, 'x>(
                 &'x self,
-                ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-            ) -> HandlerFuture<'x, 'a>
+                ctx: &'x mut MptpContext<'f, C, S, R>,
+            ) -> HandlerFuture<'x>
             where
                 'f: 'x,
-                'a: 'x,
             {
                 let arena = ctx.arena();
                 box_future_(arena, async move {
@@ -533,13 +532,12 @@ fn pull_handler_impl_(
     Result::Ok(quote! {
         #[doc(hidden)]
         impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for #handler_ident {
-            fn handle<'f, 'x, 'a>(
+            fn handle<'f, 'x>(
                 &'x self,
-                ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-            ) -> HandlerFuture<'x, 'a>
+                ctx: &'x mut MptpContext<'f, C, S, R>,
+            ) -> HandlerFuture<'x>
             where
                 'f: 'x,
-                'a: 'x,
             {
                 let arena = ctx.arena();
                 box_future_(arena, async move {
@@ -1207,14 +1205,13 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
             type CallTy_ = #call_ty;
 
             /// 一个业务结果写成 typed 200 或错误状态。
-            async fn write_result_<'f, 'a, C, T>(
-                session: &'f mut ServingSession<'a, C>,
+            async fn write_result_<'f, C, T>(
+                session: &'f mut ServingSession<C>,
                 info: &RpcDataTypeInfo,
                 result: RpcResult<T>,
             ) -> Result<(), ServeError>
             where
                 C: TrConfig,
-                'a: 'f,
                 T: TrEncodable,
             {
                 match result {
@@ -1249,13 +1246,12 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
             where
                 C: TrConfig + 'static,
             {
-                fn handle<'f, 'x, 'a>(
+                fn handle<'f, 'x>(
                     &'x self,
-                    ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-                ) -> HandlerFuture<'x, 'a>
+                    ctx: &'x mut MptpContext<'f, C, S, R>,
+                ) -> HandlerFuture<'x>
                 where
                     'f: 'x,
-                    'a: 'x,
                 {
                     let arena = ctx.arena();
                     box_future_(arena, async move {

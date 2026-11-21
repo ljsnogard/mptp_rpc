@@ -53,9 +53,8 @@ use super::{
     session::MptpSession,
 };
 use crate::{
-    RequestAlloc,
     error_::{ClientError, ProtocolError, TransportError},
-    messaging, new_request_alloc,
+    messaging,
     ring_prepare_::TrPrepFactory,
     x_deps::{abs_cancel, abs_mm, abs_smux, gen_mcf2},
 };
@@ -63,25 +62,26 @@ use crate::{
 /// 客户端持有的连接智能指针。
 type SharedConn<C> = <C as abs_mptp::client::config::TrConfig>::SharedConn;
 
-/// MPTP 客户端：持有共享连接与 per-request arena 的页大小。
+/// MPTP 客户端：持有共享连接与请求所用的 `BumpListAlloc`。
 ///
-/// 它只持有连接与页大小：**没有**本端垛口（每次由连接安排），**也没有**远端垛口
+/// 它只持有连接与 arena 句柄：**没有**本端垛口（每次由连接安排），**也没有**远端垛口
 /// （每次调用的实参或配置声明的缺省值）。于是同一个 `Client` 可以向任意垛口发起请求。
 ///
 /// # 内存作用域
 ///
-/// `MptpClient` **不**自己持有一份长期 arena。一次请求从 [`MptpClient::request`] 开始
-/// 创建**新的** per-request arena：它随请求前缀进入 `RequestBuilder`，最终由
-/// `MptpSession` 持有；请求结束（会话 drop）时整个 arena 随之释放。
+/// `MptpClient` 自己持有一份 arena 句柄。一次请求从 [`MptpClient::request`] 开始
+/// **克隆**一个句柄（只增加引用计数，不申请 Page）：它随请求前缀进入 `RequestBuilder`，
+/// 再由 builder 随请求一起交给 `MptpSession`；两者都 drop 后引用计数回到客户端持有的
+/// 那一份。
 pub struct MptpClient<C, A = Global>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
     A: Allocator + Send,
 {
     /// 共享连接。
     conn_: SharedConn<C>,
 
-    /// 所有 per-request arena 的 root；它的地址由 `Box` 固定。
+    /// 本客户端共享的 arena；句柄本身可以随客户端移动，arena 的地址稳定在初始化页里。
     bump_: BumpListAlloc<A>,
 }
 
@@ -101,72 +101,88 @@ where
     /// 构造客户端 root arena 时 panic。需要显式处理时用
     /// [`MptpClient::new_with_page_size`]。
     pub fn new(conn: SharedConn<C>) -> Self {
-        let bump = BumpListAlloc::new(PageSize::P2K)
-            .expect("PageSize::P2K 应当在当前平台受支持");
-        Self::new_in(conn, bump)
+        Self::new_with_page_size(conn, PageSize::P2K).expect("PageSize::P2K 应当在当前平台受支持")
+    }
+
+    /// 由共享连接与页大小构造客户端。
+    ///
+    /// # Errors
+    ///
+    /// 页大小在当前平台不受支持时返回 [`BumpListAllocError::UnsupportedPageSize`]。
+    pub fn new_with_page_size(
+        conn: SharedConn<C>,
+        page_size: PageSize,
+    ) -> Result<Self, BumpListAllocError> {
+        // 构造时立即申请初始化页；之后所有请求的分配都从这一片页池里走。
+        let bump_ = BumpListAlloc::new(page_size)?;
+        Result::Ok(MptpClient { conn_: conn, bump_ })
     }
 }
 
 impl<C, A> MptpClient<C, A>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
     A: Allocator + Send,
 {
-    pub const fn new_in(
-        conn: SharedConn<C>,
-        bump: BumpListAlloc<A>,
-    ) -> Self {
+    /// 由共享连接与现成的 root arena 构造客户端。
+    pub const fn new_in(conn: SharedConn<C>, bump: BumpListAlloc<A>) -> Self {
         MptpClient {
             conn_: conn,
             bump_: bump,
         }
     }
 
-    pub(crate) fn bump(&self) -> &BumpListAlloc<A> {
-        &self.bump_
+    /// 本客户端使用的页大小。
+    pub fn page_size(&self) -> PageSize {
+        self.bump_.page_size()
+    }
+
+    /// 为一次请求克隆一个 arena 句柄。
+    ///
+    /// `BumpListAlloc::clone` 只增加共享 Core 的引用计数，不申请 Page、也不复制底层
+    /// 分配器；builder / 会话各自持有一份，最后一次 drop 时整个 arena 才归还。请求内的
+    /// 分配因此与客户端共享同一片页池。
+    pub fn new_request_alloc(&self) -> BumpListAlloc<A> {
+        self.bump_.clone()
     }
 
     /// 统一入口：显式方法 + 位置。
-    pub fn request<'f>(
-        &'f self,
-        method: AccessMethod,
-        location: &str,
-    ) -> RequestBuilder<'f, C> {
-        let alloc = self.bump().clone();
+    pub fn request<'a>(&'a self, method: AccessMethod, location: &str) -> RequestBuilder<'a, C, A> {
+        let alloc_ = self.new_request_alloc();
         RequestBuilder::new_(
             self,
-            messaging::RequestPrefix::new_in(method, location, alloc),
+            messaging::RequestPrefix::new_in(method, location, alloc_.clone()),
             alloc_,
         )
     }
 
     /// `Head`：查看资源元信息；回复不应有体。
-    pub fn head<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn head<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::Head, location)
     }
 
     /// `View`：查看资源内容；请求通常无体，回复通常有体。
-    pub fn view<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn view<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::View, location)
     }
 
     /// `Post`：上传资源；请求通常有体。
-    pub fn post<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn post<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::Post, location)
     }
 
     /// `Drop`：删除资源；请求与回复都不应有体。
-    pub fn drop<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn drop<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::Drop, location)
     }
 
     /// `Push`：向资源端推送流式数据；请求后缀流必需。
-    pub fn push<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn push<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::Push, location)
     }
 
     /// `Pull`：从资源端拉取流式数据；回复后缀流由服务端写。
-    pub fn pull<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn pull<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::Pull, location)
     }
 
@@ -174,15 +190,15 @@ where
     ///
     /// 名字取 `invoke` 而不是 `call`，避免与 RPC 层 `TrRpcClientExt::call::<I>()` 的
     /// 固有方法同名——固有方法会遮蔽扩展 trait 方法，改名是唯一不破坏后者的办法。
-    pub fn invoke<'a>(&'a self, location: &str) -> RequestBuilder<'a, C> {
+    pub fn invoke<'a>(&'a self, location: &str) -> RequestBuilder<'a, C, A> {
         self.request(AccessMethod::Call, location)
     }
 
     /// escape hatch：完全自定义前缀（含头、方法、位置）。
     pub fn request_prefix<'a>(
         &'a self,
-        prefix: messaging::RequestPrefix<RequestAlloc<'a>>,
-    ) -> RequestBuilder<'a, C> {
+        prefix: messaging::RequestPrefix<BumpListAlloc<A>>,
+    ) -> RequestBuilder<'a, C, A> {
         let alloc_ = self.new_request_alloc();
         RequestBuilder::new_(self, prefix, alloc_)
     }
@@ -193,24 +209,30 @@ where
     /// 会话共用一个 arena。调用者必须保证 `alloc` 与前缀里的 allocator 是同一个 arena。
     pub fn request_prefix_with_alloc<'a>(
         &'a self,
-        prefix: messaging::RequestPrefix<RequestAlloc<'a>>,
-        alloc: RequestAlloc<'a>,
-    ) -> RequestBuilder<'a, C> {
+        prefix: messaging::RequestPrefix<BumpListAlloc<A>>,
+        alloc: BumpListAlloc<A>,
+    ) -> RequestBuilder<'a, C, A> {
         RequestBuilder::new_(self, prefix, alloc)
     }
 
     /// 开一条通往**指定垛口**的子流并发出一条请求——ring 内存走配置声明的默认工厂。
     ///
+    /// `alloc` 是**调用者（通常是 `RequestBuilder`）自己的** arena 句柄：前缀就是由它分配
+    /// 的，写完前缀后同一个句柄交给返回的 [`MptpSession`](super::MptpSession)，用于解码
+    /// 回复前缀。句柄随请求从 builder 流到 session；二者都 drop 后引用计数回到客户端持有
+    /// 的那一份。
+    ///
     /// 与 [`TrMptpClient::request_async`](abs_mptp::client::TrMptpClient::request_async) 的唯一差别是目标垛口由调用者当场给出。
     pub fn request_to_dock_async<'f>(
         &'f self,
         dock: Dock<C>,
-        request: ReqPrefix<'f>,
-    ) -> ClientRequestToDockAsync<'f, 'f, C>
+        request: ReqPrefix<A>,
+        alloc: BumpListAlloc<A>,
+    ) -> ClientRequestToDockAsync<'f, 'f, C, A>
     where
         C: 'f,
     {
-        ClientRequestToDockAsync::<'f, 'f, C>::new(self, dock, request)
+        ClientRequestToDockAsync::<'f, 'f, C, A>::new(self, dock, request, alloc)
     }
 
     /// 同 [`MptpClient::request_to_dock_async`](super::MptpClient::request_to_dock_async)，但本条子流的 ring 内存由**调用者当场交出的准备器**
@@ -221,9 +243,10 @@ where
     pub fn request_to_dock_with_prep_async<'f, B, P>(
         &'f self,
         dock: Dock<C>,
-        request: ReqPrefix<'f>,
+        request: ReqPrefix<A>,
+        alloc: BumpListAlloc<A>,
         prepare: P,
-    ) -> ClientRequestToDockWithPrepAsync<'f, 'f, C, B, P>
+    ) -> ClientRequestToDockWithPrepAsync<'f, 'f, C, A, B, P>
     where
         C: 'f,
         B: 'static
@@ -233,27 +256,28 @@ where
             + TrAllocBy<Alloc: AllocatorClone>,
         P: 'static + TrPrepareRing<B, u8>,
     {
-        ClientRequestToDockWithPrepAsync::new(self, dock, request, prepare)
+        ClientRequestToDockWithPrepAsync::new(self, dock, request, alloc, prepare)
     }
 }
 
-impl<C> TrMptpClient for MptpClient<C>
+impl<C, A> TrMptpClient for MptpClient<C, A>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
 {
     type Config = C;
     type Session<'f>
-        = MptpSession<'f, C>
+        = MptpSession<C, A>
     where
         Self: 'f;
     type ReqErr = ClientError;
     type RequestAsync<'f>
-        = SendClientRequestAsync<'f, 'f, C>
+        = SendClientRequestAsync<'f, 'f, C, A>
     where
         Self: 'f;
 
     /// 开一条通往**配置声明的缺省垛口**的子流并发出一条请求。
-    fn request_async<'f>(&'f self, request: ReqPrefix<'f>) -> Self::RequestAsync<'f> {
+    fn request_async<'f>(&'f self, request: ReqPrefix<A>) -> Self::RequestAsync<'f> {
         SendClientRequestAsync::new(self, request)
     }
 }
@@ -266,13 +290,14 @@ where
 // 虽然可以被编译器省略，也必须照写——这正是 clippy 提示需要豁免的原因。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(OpenChannelDock, pub(crate), new(pub(crate)))]
-async fn open_channel_dock_async_<'f, C, TyTok>(
-    client: &'f MptpClient<C>,
+async fn open_channel_dock_async_<'f, C, A, TyTok>(
+    client: &'f MptpClient<C, A>,
     remote: Dock<C>,
     cancel: TyTok,
 ) -> Result<(ChannelHandle<C>, Dock<C>), ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     TyTok: TrCancellationToken,
 {
     let conn = client.conn_.deref();
@@ -315,15 +340,16 @@ where
 /// 建流的后两步：最终裁决（交出准备器）→ 写出请求前缀 → 包成 [`Session`]。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(AcceptSend, pub(crate), new(pub(crate)))]
-async fn accept_send_async_<'a, 'h, C, B, P, K>(
+async fn accept_send_async_<'h, C, A, B, P, K>(
     handle: &'h mut ChannelHandle<C>,
-    request: ReqPrefix<'a>,
-    alloc: RequestAlloc<'a>,
+    request: ReqPrefix<A>,
+    alloc: BumpListAlloc<A>,
     prepare: P,
     cancel: K,
-) -> Result<MptpSession<'a, C>, ClientError>
+) -> Result<MptpSession<C, A>, ClientError>
 where
-    C: 'a + 'h + TrConfig,
+    C: 'h + TrConfig<A>,
+    A: 'h + Allocator + Send,
     B: 'static
         + Send
         + Sync
@@ -363,30 +389,35 @@ where
 /// 缺省路径的 step 函数：目标垛口取配置声明的默认服务垛口。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SendClientRequest, pub, new(pub(crate)))]
-async fn client_request_async_<'f, C, K>(
-    client: &'f MptpClient<C>,
-    request: ReqPrefix<'f>,
+async fn client_request_async_<'f, C, A, K>(
+    client: &'f MptpClient<C, A>,
+    request: ReqPrefix<A>,
     cancel: K,
-) -> Result<MptpSession<'f, C>, ClientError>
+) -> Result<MptpSession<C, A>, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     K: TrCancellationToken,
 {
     let dock = C::default_serving_dock();
-    client_request_to_dock_async_(client, dock, request, cancel).await
+    // 这条路径没有 builder 交出 arena：由客户端现场建一个 per-request arena。
+    let alloc = client.new_request_alloc();
+    client_request_to_dock_async_(client, dock, request, alloc, cancel).await
 }
 
 /// 指定垛口路径的 step 函数：ring 内存由配置声明的默认工厂按环境生产。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ClientRequestToDock, pub, new(pub(crate)))]
-async fn client_request_to_dock_async_<'f, C, K>(
-    client: &'f MptpClient<C>,
+async fn client_request_to_dock_async_<'f, C, A, K>(
+    client: &'f MptpClient<C, A>,
     dock: Dock<C>,
-    request: ReqPrefix<'f>,
+    request: ReqPrefix<A>,
+    alloc: BumpListAlloc<A>,
     cancel: K,
-) -> Result<MptpSession<'f, C>, ClientError>
+) -> Result<MptpSession<C, A>, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     K: TrCancellationToken,
 {
     let (mut handle, local_dock) =
@@ -395,7 +426,7 @@ where
     // 环境类型由本 crate 给出（不是使用者定义的），工厂只是它的读者；工厂实例短命
     // （每条子流一个），所以可以放心用 `&mut`。
     let ctx = ClientPrepCtx::new(&local_dock, &dock);
-    let mut factory = config::DefaultPrepFactory::<C>::with_ctx(&ctx);
+    let mut factory = config::DefaultPrepFactory::<C, A>::with_ctx(&ctx);
     let prepare = factory
         .get_prepared_async()
         .may_cancel_with(cancel.child_token())
@@ -406,22 +437,23 @@ where
             })
         })?;
 
-    let alloc = client.new_request_alloc();
     accept_send_async_(&mut handle, request, alloc, prepare, cancel.child_token()).await
 }
 
 /// 覆盖路径的 step 函数：ring 内存由调用者当场交出，因此这里不构造环境、也不碰工厂。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ClientRequestToDockWithPrep, pub, new(pub(crate)))]
-async fn client_request_to_dock_with_prep_async_<'f, C, B, P, K>(
-    client: &'f MptpClient<C>,
+async fn client_request_to_dock_with_prep_async_<'f, C, A, B, P, K>(
+    client: &'f MptpClient<C, A>,
     dock: Dock<C>,
-    request: ReqPrefix<'f>,
+    request: ReqPrefix<A>,
+    alloc: BumpListAlloc<A>,
     prepare: P,
     cancel: K,
-) -> Result<MptpSession<'f, C>, ClientError>
+) -> Result<MptpSession<C, A>, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     B: 'static
         + Send
         + Sync
@@ -432,6 +464,5 @@ where
 {
     let (mut handle, _local_dock) =
         open_channel_dock_async_(client, dock, cancel.child_token()).await?;
-    let alloc = client.new_request_alloc();
     accept_send_async_(&mut handle, request, alloc, prepare, cancel.child_token()).await
 }

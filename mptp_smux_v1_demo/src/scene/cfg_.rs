@@ -20,7 +20,7 @@ use abs_mm::{
 use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig, SharedRingOf};
 use mm_ptr::{Owned, Shared};
 use mptp_smux::{
-    K_DEFAULT_SERVING_DOCK, RequestAlloc, RingBuffs, TrPrepFactory, TrPrepareCtx,
+    BumpListAlloc, K_DEFAULT_SERVING_DOCK, RingBuffs, TrPrepFactory, TrPrepareCtx,
     client::{ClientPrepCtx, config as client_cfg},
     messaging::{Headers, RequestPrefix, ResponsePrefix},
     serving::{ServingPrepCtx, config as serving_cfg},
@@ -93,13 +93,11 @@ impl abs_mptp::client::config::TrConfig for ClientCfg {
 
     type SharedConn = SharedConn;
 
-    type ReqPrefix<'a>
-        = RequestPrefix<RequestAlloc<'a>>
+    type ReqPrefix<'a> = RequestPrefix<BumpListAlloc>
     where
         Self: 'a;
 
-    type RespPrefix<'a>
-        = ResponsePrefix<RequestAlloc<'a>>
+    type RespPrefix<'a> = ResponsePrefix<BumpListAlloc>
     where
         Self: 'a;
 }
@@ -173,22 +171,22 @@ impl abs_mptp::serving::config::TrConfig for ServingCfg {
     type MuxConn = Conn;
 
     type ReqHeaders<'a>
-        = Headers<RequestAlloc<'a>>
+        = Headers<BumpListAlloc>
     where
         Self: 'a;
 
     type RespHeaders<'a>
-        = Headers<RequestAlloc<'a>>
+        = Headers<BumpListAlloc>
     where
         Self: 'a;
 
     type ReqPrefix<'a>
-        = RequestPrefix<RequestAlloc<'a>>
+        = RequestPrefix<BumpListAlloc>
     where
         Self: 'a;
 
     type RespPrefix<'a>
-        = ResponsePrefix<RequestAlloc<'a>>
+        = ResponsePrefix<BumpListAlloc>
     where
         Self: 'a;
 }

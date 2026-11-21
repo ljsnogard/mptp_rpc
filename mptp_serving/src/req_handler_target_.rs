@@ -15,8 +15,10 @@
 
 use alloc::string::ToString;
 
-use abs_mptp::serving::TrReqHandler;
-use mptp_smux::{ServeError, StateError, serving::config::TrConfig};
+use mptp_smux::{
+    ServeError, StateError,
+    serving::{TrReqHandler, config::TrConfig},
+};
 
 use super::{
     context_::MptpContext,
@@ -48,10 +50,9 @@ where
     H: TrReqHandler<C> + Send + Sync + 'static,
     H::Err: 'static,
 {
-    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, 'a, C, S>) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, C, S>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         let method = ctx.method();

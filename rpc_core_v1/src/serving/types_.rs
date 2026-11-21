@@ -16,7 +16,7 @@
 
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use mptp_smux::{
-    RequestAlloc,
+    BumpListAlloc,
     serving::{ResponseBuilder, ServingSession, config::TrConfig},
 };
 use mptp_wire::{Headers, ResponsePrefix};
@@ -50,18 +50,17 @@ use crate::x_deps::{abs_mptp, mptp_smux, mptp_wire};
 /// );
 /// let mut stream = builder.suffix_stream_async().await?;
 /// ```
-pub fn typed_response<'b, 'a, C>(
-    session: &'b mut ServingSession<'a, C>,
+pub fn typed_response<'b, C>(
+    session: &'b mut ServingSession<C>,
     status: Status,
     method: AccessMethod,
     info: &RpcDataTypeInfo,
-) -> ResponseBuilder<'b, 'a, C>
+) -> ResponseBuilder<'b, C>
 where
-    C: TrConfig + 'a,
-    'a: 'b,
+    C: TrConfig,
 {
     let alloc = session.allocator().clone();
-    let mut headers = Headers::<RequestAlloc<'a>>::new_in(alloc.clone());
+    let mut headers = Headers::<BumpListAlloc>::new_in(alloc.clone());
     apply_response_type_headers(&mut headers, method, info);
     session.response_prefix(ResponsePrefix::with_headers(status, Option::Some(headers)))
 }

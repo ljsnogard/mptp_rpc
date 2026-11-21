@@ -62,11 +62,14 @@ pub use crate::{
         abs_async_iter::{TrAsyncIterator, TrFlux},
         abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel},
         abs_mm::CoreAlloc,
-        abs_mptp::{serving::TrReqHandler, spec::Status},
+        abs_mptp::spec::Status,
         abs_smux::conn::TrConnection,
         denco_macro::{TrDecodable, TrEncodable},
         gen_mcf2::gen_may_cancel_future,
         mm_ptr::Shared,
-        mptp_smux::{client::MptpClient, serving::MptpServlet},
+        mptp_smux::{
+            client::MptpClient,
+            serving::{MptpServlet, TrReqHandler},
+        },
     },
 };

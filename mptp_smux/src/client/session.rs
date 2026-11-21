@@ -26,15 +26,28 @@
 //! | [`TrMptpSession::recv_resp_body_async`] | 回复体的字节视图 | 体读视图归还后才知道读了多少 |
 //! | [`TrMptpSession::recv_resp_suffix_async`] | 报文之后的裸字节续流 | 会话可以持续到对端半关闭 |
 //!
+//! # 本模块同时拥有请求体与后缀流的搬运
+//!
+//! [`RequestBuilder`](super::RequestBuilder) 只负责**前缀之前的内容**：方法、路径、头表与
+//! 体声明。`send_async` 建流、写出前缀之后，builder 把自己的 per-request arena 连同请求体
+//! 源 / 后缀源一起交给本会话语义（[`TrBodySend`] / [`TrSuffixSend`]），由
+//! [`MptpSession::drive_body_suffix_async_`] 按协议顺序搬运。会话因此也是回复前缀解码
+//! 所用的 arena 的持有者——一次请求从头到尾只有一个 per-request arena。
+//!
 //! # `session`: one channel's request and response
 //!
 //! The request is sent in protocol order: prefix, body, optional raw suffix, then the
 //! write half is closed. The response body view is a single type over the two upstream
-//! readers; `TrMptpBuffRead` extracts the one the prefix already decided.
+//! readers; `TrMptpBuffRead` extracts the one the prefix already decided. Body and suffix
+//! transfer belong to this module, not to the request builder.
 
-use core::alloc::Allocator;
-
-use alloc::string::ToString;
+use alloc::{alloc::Global, string::ToString};
+use core::{
+    alloc::Allocator,
+    future::{Future, Ready, ready},
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use abs_buff::{
     Demand, TrBuffFlush, TrBuffRead, TrBuffTryFlush, TrBuffTryWrite, TrBuffWrite,
@@ -45,16 +58,18 @@ use abs_mptp::{
     client::{SessionState, TrMptpSession},
     messaging::TrMsgPrefix,
 };
-use bumplist_alloc::BumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
-use mptp_wire::{RequestPrefix, chunked::ChunkedEncode, read_response_prefix_with_async};
+use mptp_wire::{
+    RequestPrefix, ResponsePrefix, chunked::ChunkedEncode, limited::LimitedReader,
+    read_response_prefix_in_async,
+};
 
 use super::{
     config::{ChannelRx, ChannelTx, RespPrefix, TrConfig},
-    method_::Response,
+    method_::{RequestBuilder, Response},
 };
 use crate::{
-    RequestAlloc,
+    BumpListAlloc,
     body_::{BodyError, BodyPlan, BodyRead, BodyState, SuffixRead},
     copy_::{CopyError, copy_all_async_, copy_sized_async_},
     error_::{ClientError, ProtocolError, StateError},
@@ -74,9 +89,9 @@ pub type RespBodyError<TyErr> = BodyError<TyErr>;
 /// 一次请求 / 回复过程的会话。
 ///
 /// 字段不对外公开：调用者只能通过 [`TrMptpSession`] 的契约驱动它。
-pub struct MptpSession<'a, C, A>
+pub struct MptpSession<C, A = Global>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
     A: Allocator + Send,
 {
     /// 共享的会话核心：两个半边、请求前缀、体边界与体进度。
@@ -84,11 +99,14 @@ where
 
     /// 客户端侧的状态机。
     state_: SessionState,
+
+    /// 本会话自己的 arena；请求前缀与回复前缀都由它分配。
+    alloc_: BumpListAlloc<A>,
 }
 
-impl<'a, C, A> MptpSession<'a, C, A>
+impl<C, A> MptpSession<C, A>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
     A: Allocator + Send,
 {
     /// 由「请求前缀 + 该子流的收发半边」构造。
@@ -98,10 +116,10 @@ where
     /// 初始状态由**前缀里的体声明**决定：带体请求处于 `SendingBody`（体还没发，不能直接读
     /// 响应前缀），没有体的请求处于 `WaitingResp`（请求已经整体发出）。
     pub(crate) fn new_(
-        request: RequestPrefix<RequestAlloc<'a>>,
+        request: RequestPrefix<BumpListAlloc<A>>,
         tx: ChannelTx<C>,
         rx: ChannelRx<C>,
-        alloc: RequestAlloc<'a>,
+        alloc: BumpListAlloc<A>,
     ) -> Result<Self, ClientError> {
         let plan = BodyPlan::from_info_(request.body_info())?;
         let state_ = if matches!(plan, BodyPlan::Absent) {
@@ -120,7 +138,7 @@ where
     ///
     /// 它是调用者判断「下一步该发什么」的唯一依据：前缀里的 `body_info` 已经说明体是定长
     /// 还是分块、有没有体。本层不替调用者解释成业务语义。
-    pub fn req_prefix(&self) -> Option<&RequestPrefix<RequestAlloc<'a>>> {
+    pub fn req_prefix(&self) -> Option<&RequestPrefix<BumpListAlloc<A>>> {
         self.core_.request_()
     }
 
@@ -128,7 +146,7 @@ where
     ///
     /// 对应协议 §12.1 的「写完请求后关闭写方向」。在 `SendingBody` 状态下调用会失败——
     /// 体还没发完就关写端会把请求截断。
-    pub fn close_req_async<'f>(&'f mut self) -> CloseReqAsync<'a, 'f, 'f, C>
+    pub fn close_req_async<'f>(&'f mut self) -> CloseReqAsync<'f, 'f, C, A>
     where
         C: 'f,
     {
@@ -145,7 +163,7 @@ where
     ///
     /// 会话状态不是 `PrefixReady` / `BodyReady`（还没读回复前缀）时返回
     /// [`ClientError::State`]；排空回复体失败时返回协议 / 传输错误。
-    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'a, 'f, 'f, C>
+    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, A>
     where
         C: 'f,
     {
@@ -173,27 +191,29 @@ where
 /// 再读回复前缀，交出 [`Response`]。
 ///
 /// 本类型只做字节搬运，不依赖 denco / 类型头；typed Push 由 `rpc_core_v1` 在其上实现。
-pub struct RequestSuffixStream<'a, C>
+pub struct RequestSuffixStream<C, A = Global>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
 {
     /// 拥有接收半边与会话状态的会话；发送半边已在本类型里。
-    session_: MptpSession<'a, C>,
+    session_: MptpSession<C, A>,
 
     /// 请求后缀发送半边；`finish` / drop 时丢弃即半关闭。
     tx_: ChannelTx<C>,
 }
 
-impl<'a, C> RequestSuffixStream<'a, C>
+impl<C, A> RequestSuffixStream<C, A>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
 {
     /// 由已发出请求前缀的会话构造。
     ///
     /// # Errors
     ///
     /// 会话不在 `WaitingResp`（例如请求还有 body 未发）时返回 [`ClientError::State`]。
-    pub fn new(session: MptpSession<'a, C>) -> Result<Self, ClientError> {
+    pub fn new(session: MptpSession<C, A>) -> Result<Self, ClientError> {
         let (session_, tx_) = session.take_tx_for_suffix_()?;
         Result::Ok(RequestSuffixStream { session_, tx_ })
     }
@@ -204,7 +224,7 @@ where
     /// [`TrBuffFlush::close_async`] 只**半关闭请求后缀写侧**，不会读回复；
     /// 读回复仍由 [`finish_async`](Self::finish_async) 完成。
     /// 返回的 view 存活期间不能再调用 `finish_async`；先 drop view。
-    pub fn writer(&mut self) -> RequestSuffixWriter<'_, C>
+    pub fn writer(&mut self) -> RequestSuffixWriter<'_, ChannelTx<C>>
     where
         ChannelTx<C>: TrBuffWrite<u8>,
     {
@@ -220,7 +240,7 @@ where
     pub fn write_chunk_async<'f>(
         &'f mut self,
         chunk: &'f [u8],
-    ) -> RequestSuffixWriteAsync<'a, 'f, 'f, C>
+    ) -> RequestSuffixWriteAsync<'f, 'f, C, A>
     where
         C: 'f,
     {
@@ -228,7 +248,7 @@ where
     }
 
     /// 半关闭请求后缀并读回复前缀，交出 [`Response`]。
-    pub fn finish_async<'f>(self) -> RequestSuffixFinishAsync<'a, 'f, 'f, C>
+    pub fn finish_async<'f>(self) -> RequestSuffixFinishAsync<'f, 'f, C, A>
     where
         C: 'f,
     {
@@ -241,93 +261,91 @@ where
 /// 它不拥有会话，也不定义关闭语义：drop 视图后仍由
 /// [`RequestSuffixStream::finish_async`] 半关闭并读回复。这样调用者可以直接把
 /// `&mut writer` 交给 denco 编码，不必自备 `Vec` / 暂存区。
-pub struct RequestSuffixWriter<'a, C>
-where
-    C: TrConfig,
-{
+pub struct RequestSuffixWriter<'a, Tx> {
     /// 会话自带的发送半边。
-    tx_: &'a mut ChannelTx<C>,
+    tx_: &'a mut Tx,
 }
 
-impl<'a, C> TrBuffTryWrite<u8> for RequestSuffixWriter<'a, C>
+impl<'a, Tx> TrBuffTryWrite<u8> for RequestSuffixWriter<'a, Tx>
 where
-    C: TrConfig,
-    ChannelTx<C>: TrBuffWrite<u8>,
+    Tx: TrBuffWrite<u8>,
 {
-    type SegmMut<'f> = <ChannelTx<C> as TrBuffTryWrite<u8>>::SegmMut<'f>
+    type SegmMut<'f>
+        = <Tx as TrBuffTryWrite<u8>>::SegmMut<'f>
     where
         Self: 'f;
 
-    type Err = <ChannelTx<C> as TrBuffTryWrite<u8>>::Err;
+    type Err = <Tx as TrBuffTryWrite<u8>>::Err;
 
     fn try_write<'f>(
         &'f mut self,
         demand: &'f Demand<usize>,
     ) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
-        <ChannelTx<C> as TrBuffTryWrite<u8>>::try_write(self.tx_, demand)
+        <Tx as TrBuffTryWrite<u8>>::try_write(self.tx_, demand)
     }
 }
 
-impl<C> TrBuffWrite<u8> for RequestSuffixWriter<'_, C>
+impl<Tx> TrBuffWrite<u8> for RequestSuffixWriter<'_, Tx>
 where
-    C: TrConfig,
-    ChannelTx<C>: TrBuffWrite<u8>,
+    Tx: TrBuffWrite<u8>,
 {
-    type WriteAsync<'f> = <ChannelTx<C> as TrBuffWrite<u8>>::WriteAsync<'f>
+    type WriteAsync<'f>
+        = <Tx as TrBuffWrite<u8>>::WriteAsync<'f>
     where
         Self: 'f;
 
     fn write_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::WriteAsync<'f> {
-        <ChannelTx<C> as TrBuffWrite<u8>>::write_async(self.tx_, demand)
+        <Tx as TrBuffWrite<u8>>::write_async(self.tx_, demand)
     }
 }
 
-impl<C> TrBuffTryFlush<u8> for RequestSuffixWriter<'_, C>
+impl<Tx> TrBuffTryFlush<u8> for RequestSuffixWriter<'_, Tx>
 where
-    C: TrConfig,
-    ChannelTx<C>: TrBuffFlush<u8>,
+    Tx: TrBuffFlush<u8>,
 {
     fn try_flush(&mut self) -> Result<(), Self::Err> {
-        <ChannelTx<C> as TrBuffTryFlush<u8>>::try_flush(self.tx_)
+        <Tx as TrBuffTryFlush<u8>>::try_flush(self.tx_)
     }
 
     fn close(&mut self) -> Result<(), Self::Err> {
-        <ChannelTx<C> as TrBuffTryFlush<u8>>::close(self.tx_)
+        <Tx as TrBuffTryFlush<u8>>::close(self.tx_)
     }
 }
 
-impl<C> TrBuffFlush<u8> for RequestSuffixWriter<'_, C>
+impl<Tx> TrBuffFlush<u8> for RequestSuffixWriter<'_, Tx>
 where
-    C: TrConfig,
-    ChannelTx<C>: TrBuffFlush<u8>,
+    Tx: TrBuffFlush<u8>,
 {
-    type FlushAsync<'f> = <ChannelTx<C> as TrBuffFlush<u8>>::FlushAsync<'f>
+    type FlushAsync<'f>
+        = <Tx as TrBuffFlush<u8>>::FlushAsync<'f>
     where
         Self: 'f;
 
-    type CloseAsync<'f> = <ChannelTx<C> as TrBuffFlush<u8>>::CloseAsync<'f>
+    type CloseAsync<'f>
+        = <Tx as TrBuffFlush<u8>>::CloseAsync<'f>
     where
         Self: 'f;
 
     fn flush_async(&mut self) -> Self::FlushAsync<'_> {
-        <ChannelTx<C> as TrBuffFlush<u8>>::flush_async(self.tx_)
+        <Tx as TrBuffFlush<u8>>::flush_async(self.tx_)
     }
 
     fn close_async(&mut self) -> Self::CloseAsync<'_> {
-        <ChannelTx<C> as TrBuffFlush<u8>>::close_async(self.tx_)
+        <Tx as TrBuffFlush<u8>>::close_async(self.tx_)
     }
 }
 
 /// [`RequestSuffixStream::write_chunk_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(RequestSuffixWrite, pub, new(pub(crate)))]
-async fn request_suffix_write_async_<'a, 'f, C, K>(
-    stream: &'f mut RequestSuffixStream<'a, C>,
+async fn request_suffix_write_async_<'f, C, A, K>(
+    stream: &'f mut RequestSuffixStream<C, A>,
     chunk: &'f [u8],
     cancel: K,
 ) -> Result<(), ClientError>
 where
-    C: TrConfig + 'f,
+    C: TrConfig<A> + 'f,
+    A: 'f + Allocator + Send,
     K: TrCancellationToken,
 {
     let size = chunk.len();
@@ -340,12 +358,13 @@ where
 
 /// [`RequestSuffixStream::finish_async`] 的 step 函数。
 #[gen_may_cancel_future(RequestSuffixFinish, pub, new(pub(crate)))]
-async fn request_suffix_finish_async_<'a, 'f, C, K>(
-    stream: RequestSuffixStream<'a, C>,
+async fn request_suffix_finish_async_<'f, C, A, K>(
+    stream: RequestSuffixStream<C, A>,
     cancel: K,
-) -> Result<Response<'a, C>, ClientError>
+) -> Result<Response<C, A>, ClientError>
 where
-    C: TrConfig + 'f,
+    C: TrConfig<A> + 'f,
+    A: 'f + Allocator + Send,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -361,12 +380,13 @@ where
 
 /// [`MptpSession::into_resp_suffix_async`] 的 step 函数。
 #[gen_may_cancel_future(IntoRespSuffix, pub, new(pub(crate)))]
-async fn into_resp_suffix_async_<'a, 'f, C, K>(
-    mut session: MptpSession<'a, C>,
+async fn into_resp_suffix_async_<'f, C, A, K>(
+    mut session: MptpSession<C, A>,
     cancel: K,
 ) -> Result<ChannelRx<C>, ClientError>
 where
-    C: TrConfig + 'f,
+    C: TrConfig<A> + 'f,
+    A: 'f + Allocator + Send,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -393,9 +413,10 @@ where
     Result::Ok(rx)
 }
 
-impl<'a, C> TrMptpSession<'a, C> for MptpSession<'a, C>
+impl<'a, C, A> TrMptpSession<'a, C> for MptpSession<C, A>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send + 'a,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
 {
     /// 回复体的读视图：一个类型，两种档位（由前缀决定）。
@@ -417,7 +438,7 @@ where
     }
 
     type SendReqBodyAsync<'f, R>
-        = SendRequestBodyAsync<'a, 'f, 'f, C, R>
+        = SendRequestBodyAsync<'f, 'f, C, A, R>
     where
         R: 'f + TrBuffRead<u8> + TrConsumerState,
         Self: 'f;
@@ -430,7 +451,7 @@ where
     }
 
     type SendReqSuffixAsync<'f, R>
-        = SendRequestSuffixAsync<'a, 'f, 'f, C, R>
+        = SendRequestSuffixAsync<'f, 'f, C, A, R>
     where
         R: 'f + TrBuffRead<u8> + TrConsumerState,
         Self: 'f;
@@ -446,7 +467,7 @@ where
     }
 
     type RecvRespPrefixAsync<'f>
-        = SessionRecvRespPrefixAsync<'f, 'a, 'f, C>
+        = SessionRecvRespPrefixAsync<'f, 'f, C, A>
     where
         Self: 'f,
         'a: 'f;
@@ -459,7 +480,7 @@ where
     }
 
     type RecvRespBodyAsync<'f>
-        = SessionRecvRespBodyAsync<'a, 'f, 'f, C>
+        = SessionRecvRespBodyAsync<'f, 'f, C, A>
     where
         Self: 'f;
 
@@ -468,7 +489,7 @@ where
     }
 
     type RecvSuffixAsync<'f>
-        = SessionRecvSuffixAsync<'a, 'f, 'f, C>
+        = SessionRecvSuffixAsync<'f, 'f, C, A>
     where
         Self: 'f;
 
@@ -484,12 +505,13 @@ where
 /// 半关闭请求写端的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(CloseReq, pub, new(pub(crate)))]
-async fn session_close_req_async_<'a, 'f, C, K>(
-    session: &'f mut MptpSession<'a, C>,
+async fn session_close_req_async_<'f, C, A, K>(
+    session: &'f mut MptpSession<C, A>,
     cancel: K,
 ) -> Result<SessionState, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     K: TrCancellationToken,
 {
     let _ = cancel;
@@ -513,13 +535,14 @@ where
 /// 把请求体按**已写出去的前缀**里声明的传输方式搬进子流的发送半边。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SendRequestBody, pub, new(pub(crate)))]
-async fn session_send_req_body_async_<'a, 'f, C, R, TyTok>(
-    session: &'f mut MptpSession<'a, C>,
+async fn session_send_req_body_async_<'f, C, A, R, TyTok>(
+    session: &'f mut MptpSession<C, A>,
     body: &'f mut R,
     cancel: TyTok,
 ) -> Result<SessionState, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     R: TrBuffRead<u8> + TrConsumerState,
     TyTok: TrCancellationToken,
 {
@@ -602,13 +625,14 @@ fn suffix_copy_error_(err: CopyError) -> ClientError {
 /// 把请求后缀流原样搬进子流的发送半边。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SendRequestSuffix, pub, new(pub(crate)))]
-async fn session_send_req_suffix_async_<'a, 'f, C, R, TyTok>(
-    session: &'f mut MptpSession<'a, C>,
+async fn session_send_req_suffix_async_<'f, C, A, R, TyTok>(
+    session: &'f mut MptpSession<C, A>,
     suffix: &'f mut R,
     cancel: TyTok,
 ) -> Result<SessionState, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     R: TrBuffRead<u8> + TrConsumerState,
     TyTok: TrCancellationToken,
 {
@@ -635,12 +659,13 @@ where
 /// 读取响应前缀并**当场定下体边界**。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SessionRecvRespPrefix, pub, new(pub(crate)))]
-async fn session_recv_resp_prefix_async_<'f, 'a, C, K>(
-    session: &'f mut MptpSession<'a, C>,
+async fn session_recv_resp_prefix_async_<'f, C, A, K>(
+    session: &'f mut MptpSession<C, A>,
     cancel: K,
-) -> Result<RespPrefix<'a>, ClientError>
+) -> Result<RespPrefix<A>, ClientError>
 where
-    C: TrConfig,
+    C: TrConfig<A>,
+    A: Allocator + Send,
     K: TrCancellationToken,
 {
     if !matches!(
@@ -651,13 +676,22 @@ where
         return Result::Err(ClientError::State(StateError::Client { actual }));
     }
 
-    let prefix = {
+    // 解码器需要一个「容器 allocator 能从 arena 取回」的 arena；`BumpListAlloc<A>` 本身
+    // 没有这样的实现，因此先解到**借用** arena 的前缀里，再把头表搬进会话自己的句柄。
+    let arena = session.alloc_.clone();
+    let borrowed = {
         let rx = session.core_.rx_mut_()?;
-        read_response_prefix_with_async(rx, &session.alloc_)
+        read_response_prefix_in_async(rx, &arena)
             .may_cancel_with(cancel.child_token())
             .await
             .map_err(|err| ClientError::Protocol(ProtocolError::ResponsePrefixDecode(err)))?
     };
+    let prefix = ResponsePrefix::with_headers(
+        borrowed.status(),
+        borrowed
+            .headers()
+            .map(|headers| headers.realloc_in(arena.clone())),
+    );
 
     let method = session.core_.request_().map(RequestPrefix::method);
     let plan =
@@ -671,12 +705,13 @@ where
 /// 取回复体的读视图。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SessionRecvRespBody, pub, new(pub(crate)))]
-async fn session_recv_resp_body_async_<'a, 'f, C, TyTok>(
-    session: &'f mut MptpSession<'a, C>,
+async fn session_recv_resp_body_async_<'f, C, A, TyTok>(
+    session: &'f mut MptpSession<C, A>,
     cancel: TyTok,
 ) -> Result<RespBodyRead<'f, C>, ClientError>
 where
-    C: 'f + TrConfig,
+    C: 'f + TrConfig<A>,
+    A: Allocator + Send,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     TyTok: TrCancellationToken,
 {
@@ -698,12 +733,13 @@ where
 /// 进入续流阶段：先把**尚未读完的体**代读丢弃，再把接收半边当作裸字节续流交出去。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SessionRecvSuffix, pub, new(pub(crate)))]
-async fn session_recv_suffix_async_<'a, 'f, C, TyTok>(
-    session: &'f mut MptpSession<'a, C>,
+async fn session_recv_suffix_async_<'f, C, A, TyTok>(
+    session: &'f mut MptpSession<C, A>,
     cancel: TyTok,
 ) -> Result<RespSuffixRead<'f, C>, ClientError>
 where
-    C: 'f + TrConfig,
+    C: 'f + TrConfig<A>,
+    A: Allocator + Send,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     TyTok: TrCancellationToken,
 {
@@ -731,6 +767,334 @@ where
 
     let (rx, _) = session.core_.rx_and_body_mut_()?;
     Result::Ok(SuffixRead::new_(rx))
+}
+
+//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+// 请求体 / 后缀流：本会话的职责
+//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+
+/// 没有请求体。
+pub struct NilBody;
+
+/// 已经序列化好的定长请求体。
+pub struct BytesBody<'a> {
+    /// 体字节。
+    pub(crate) bytes_: &'a [u8],
+}
+
+/// 定长请求体源。
+pub struct SizedBody<'a, R>
+where
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    /// 体源；用限长视图包住，超过声明长度的部分不会被读走。
+    pub(crate) limited_: LimitedReader<'a, R>,
+
+    /// 声明长度。
+    pub(crate) size_: usize,
+}
+
+/// 分块请求体源。
+pub struct ChunkedBody<'a, R> {
+    /// 体源。
+    pub(crate) src_: &'a mut R,
+}
+
+/// 没有请求后缀流。
+pub struct NoSuffix;
+
+/// 请求后缀流源。
+pub struct Suffix<'a, R> {
+    /// 后缀源。
+    pub(crate) src_: &'a mut R,
+}
+
+/// 请求体源如何交给会话。
+///
+/// 体怎么序列化成字节是上层的事；本 trait 只回答「把哪个读源交给会话」。
+pub trait TrBodySend<C, A = Global>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+{
+    /// 发送 future 的类型。
+    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<SessionState, ClientError>>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    /// 把体写进会话。
+    fn send_body_async<'f>(&'f mut self, session: &'f mut MptpSession<C, A>)
+    -> Self::SendAsync<'f>;
+}
+
+/// 请求后缀源如何交给会话。
+pub trait TrSuffixSend<C, A = Global>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+{
+    /// 发送 future 的类型。
+    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<SessionState, ClientError>>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    /// 把后缀写进会话。
+    fn send_suffix_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f>;
+}
+
+/// 一个立即就绪、且忽略取消令牌的可取消 future。
+pub struct ReadyMayCancel<T> {
+    inner_: Ready<T>,
+}
+
+impl<T> ReadyMayCancel<T> {
+    /// 用 `value` 造一个立即就绪的 future。
+    pub fn new(value: T) -> Self {
+        ReadyMayCancel {
+            inner_: ready(value),
+        }
+    }
+}
+
+impl<T> Future for ReadyMayCancel<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.get_mut().inner_).poll(cx)
+    }
+}
+
+impl<'a, T: 'a> TrMayCancel<'a> for ReadyMayCancel<T> {
+    type MayCancelFuture<'f, C>
+        = Self
+    where
+        'f: 'a,
+        Self: 'f,
+        C: 'f + TrCancellationToken;
+
+    type MayCancelOutput = T;
+
+    fn may_cancel_with<C>(self, _cancel: C) -> Self::MayCancelFuture<'a, C>
+    where
+        C: 'a + TrCancellationToken,
+    {
+        self
+    }
+}
+
+impl<C, A> TrBodySend<C, A> for NilBody
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+{
+    type SendAsync<'f>
+        = ReadyMayCancel<Result<SessionState, ClientError>>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f> {
+        ReadyMayCancel::new(Result::Ok(session.state()))
+    }
+}
+
+impl<'b, C, A> TrBodySend<C, A> for BytesBody<'b>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+    &'b [u8]: TrBuffRead<u8> + TrConsumerState,
+{
+    type SendAsync<'f>
+        = SendRequestBodyAsync<'f, 'f, C, A, &'b [u8]>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f> {
+        session.send_req_body_async(&mut self.bytes_)
+    }
+}
+
+impl<'b, C, A, R> TrBodySend<C, A> for SizedBody<'b, R>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    type SendAsync<'f>
+        = SendRequestBodyAsync<'f, 'f, C, A, LimitedReader<'b, R>>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f> {
+        let _ = self.size_;
+        session.send_req_body_async(&mut self.limited_)
+    }
+}
+
+impl<'b, C, A, R> TrBodySend<C, A> for ChunkedBody<'b, R>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    type SendAsync<'f>
+        = SendRequestBodyAsync<'f, 'f, C, A, R>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f> {
+        session.send_req_body_async(&mut *self.src_)
+    }
+}
+
+impl<C, A> TrSuffixSend<C, A> for NoSuffix
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+{
+    type SendAsync<'f>
+        = ReadyMayCancel<Result<SessionState, ClientError>>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    fn send_suffix_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f> {
+        ReadyMayCancel::new(Result::Ok(session.state()))
+    }
+}
+
+impl<'b, C, A, R> TrSuffixSend<C, A> for Suffix<'b, R>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    type SendAsync<'f>
+        = SendRequestSuffixAsync<'f, 'f, C, A, R>
+    where
+        Self: 'f,
+        C: 'f,
+        A: 'f;
+
+    fn send_suffix_async<'f>(
+        &'f mut self,
+        session: &'f mut MptpSession<C, A>,
+    ) -> Self::SendAsync<'f> {
+        session.send_req_suffix_async(&mut *self.src_)
+    }
+}
+
+#[allow(clippy::extra_unused_lifetimes)]
+impl<'a, C, A> MptpSession<C, A>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+    ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
+{
+    /// 按前缀里已经写出的体声明搬运请求体，再搬运后缀流。
+    ///
+    /// 这是「发请求」中**体和后缀流那一段**的唯一实现：`RequestBuilder` 只声明体头，
+    /// 写出前缀后就把 arena、体源与后缀源交给会话，由会话决定要不要发体、发完再发后缀。
+    ///
+    /// 前缀没有声明体时状态已经是 `WaitingResp`，此时不会调用 `send_req_body_async`，
+    /// 否则会撞上状态检查（例如 `.body_bytes(&[])` 把两个体头都清掉的情形）。
+    pub(crate) async fn drive_body_suffix_async_<'f, B, S, K>(
+        &'f mut self,
+        body: &'f mut B,
+        suffix: &'f mut S,
+        cancel: K,
+    ) -> Result<(), ClientError>
+    where
+        C: 'f + TrConfig<A>,
+        A: 'f + Allocator + Send,
+        B: TrBodySend<C, A> + 'f,
+        S: TrSuffixSend<C, A> + 'f,
+        K: TrCancellationToken,
+    {
+        if self.state_ == SessionState::SendingBody {
+            let _ = body
+                .send_body_async(self)
+                .may_cancel_with(cancel.child_token())
+                .await?;
+        }
+        let _ = suffix
+            .send_suffix_async(self)
+            .may_cancel_with(cancel.child_token())
+            .await?;
+        Result::Ok(())
+    }
+}
+
+/// [`RequestBuilder::send_async`] 的 step 函数。
+///
+/// builder 在这里完成任务：给出前缀、目标垛口与 per-request arena。建流、写前缀之后
+/// arena 与体 / 后缀源一起进入 [`MptpSession`]，后续搬运由会话负责。
+#[allow(clippy::needless_lifetimes)]
+#[gen_may_cancel_future(SendRequest, pub, new(pub(crate)))]
+async fn send_request_async_<'a, C, A, B, S, K>(
+    builder: RequestBuilder<'a, C, A, B, S>,
+    cancel: K,
+) -> Result<Response<C, A>, ClientError>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
+    B: TrBodySend<C, A> + 'a,
+    S: TrSuffixSend<C, A> + 'a,
+    ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
+    K: TrCancellationToken,
+{
+    let mut parts = builder.into_parts_();
+    let dock = parts.dock_.unwrap_or_else(C::default_serving_dock);
+    let mut session = parts
+        .client_
+        .request_to_dock_async(dock, parts.prefix_, parts.alloc_)
+        .may_cancel_with(cancel.child_token())
+        .await?;
+
+    session
+        .drive_body_suffix_async_(&mut parts.body_, &mut parts.suffix_, cancel.child_token())
+        .await?;
+    session
+        .close_req_async()
+        .may_cancel_with(cancel.child_token())
+        .await?;
+
+    let prefix = session
+        .recv_resp_prefix_async()
+        .may_cancel_with(cancel.child_token())
+        .await?;
+
+    Result::Ok(Response::from_parts_(session, prefix))
 }
 
 #[cfg(test)]

@@ -22,7 +22,9 @@ use abs_smux::{
 };
 use bumplist_alloc::{BumpListAlloc, PageSize};
 use gen_mcf2::gen_may_cancel_future;
-use mptp_wire::{HeaderKey, HeaderVal, ResponsePrefix, read_request_prefix_with_async};
+use mptp_wire::{
+    HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix, read_request_prefix_in_async,
+};
 
 use super::{
     config::{ChannelHandle, ChannelRx, DockBinding, Listener, MuxCfg, TrConfig},
@@ -31,10 +33,8 @@ use super::{
     session_::ServingSession,
 };
 use crate::{
-    RequestAlloc,
     copy_::drain_to_eof_async_,
     error_::{ProtocolError, ServeError, TransportError},
-    new_request_alloc,
     ring_prepare_::TrPrepFactory,
     x_deps::{abs_buff, abs_cancel, abs_mptp, abs_smux, gen_mcf2},
 };
@@ -57,13 +57,14 @@ pub struct ServeOutcome {
 /// 一条 MPTP 连接上的服务端入口。
 pub struct MptpServlet<C, H, A = Global>
 where
-    C: TrConfig,
-    H: TrServeHandler<C>,
+    C: TrConfig<A>,
+    H: TrServeHandler<C, A>,
     A: Allocator + Send,
 {
     /// 单一 handler。
     handler_: H,
 
+    /// 本 servlet 共享的 arena；句柄可以随 servlet 移动，arena 的地址稳定在初始化页里。
     bump_: BumpListAlloc<A>,
 
     /// `C` 只出现在通道类型与 handler 约束里。
@@ -83,25 +84,20 @@ where
     ///
     /// [`PageSize::P2K`] 在支持 16 位 cell 下标的平台上总是受支持；不支持的目标会在
     /// 构造 servlet 的 root arena 时 panic。需要显式处理时用
-    /// [`MptpServlet::new_with_page_size`]。
+    /// [`MptpServlet::new_with`] 直接交入一个 root arena。
     pub fn new(handler: H) -> Self {
-        let bump = BumpListAlloc::new_in(Global, PageSize::P2K)
-            .expect("PageSize::P2K 应当在当前平台受支持");
+        let bump = BumpListAlloc::new(PageSize::P2K).expect("PageSize::P2K 应当在当前平台受支持");
         Self::new_with(handler, bump)
     }
 }
 
 impl<C, H, A> MptpServlet<C, H, A>
 where
-    C: TrConfig,
-    H: TrServeHandler<C>,
+    C: TrConfig<A>,
+    H: TrServeHandler<C, A>,
     A: Allocator + Send,
 {
-    /// 用单一 handler 与页大小构造 servlet。
-    ///
-    /// # Errors
-    ///
-    /// 页大小在当前平台不受支持时返回 [`BumpListAllocError::UnsupportedPageSize`]。
+    /// 用单一 handler 与现成的 root arena 构造 servlet。
     pub fn new_with(handler: H, bump: BumpListAlloc<A>) -> Self {
         MptpServlet {
             handler_: handler,
@@ -120,17 +116,12 @@ where
         self.bump_.page_size()
     }
 
-    /// 为一条入向子流创建新的 per-session arena 句柄。
+    /// 为一条入向子流克隆一个 arena 句柄。
     ///
-    /// 内层 `BumpListAlloc` 由 Arc 拥有，Arc 控制块从本 servlet 的 root 分配；句柄带
-    /// `&self` 的生命周期，因此不会活过 servlet。
-    ///
-    /// # Panics
-    ///
-    /// 只会在构造 servlet 时已经验证过的页大小上失败，因此正常路径不会 panic。
-    pub fn new_request_alloc<'a>(&'a self) -> RequestAlloc<'a> {
-        new_request_alloc(&self.bump_, self.page_size_)
-            .expect("servlet 构造时已经验证过该页大小受支持")
+    /// `BumpListAlloc::clone` 只增加共享 Core 的引用计数，不申请 Page、也不复制底层
+    /// 分配器；会话持有一份，任务结束时 drop。
+    pub fn new_request_alloc(&self) -> BumpListAlloc<A> {
+        self.bump_.clone()
     }
 
     /// 在 binding 上进入监听。
@@ -154,7 +145,7 @@ where
     pub fn accept_async<'a, 'l>(
         &'a self,
         listener: &'l mut Listener<C>,
-    ) -> AcceptAsync<'a, 'l, 'l, C, H>
+    ) -> AcceptAsync<'a, 'l, 'l, C, H, A>
     where
         C: 'a + 'l,
         H: 'a,
@@ -169,14 +160,14 @@ where
     ///
     /// `'f` 是对 servlet 的借用，`'s` 是会话 arena；两者分开，因此调用者可以处理一条
     /// 借用期比 `&self` 更短的会话。
-    pub fn serve_session_async<'f, 's>(
+    pub fn serve_session_async<'f>(
         &'f self,
-        session: ServingSession<'s, C>,
-    ) -> ServeSessionAsync<'f, 's, 'f, C, H>
+        session: ServingSession<C, A>,
+    ) -> ServeSessionAsync<'f, 'f, C, H, A>
     where
         C: 'f,
         H: 'f,
-        's: 'f,
+        A: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         ServeSessionAsync::new(self, session)
@@ -190,7 +181,7 @@ where
         &'f self,
         binding: &'f mut DockBinding<C>,
         reserve: usize,
-    ) -> ServeListenerAsync<'f, 'f, C, H>
+    ) -> ServeListenerAsync<'f, 'f, C, H, A>
     where
         C: 'f,
         H: 'f,
@@ -204,14 +195,15 @@ where
 /// [`MptpServlet::accept_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(Accept, pub, new(pub(crate)))]
-async fn servlet_accept_async_<'a, 'l, C, H, K>(
-    servlet: &'a MptpServlet<C, H>,
+async fn servlet_accept_async_<'a, 'l, C, H, A, K>(
+    servlet: &'a MptpServlet<C, H, A>,
     listener: &'l mut Listener<C>,
     cancel: K,
-) -> Result<ServingSession<'a, C>, ServeError>
+) -> Result<ServingSession<C, A>, ServeError>
 where
-    C: TrConfig + 'a + 'l,
-    H: TrServeHandler<C> + 'a,
+    C: TrConfig<A> + 'a + 'l,
+    H: TrServeHandler<C, A> + 'a,
+    A: 'a + 'l + Allocator + Send,
     'a: 'l,
     ChannelHandle<C>: TrChannelHalf<MuxCfg<C>>,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -256,10 +248,22 @@ where
     // 每条子流有自己的 per-session arena：请求前缀、头表副本、location 与回复前缀都
     // 分配在这里，session 结束时整体释放。
     let alloc = servlet.new_request_alloc();
-    let prefix = read_request_prefix_with_async(&mut rx, &alloc)
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(|err| ServeError::Protocol(ProtocolError::RequestPrefixDecode(err)))?;
+    // 解码器要求 arena 自己充当容器 allocator 的来源；`BumpListAlloc<A>` 没有该实现，
+    // 因此先解到**借用** arena 的前缀里，再把位置与头表搬进会话自己的句柄。
+    let prefix = {
+        let borrowed = read_request_prefix_in_async(&mut rx, &alloc)
+            .may_cancel_with(cancel.child_token())
+            .await
+            .map_err(|err| ServeError::Protocol(ProtocolError::RequestPrefixDecode(err)))?;
+        let mut prefix =
+            RequestPrefix::new_in(borrowed.method(), borrowed.location(), alloc.clone());
+        prefix.set_headers(
+            borrowed
+                .headers()
+                .map(|headers| headers.realloc_in(alloc.clone())),
+        );
+        prefix
+    };
 
     ServingSession::new_(prefix, tx, rx, alloc)
 }
@@ -267,15 +271,15 @@ where
 /// [`MptpServlet::serve_session_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ServeSession, pub, new(pub(crate)))]
-async fn servlet_serve_session_async_<'f, 's, C, H, K>(
-    servlet: &'f MptpServlet<C, H>,
-    mut session: ServingSession<'s, C>,
+async fn servlet_serve_session_async_<'f, C, H, A, K>(
+    servlet: &'f MptpServlet<C, H, A>,
+    mut session: ServingSession<C, A>,
     cancel: K,
 ) -> Result<ServeOutcome, ServeError>
 where
-    C: TrConfig + 'f + 's,
-    H: TrServeHandler<C> + 'f,
-    's: 'f,
+    C: TrConfig<A> + 'f,
+    H: TrServeHandler<C, A> + 'f,
+    A: 'f + Allocator + Send,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -351,15 +355,16 @@ where
 /// [`MptpServlet::serve_listener_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ServeListener, pub, new(pub(crate)))]
-async fn servlet_serve_listener_async_<'f, C, H, K>(
-    servlet: &'f MptpServlet<C, H>,
+async fn servlet_serve_listener_async_<'f, C, H, A, K>(
+    servlet: &'f MptpServlet<C, H, A>,
     binding: &'f mut DockBinding<C>,
     reserve: usize,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig + 'f,
-    H: TrServeHandler<C> + 'f,
+    C: TrConfig<A> + 'f,
+    H: TrServeHandler<C, A> + 'f,
+    A: 'f + Allocator + Send,
     ChannelHandle<C>: TrChannelHalf<MuxCfg<C>>,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,

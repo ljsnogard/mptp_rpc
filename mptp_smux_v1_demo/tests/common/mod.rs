@@ -350,17 +350,13 @@ async fn serve_connection_(
 struct TestChunks;
 
 impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> for TestChunks {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
-            let mut stream: SuffixStream<'_, '_, C> = ctx
+            let mut stream: SuffixStream<'_, C> = ctx
                 .session_mut()
                 .response(Status::Ok)
                 .suffix_stream_async()
@@ -388,13 +384,9 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
 struct TestSplit;
 
 impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> for TestSplit {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -417,7 +409,7 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
                     detail: err.to_string(),
                 })?;
             let middle = bytes.len() / 2usize;
-            let mut stream: SuffixStream<'_, '_, C> = ctx
+            let mut stream: SuffixStream<'_, C> = ctx
                 .session_mut()
                 .response(Status::Ok)
                 .suffix_stream_async()
@@ -469,13 +461,9 @@ struct TestCtx {
 }
 
 impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> for TestCtx {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -507,13 +495,9 @@ struct TestCtxBody {
 }
 
 impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> for TestCtxBody {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -537,13 +521,9 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
 struct TestMultiView;
 
 impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> for TestMultiView {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -561,13 +541,9 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
 struct TestMultiPull;
 
 impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> for TestMultiPull {
-    fn handle<'f, 'x, 'a>(
-        &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, R>,
-    ) -> HandlerFuture<'x, 'a>
+    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -580,7 +556,7 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
                 .map_err(|err| ServeError::Target {
                     detail: err.to_string(),
                 })?;
-            let mut stream: SuffixStream<'_, '_, C> =
+            let mut stream: SuffixStream<'_, C> =
                 ctx.response(Status::Ok).suffix_stream_async().await?;
             stream.write_chunk_async(&bytes).await?;
             let _ = stream.finish_async().await;
@@ -597,13 +573,12 @@ struct TestState;
 impl<C: mptp_smux::serving::config::TrConfig, S> TrEndpointHandler<C, S, SceneRequestState>
     for TestState
 {
-    fn handle<'f, 'x, 'a>(
+    fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-    ) -> HandlerFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+    ) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -634,15 +609,14 @@ impl<C, S> TrMiddleware<C, S, SceneRequestState> for OrderMiddleware
 where
     C: mptp_smux::serving::config::TrConfig,
 {
-    fn call<'x, 'f, 'a>(
+    fn call<'x, 'f>(
         &'x self,
         _endpoint: &'x Endpoint<C, S, SceneRequestState>,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-        next: &'x mut NextFn<'x, 'f, 'a, C, S, SceneRequestState>,
-    ) -> MiddlewareFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+        next: &'x mut NextFn<'x, 'f, C, S, SceneRequestState>,
+    ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -663,15 +637,14 @@ impl<C, S> TrMiddleware<C, S, SceneRequestState> for GuardMiddleware
 where
     C: mptp_smux::serving::config::TrConfig,
 {
-    fn call<'x, 'f, 'a>(
+    fn call<'x, 'f>(
         &'x self,
         _endpoint: &'x Endpoint<C, S, SceneRequestState>,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-        next: &'x mut NextFn<'x, 'f, 'a, C, S, SceneRequestState>,
-    ) -> MiddlewareFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+        next: &'x mut NextFn<'x, 'f, C, S, SceneRequestState>,
+    ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -697,13 +670,12 @@ impl<C, S> TrEndpointHandler<C, S, SceneRequestState> for TestOrder
 where
     C: mptp_smux::serving::config::TrConfig,
 {
-    fn handle<'f, 'x, 'a>(
+    fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-    ) -> HandlerFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+    ) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -726,13 +698,12 @@ impl<C, S> TrEndpointHandler<C, S, SceneRequestState> for TestNoReply
 where
     C: mptp_smux::serving::config::TrConfig,
 {
-    fn handle<'f, 'x, 'a>(
+    fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-    ) -> HandlerFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+    ) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move { Ok(()) })
@@ -749,13 +720,12 @@ impl<C, S> TrEndpointHandler<C, S, SceneRequestState> for TestFail
 where
     C: mptp_smux::serving::config::TrConfig,
 {
-    fn handle<'f, 'x, 'a>(
+    fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-    ) -> HandlerFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+    ) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {
@@ -776,13 +746,12 @@ impl<C, S> TrEndpointHandler<C, S, SceneRequestState> for TestFailAfterReply
 where
     C: mptp_smux::serving::config::TrConfig,
 {
-    fn handle<'f, 'x, 'a>(
+    fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, 'a, C, S, SceneRequestState>,
-    ) -> HandlerFuture<'x, 'a>
+        ctx: &'x mut MptpContext<'f, C, S, SceneRequestState>,
+    ) -> HandlerFuture<'x>
     where
         'f: 'x,
-        'a: 'x,
     {
         let arena = ctx.arena();
         box_future_(arena, async move {

@@ -76,13 +76,13 @@ pub trait TrSuffixFinish<'f>: TrSuffixWrite + 'f {
     fn finish_async(self) -> StreamFuture<'f, Self::FinishOutput>;
 }
 
-impl<'b, 'a, C> TrSuffixWrite for SuffixStream<'b, 'a, C>
+impl<'b, C> TrSuffixWrite for SuffixStream<'b, C>
 where
-    C: TrConfig + 'a,
+    C: TrConfig,
     ServingChannelTx<C>: TrBuffWrite<u8>,
 {
     type Writer<'x>
-        = ResponseSuffixWriter<'x, C>
+        = ResponseSuffixWriter<'x, ServingChannelTx<C>>
     where
         Self: 'x;
 
@@ -91,10 +91,9 @@ where
     }
 }
 
-impl<'b, 'a, C> TrSuffixFinish<'b> for SuffixStream<'b, 'a, C>
+impl<'b, C> TrSuffixFinish<'b> for SuffixStream<'b, C>
 where
-    C: TrConfig + 'a,
-    'a: 'b,
+    C: TrConfig,
 {
     type FinishOutput = ();
 
@@ -108,13 +107,13 @@ where
     }
 }
 
-impl<'a, C> TrSuffixWrite for RequestSuffixStream<'a, C>
+impl<C> TrSuffixWrite for RequestSuffixStream<C>
 where
-    C: ClientConfig + 'a,
+    C: ClientConfig,
     ClientChannelTx<C>: TrBuffWrite<u8>,
 {
     type Writer<'x>
-        = RequestSuffixWriter<'x, C>
+        = RequestSuffixWriter<'x, ClientChannelTx<C>>
     where
         Self: 'x;
 
@@ -123,15 +122,15 @@ where
     }
 }
 
-impl<'a, C> TrSuffixFinish<'a> for RequestSuffixStream<'a, C>
+impl<'a, C> TrSuffixFinish<'a> for RequestSuffixStream<C>
 where
-    C: ClientConfig + 'a,
+    C: ClientConfig,
     mptp_smux::client::config::ChannelRx<C>:
         abs_buff::TrBuffRead<u8> + abs_buff::buffer::TrConsumerState,
 {
-    type FinishOutput = Response<'a, C>;
+    type FinishOutput = Response<C>;
 
-    fn finish_async(self) -> StreamFuture<'a, Response<'a, C>> {
+    fn finish_async(self) -> StreamFuture<'a, Response<C>> {
         StreamFuture::new(async move {
             RequestSuffixStream::finish_async(self)
                 .may_cancel_with(NonCancellableToken::new())

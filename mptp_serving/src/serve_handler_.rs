@@ -34,22 +34,18 @@ where
 {
     type Err = ServeError;
 
-    type HandleAsync<'f, 'a>
-        = RouterHandleAsync<'f, 'a, 'f, C, S, R, A>
+    type HandleAsync<'f>
+        = RouterHandleAsync<'f, 'f, C, S, R, A>
     where
         Self: 'f,
         C: 'f,
-        R: 'f,
-        'a: 'f;
+        R: 'f;
 
-    fn handle_async<'f, 'a>(
+    fn handle_async<'f>(
         &'f self,
         method: AccessMethod,
-        session: &'f mut ServingSession<'a, C>,
-    ) -> Self::HandleAsync<'f, 'a>
-    where
-        'a: 'f,
-    {
+        session: &'f mut ServingSession<C>,
+    ) -> Self::HandleAsync<'f> {
         RouterHandleAsync::new(self, method, session)
     }
 }
@@ -57,10 +53,10 @@ where
 /// [`RadixRouter`] 作为 [`TrServeHandler`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(RouterHandle, pub, new(pub(crate)))]
-async fn router_handle_async_<'f, 'a, C, S, R, A, K>(
+async fn router_handle_async_<'f, C, S, R, A, K>(
     router: &'f RadixRouter<C, S, R, A>,
     method: AccessMethod,
-    session: &'f mut ServingSession<'a, C>,
+    session: &'f mut ServingSession<C>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
@@ -68,7 +64,6 @@ where
     A: Allocator + Send + Sync + 'static,
     S: Send + Sync + 'static,
     R: Default + 'static,
-    'a: 'f,
     K: TrCancellationToken,
 {
     // 请求级 arena：直接复用会话自己的 arena。location、路由参数所借用的文本、请求级
@@ -141,8 +136,8 @@ where
 /// 设计稿 §7④/⑤：处理器返回 `Ok` 但没写回复、或返回错误但还没写回复时，框架补一个
 /// `500 Internal Server Error` 的无体回复；错误本身只经观测回调上报，**不**写到线上。
 /// 已经写出回复前缀的请求不再改写状态码（回复已经开始，改不了）。
-async fn settle_reply_<'f, 'a, C, S, R>(
-    ctx: &mut MptpContext<'f, 'a, C, S, R>,
+async fn settle_reply_<'f, C, S, R>(
+    ctx: &mut MptpContext<'f, C, S, R>,
     result: Result<(), ServeError>,
     hook: Option<&ErrorHook>,
 ) -> Result<(), ServeError>

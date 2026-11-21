@@ -16,7 +16,7 @@ mod session_;
 
 pub mod config;
 
-pub use handler_::{LegacyHandler, TrServeHandler};
+pub use handler_::{LegacyHandler, TrReqHandler, TrServeHandler};
 pub use prep_ctx_::ServingPrepCtx;
 pub use servlet_::{
     K_TMP_ALLOW_HEADER_KEY, K_TMP_ALLOW_HEADER_NAME, MptpServlet, ServeOutcome, close_channel_async,

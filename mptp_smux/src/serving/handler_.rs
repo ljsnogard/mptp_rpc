@@ -4,33 +4,78 @@
 //! 框架只负责把一条已经解码好请求前缀的 [`ServingSession`] 交给它，并在它返回后兜底
 //! 写 `500`、收尾。
 //!
-//! 旧 [`TrReqHandler`](abs_mptp::serving::TrReqHandler) 通过 [`LegacyHandler`] 适配：
-//! 它拿走两个半边自行收尾，框架不再插手。
+//! 旧式 [`TrReqHandler`] 通过 [`LegacyHandler`] 适配：它拿走两个半边自行收尾，
+//! 框架不再插手。
 //!
 //! # `handler_`: the single server handler
 //!
 //! `mptp_smux` has exactly one server handler. Routing, authentication and method
 //! dispatch live inside it. The framework only hands over a decoded `ServingSession`,
 //! writes a fallback `500` when needed, and finishes the channel. The old
-//! `TrReqHandler` is adapted through [`LegacyHandler`].
+//! The old `TrReqHandler` is adapted through [`LegacyHandler`].
 
-use alloc::string::ToString;
+use alloc::{alloc::Global, string::ToString};
+use core::alloc::Allocator;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::{serving::TrReqHandler, spec::access_method::AccessMethod};
+use abs_mptp::spec::access_method::AccessMethod;
 use gen_mcf2::gen_may_cancel_future;
 
-use super::{config::TrConfig, session_::ServingSession};
+use super::{
+    config::{self as srv_config, ChannelRx, ChannelTx, TrConfig},
+    session_::ServingSession,
+};
 use crate::{
     error_::{ServeError, StateError},
     method_set_::MethodSet,
     x_deps::{abs_cancel, abs_mptp, gen_mcf2},
 };
 
-/// 服务端单一 handler。
-pub trait TrServeHandler<C>
+/// 旧式路径级 handler：在一条子流上响应某个具体路径的任意方法请求。
+///
+/// 这条契约把两个 channel 半边**按值**交给 handler，收尾也由 handler 负责；框架不再在
+/// handler 返回后替它 `drop(tx)` / drain `rx`。标准收尾顺序是：
+///
+/// ```text
+/// 写回复 → 半关闭 tx → 读完 rx → 释放 rx
+/// ```
+///
+/// 协议层不再提供这条契约（[`abs_mptp`] 只保留 [`srv_config`] 与会话形状），因此它落在
+/// 本 crate：`LegacyHandler` 是它的唯一适配器。
+pub trait TrReqHandler<C, A = Global>
 where
-    C: TrConfig,
+    C: srv_config::TrConfig<A>,
+    A: Allocator + Send,
+{
+    /// 一次请求的 future。
+    ///
+    /// `'f` 是对 handler / 头表的借用；头表的值类型由 arena 句柄 `BumpListAlloc<A>`
+    /// 决定，不再需要额外的 arena 生命周期。
+    type HandleAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<(), Self::Err>>
+    where
+        Self: 'f,
+        A: 'f;
+
+    type Err: core::error::Error;
+
+    /// 处理一次已经完成请求头解码的 MPTP 请求。
+    ///
+    /// 两个 channel 半边按值传入；handler 返回前必须完成（或转交给 worker 完成）收尾。
+    fn handle_async<'f>(
+        &'f self,
+        method: AccessMethod,
+        location: &'f str,
+        headers: &'f mut srv_config::ReqHeaders<A>,
+        chan_tx: ChannelTx<C>,
+        chan_rx: ChannelRx<C>,
+    ) -> Self::HandleAsync<'f>;
+}
+
+/// 服务端单一 handler。
+pub trait TrServeHandler<C, A = Global>
+where
+    C: TrConfig<A>,
+    A: Allocator + Send,
 {
     /// handler 自己的错误。
     type Err: core::error::Error;
@@ -43,23 +88,21 @@ where
         MethodSet::ALL
     }
 
-    type HandleAsync<'f, 'a>: TrMayCancel<'f, MayCancelOutput = Result<(), Self::Err>>
+    type HandleAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<(), Self::Err>>
     where
         Self: 'f,
         C: 'f,
-        'a: 'f;
+        A: 'f;
 
     /// 一次请求的处理入口。
     ///
-    /// `'f` 是对 handler 与会话的借用，`'a` 是会话 arena：`&'f mut ServingSession<'a, C>`
-    /// 对 `'a` 不变，不能把会话借用“缩短”成 arena 生命周期。
-    fn handle_async<'f, 'a>(
+    /// `'f` 是对 handler 与会话的借用；会话自己持有 arena 句柄，因此不需要额外的
+    /// arena 生命周期参数。
+    fn handle_async<'f>(
         &'f self,
         method: AccessMethod,
-        session: &'f mut ServingSession<'a, C>,
-    ) -> Self::HandleAsync<'f, 'a>
-    where
-        'a: 'f;
+        session: &'f mut ServingSession<C, A>,
+    ) -> Self::HandleAsync<'f>;
 }
 
 /// 旧 [`TrReqHandler`] 的适配器。
@@ -83,28 +126,26 @@ impl<H> LegacyHandler<H> {
     }
 }
 
-impl<C, H> TrServeHandler<C> for LegacyHandler<H>
+impl<C, H, A> TrServeHandler<C, A> for LegacyHandler<H>
 where
-    C: TrConfig,
-    H: TrReqHandler<C>,
+    C: TrConfig<A>,
+    H: TrReqHandler<C, A>,
+    A: Allocator + Send,
 {
     type Err = ServeError;
 
-    type HandleAsync<'f, 'a>
-        = LegacyHandleAsync<'f, 'a, 'f, C, H>
+    type HandleAsync<'f>
+        = LegacyHandleAsync<'f, 'f, C, H, A>
     where
         Self: 'f,
         C: 'f,
-        'a: 'f;
+        A: 'f;
 
-    fn handle_async<'f, 'a>(
+    fn handle_async<'f>(
         &'f self,
         method: AccessMethod,
-        session: &'f mut ServingSession<'a, C>,
-    ) -> Self::HandleAsync<'f, 'a>
-    where
-        'a: 'f,
-    {
+        session: &'f mut ServingSession<C, A>,
+    ) -> Self::HandleAsync<'f> {
         LegacyHandleAsync::new(self, method, session)
     }
 }
@@ -112,16 +153,16 @@ where
 /// [`LegacyHandler::handle_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(LegacyHandle, pub, new(pub(crate)))]
-async fn legacy_handle_async_<'f, 'a, C, H, K>(
+async fn legacy_handle_async_<'f, C, H, A, K>(
     handler: &'f LegacyHandler<H>,
     method: AccessMethod,
-    session: &'f mut ServingSession<'a, C>,
+    session: &'f mut ServingSession<C, A>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig,
-    H: TrReqHandler<C>,
-    'a: 'f,
+    C: TrConfig<A>,
+    H: TrReqHandler<C, A>,
+    A: Allocator + Send,
     K: TrCancellationToken,
 {
     let Some((tx, rx, mut headers, location)) = session.take_parts() else {

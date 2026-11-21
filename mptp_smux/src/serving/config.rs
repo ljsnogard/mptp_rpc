@@ -23,6 +23,9 @@
 //
 // `MuxCfg` 也在其中：工厂实现者要写 `type Ctx<'a> = ServingPrepCtx<'a, MuxCfg<MyCfg>>`，
 // 拿不到它就写不出那个 GAT。
+use alloc::alloc::Global;
+use core::alloc::Allocator;
+
 pub use abs_mptp::serving::config::{
     ChannelHandle, ChannelRx, ChannelTx, Dock, DockBinding, Listener, MuxCfg, MuxConn,
     TrConfig as TrMptpServConfig,
@@ -30,22 +33,22 @@ pub use abs_mptp::serving::config::{
 
 use super::prep_ctx_::ServingPrepCtx;
 use crate::{
-    RequestAlloc,
+    BumpListAlloc,
     messaging::{Headers, RequestPrefix, ResponsePrefix},
     ring_prepare_::TrPrepFactory,
 };
 
 /// 本 crate 的请求前缀。
-pub type ReqPrefix<'a> = RequestPrefix<RequestAlloc<'a>>;
+pub type ReqPrefix<A = Global> = RequestPrefix<BumpListAlloc<A>>;
 
 /// 本 crate 的回复前缀。
-pub type RespPrefix<'a> = ResponsePrefix<RequestAlloc<'a>>;
+pub type RespPrefix<A = Global> = ResponsePrefix<BumpListAlloc<A>>;
 
 /// 本 crate 的请求头表。
-pub type ReqHeaders<'a> = Headers<RequestAlloc<'a>>;
+pub type ReqHeaders<A = Global> = Headers<BumpListAlloc<A>>;
 
 /// 本 crate 的回复头表。
-pub type RespHeaders<'a> = Headers<RequestAlloc<'a>>;
+pub type RespHeaders<A = Global> = Headers<BumpListAlloc<A>>;
 
 /// 一个 MPTP 服务端实现所需的**全部**配置。
 ///
@@ -59,16 +62,17 @@ pub type RespHeaders<'a> = Headers<RequestAlloc<'a>>;
 /// [`write_response_prefix_async`](crate::messaging::write_response_prefix_async) 写出。
 ///
 /// 这三条等式不是「填空」，而是「线上格式由本 crate 拥有」在类型层面的落地。
-pub trait TrConfig
+pub trait TrConfig<A = Global>
 where
     Self: 'static
         + Sized
         + for<'a> TrMptpServConfig<
-            ReqPrefix<'a> = RequestPrefix<RequestAlloc<'a>>,
-            RespPrefix<'a> = ResponsePrefix<RequestAlloc<'a>>,
-            ReqHeaders<'a> = Headers<RequestAlloc<'a>>,
-            RespHeaders<'a> = Headers<RequestAlloc<'a>>,
+            ReqPrefix<'a> = RequestPrefix<BumpListAlloc<A>>,
+            RespPrefix<'a> = ResponsePrefix<BumpListAlloc<A>>,
+            ReqHeaders<'a> = Headers<BumpListAlloc<A>>,
+            RespHeaders<'a> = Headers<BumpListAlloc<A>>,
         >,
+    A: Allocator + Send,
 {
     /// 默认的 ring 准备**工厂类型**。
     ///

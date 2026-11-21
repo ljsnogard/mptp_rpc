@@ -239,7 +239,7 @@ fn start_keepalive_(client: Rc<MptpClient<ClientCfg>>, token: SceneCancelToken) 
 }
 
 /// 检查回复状态为 200。
-fn ensure_ok_(resp: &mptp_smux::client::Response<'_, ClientCfg>, what: &str) -> Result<()> {
+fn ensure_ok_(resp: &mptp_smux::client::Response<ClientCfg>, what: &str) -> Result<()> {
     if resp.status() != Status::Ok {
         bail!("{what} 返回 {}", resp.status().inner());
     }

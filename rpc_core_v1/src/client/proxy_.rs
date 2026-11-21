@@ -428,7 +428,7 @@ where
         path.to_string(),
         info,
         request,
-        extra_headers.cloned(),
+        extra_headers.map(|headers| headers.realloc_in(Global)),
     )
 }
 
