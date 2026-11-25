@@ -27,7 +27,7 @@ use crate::{
 /// How a message body is transferred. The decision must be uniquely derivable from the
 /// message headers, so the receiver knows how to read the body before touching it.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum BodySize<'a> {
+pub enum BodyInfo<'a> {
     /// 定长：体的总长已经写在头里（`Body_Size`），恰好这么多字节。
     ///
     /// 默认的 [`TrMsgPrefix::body_info`] 从 `Body_Size` 的数字形态得到长度，并以
@@ -86,20 +86,20 @@ pub trait TrMsgPrefix {
     /// numeric value `0x20`. Implementations that keep the original text may override this
     /// method. When both headers are present (a protocol violation), the default prefers
     /// `Body_Size`.
-    fn body_info(&self) -> BodySize<'_> {
+    fn body_info(&self) -> BodyInfo<'_> {
         let Option::Some(headers) = self.headers() else {
-            return BodySize::NilBody;
+            return BodyInfo::NilBody;
         };
 
         if let Option::Some(value) = headers.try_get_std_header(StdHeaderKey::Body_Size) {
             let size = match value.as_num_or_obj() {
                 NumOrObj::Num(num) => num.as_usize(),
-                NumOrObj::Obj(_) => return BodySize::NilBody,
+                NumOrObj::Obj(_) => return BodyInfo::NilBody,
             };
             return if size == 0 {
-                BodySize::NilBody
+                BodyInfo::NilBody
             } else {
-                BodySize::FixedLength(NumOrStr::Num(size))
+                BodyInfo::FixedLength(NumOrStr::Num(size))
             };
         }
 
@@ -112,11 +112,11 @@ pub trait TrMsgPrefix {
                 NumOrObj::Obj(_) => false,
             };
             if chunked {
-                return BodySize::ChunkedData;
+                return BodyInfo::ChunkedData;
             }
         }
 
-        BodySize::NilBody
+        BodyInfo::NilBody
     }
 }
 

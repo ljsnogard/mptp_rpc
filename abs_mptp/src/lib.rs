@@ -37,8 +37,7 @@ pub mod serving;
 pub mod spec;
 
 pub mod x_deps {
-    pub use abs_buff;
-    pub use abs_buff::x_deps::{abs_cancel, anylr, funty, gen_mcf2};
-    pub use abs_mm;
+    pub use abs_buff::x_deps::{anylr, funty, gen_mcf2};
     pub use abs_smux;
+    pub use abs_smux::x_deps::{abs_buff, abs_cancel, abs_mm};
 }

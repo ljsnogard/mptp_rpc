@@ -12,7 +12,7 @@
 //! protocol users to pull in the byte-buffer machinery.
 
 mod cs_;
-pub mod read;
+pub mod content;
 
-pub use cs_::{BodySize, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix};
-pub use read::TrMptpBuffRead;
+pub use cs_::{BodyInfo, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix};
+pub use content::TrMptpContRecv;
