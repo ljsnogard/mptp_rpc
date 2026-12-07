@@ -338,9 +338,7 @@ mod tests_ {
     /// 测试用的 mux 配置：只有 dock 与数据类型，没有任何连接行为。
     struct TestMuxCfg;
 
-    impl TrMuxConfig for TestMuxCfg {
-        type Data = u8;
-
+    impl TrMuxConfig<u8> for TestMuxCfg {
         type Dock = Dock<u32>;
     }
 

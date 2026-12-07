@@ -43,7 +43,7 @@ use abs_smux::{
     conn::{TrConnection, TrDockBinding},
     dock::TrDock,
 };
-use bumplist_alloc::{BumpListAlloc, BumpListAllocError, PageSize};
+use bumplist_alloc::{BumpListAllocError, PageSize};
 use gen_mcf2::gen_may_cancel_future;
 
 use super::{
@@ -52,6 +52,7 @@ use super::{
     prep_ctx_::ClientPrepCtx,
     session::MptpSession,
 };
+use crate::BumpListAlloc;
 use crate::{
     error_::{ClientError, ProtocolError, TransportError},
     messaging,
@@ -266,7 +267,8 @@ where
     A: Allocator + Send,
 {
     type Config = C;
-    type Roundtrip<'f> = MptpSession<C, A>
+    type Roundtrip<'f>
+        = MptpSession<C, A>
     where
         Self: 'f;
     type ReqErr = ClientError;
@@ -319,9 +321,9 @@ where
 
     // 2. 登记子流身份。开场消息当前不由 MPTP 使用（`smux_v1` 的响应方读循环还没有把
     //    `OPEN` 载荷交给调用方），因此请求前缀只能等到裁决之后才进环。
-    let mut open_message: &[u8] = &[];
+    let open_message: &[u8] = &[];
     let handle = match binding
-        .open_channel_async(remote, &mut open_message)
+        .open_channel_async(remote, open_message)
         .may_cancel_with(cancel.child_token())
         .await
     {
@@ -358,9 +360,9 @@ where
     K: TrCancellationToken,
 {
     // 欢迎信息当前不由 MPTP 使用：传一个空读源，smux 会编码成空 message（`0x0000`）。
-    let mut welcome: &[u8] = &[];
+    let welcome: &[u8] = &[];
     let (mut tx, rx) = match handle
-        .accept_async(&mut welcome, prepare)
+        .accept_async(welcome, prepare)
         .may_cancel_with(cancel.child_token())
         .await
     {

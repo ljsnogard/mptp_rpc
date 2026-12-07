@@ -26,7 +26,6 @@
 //! cargo run -p rpc_core_v1 --example im_session
 //! ```
 //!
-#![feature(impl_trait_in_assoc_type)]
 
 //! # `im_session`: standard `rpc_core_v1` usage over one IM session
 //!
@@ -38,16 +37,16 @@ use std::alloc::Global;
 
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{
-    Demand, TrBuffFlush, TrBuffTryFlush, TrBuffTryWrite, TrBuffWrite, x_deps::anylr::SomeOf,
+    Demand, SliceBuffRead, SliceBuffWrite, TrBuffFlush, TrBuffTryFlush, TrBuffTryWrite,
+    TrBuffWrite, buffer::TrProducerState, x_deps::anylr::SomeOf,
 };
 use abs_cancel::{CancelledToken, TrMayCancel};
 use abs_mptp::spec::access_method::AccessMethod;
-use denco_macro::{TrDecodable, TrEncodable, TrHasTypeId};
+use denco_macro::{Decode, Encode, TrHasTypeId};
 use futures::executor::block_on;
 use mptp_smux::Headers;
 use rpc_core_v1::{
-    client::{ClientProxy, TrRpcClientConfig, call_unary_async},
-    messaging::{RpcResult, TrRpcInterface},
+    messaging::TrRpcInterface,
     stream::{
         AcceptType, BodyCodec, DataTypeId, RpcDataTypeInfo, StreamError, StreamFuture,
         TrDataTypeId, TrSuffixFinish, TrSuffixWrite, TypedJustFlux, TypedSlotFlux,
@@ -61,7 +60,7 @@ use rpc_core_v1::{
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
 /// 一个用户。
-#[derive(Clone, Debug, PartialEq, TrDecodable, TrEncodable, TrHasTypeId)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
 struct User {
     /// 服务端分配的用户 ID。
     id: u64,
@@ -70,8 +69,10 @@ struct User {
     display_name: String,
 }
 
+rpc_core_v1::impl_body_codec!(User);
+
 /// 一条聊天消息。
-#[derive(Clone, Debug, PartialEq, TrDecodable, TrEncodable, TrHasTypeId)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
 struct ChatMessage {
     /// 房间 ID。
     room_id: u64,
@@ -83,8 +84,10 @@ struct ChatMessage {
     text: String,
 }
 
+rpc_core_v1::impl_body_codec!(ChatMessage);
+
 /// 房间事件流的一项。
-#[derive(Clone, Debug, PartialEq, TrDecodable, TrEncodable, TrHasTypeId)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
 enum RoomEvent {
     /// 订阅时的快照。
     Snapshot {
@@ -99,7 +102,10 @@ enum RoomEvent {
     },
 }
 
+rpc_core_v1::impl_body_codec!(RoomEvent);
+
 /// `im/v1` interface marker（真实项目里由 `#[rpc(namespace = "im/v1", ...)]` 生成）。
+#[allow(dead_code)]
 struct ImV1;
 
 impl TrRpcInterface for ImV1 {
@@ -110,10 +116,10 @@ impl TrRpcInterface for ImV1 {
 // 内存写端：真实项目里这里是 `SuffixStream` / `RequestSuffixStream`
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
-/// 固定切片上的写端；直接复用底层 `&mut [u8]` 的 `TrBuffWrite`。
+/// 固定切片上的写端；内部用 `SliceBuffWrite`。
 struct SliceSink<'a> {
-    /// 目标切片。
-    buf_: &'a mut [u8],
+    /// 内部切片写端。
+    inner_: SliceBuffWrite<'a, u8>,
 
     /// 初始长度。
     init_: usize,
@@ -123,75 +129,76 @@ impl<'a> SliceSink<'a> {
     /// 构造。
     fn new(buf: &'a mut [u8]) -> Self {
         let init_ = buf.len();
-        SliceSink { buf_: buf, init_ }
+        SliceSink {
+            inner_: SliceBuffWrite::new(buf),
+            init_,
+        }
     }
 
     /// 已写入长度。
     fn used(&self) -> usize {
-        self.init_ - self.buf_.len()
+        let left = self.inner_.producer_state().expect("切片写端恒有状态").0;
+        self.init_ - left
     }
 }
 
 /// [`SliceSink`] 的写视图。
 struct SliceSinkView<'b, 'a> {
-    /// 指向切片变量的可变引用。
-    buf_: &'b mut &'a mut [u8],
+    /// 指向内部切片写端的可变引用。
+    inner_: &'b mut SliceBuffWrite<'a, u8>,
 }
 
 impl<'b, 'a> TrBuffTryWrite<u8> for SliceSinkView<'b, 'a> {
     type SegmMut<'f>
-        = <&'a mut [u8] as TrBuffTryWrite<u8>>::SegmMut<'f>
+        = <SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::SegmMut<'f>
     where
         Self: 'f;
 
-    type Err = <&'a mut [u8] as TrBuffTryWrite<u8>>::Err;
+    type Err = <SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::Err;
 
-    fn try_write<'f>(
-        &'f mut self,
-        demand: &'f Demand<usize>,
-    ) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
-        <&'a mut [u8] as TrBuffTryWrite<u8>>::try_write(self.buf_, demand)
+    fn try_write<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
+        self.inner_.try_write(demand)
     }
 }
 
 impl<'b, 'a> TrBuffWrite<u8> for SliceSinkView<'b, 'a> {
     type WriteAsync<'f>
-        = <&'a mut [u8] as TrBuffWrite<u8>>::WriteAsync<'f>
+        = <SliceBuffWrite<'a, u8> as TrBuffWrite<u8>>::WriteAsync<'f>
     where
         Self: 'f;
 
     fn write_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::WriteAsync<'f> {
-        <&'a mut [u8] as TrBuffWrite<u8>>::write_async(self.buf_, demand)
+        self.inner_.write_async(demand)
     }
 }
 
 impl<'b, 'a> TrBuffTryFlush<u8> for SliceSinkView<'b, 'a> {
     fn try_flush(&mut self) -> Result<(), Self::Err> {
-        <&'a mut [u8] as TrBuffTryFlush<u8>>::try_flush(self.buf_)
+        self.inner_.try_flush()
     }
 
     fn close(&mut self) -> Result<(), Self::Err> {
-        <&'a mut [u8] as TrBuffTryFlush<u8>>::close(self.buf_)
+        self.inner_.close()
     }
 }
 
 impl<'b, 'a> TrBuffFlush<u8> for SliceSinkView<'b, 'a> {
     type FlushAsync<'f>
-        = <&'a mut [u8] as TrBuffFlush<u8>>::FlushAsync<'f>
+        = <SliceBuffWrite<'a, u8> as TrBuffFlush<u8>>::FlushAsync<'f>
     where
         Self: 'f;
 
     type CloseAsync<'f>
-        = <&'a mut [u8] as TrBuffFlush<u8>>::CloseAsync<'f>
+        = <SliceBuffWrite<'a, u8> as TrBuffFlush<u8>>::CloseAsync<'f>
     where
         Self: 'f;
 
     fn flush_async(&mut self) -> Self::FlushAsync<'_> {
-        <&'a mut [u8] as TrBuffFlush<u8>>::flush_async(self.buf_)
+        self.inner_.flush_async()
     }
 
     fn close_async(&mut self) -> Self::CloseAsync<'_> {
-        <&'a mut [u8] as TrBuffFlush<u8>>::close_async(self.buf_)
+        self.inner_.close_async()
     }
 }
 
@@ -203,7 +210,7 @@ impl<'a> TrSuffixWrite for SliceSink<'a> {
 
     fn writer_mut(&mut self) -> Result<Self::Writer<'_>, StreamError> {
         Ok(SliceSinkView {
-            buf_: &mut self.buf_,
+            inner_: &mut self.inner_,
         })
     }
 }
@@ -269,7 +276,7 @@ fn pull_room_events_() {
         drop(flux);
 
         // 客户端：同一个 session 的另一端读取。
-        let mut flux = TypedJustFlux::<_, RoomEvent>::new(&storage[..used]);
+        let mut flux = TypedJustFlux::<_, RoomEvent>::new(SliceBuffRead::new(&storage[..used]));
         let mut items = block_on(flux.pull_async());
         let first = block_on(items.next_async()).expect("第一个 item");
         println!("  A ← {:?}", first.take());
@@ -324,7 +331,7 @@ fn push_messages_() {
     };
 
     // 服务端：同一个 session 的另一端读取 Push suffix。
-    let mut flux = TypedJustFlux::<_, ChatMessage>::new(&storage[..used]);
+    let mut flux = TypedJustFlux::<_, ChatMessage>::new(SliceBuffRead::new(&storage[..used]));
     let mut items = block_on(flux.pull_async());
     let mut count = 0usize;
     loop {
@@ -377,18 +384,6 @@ fn cancellation_() {
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 场景 4：unary Call（编译期示例；真实调用需要 MptpClient）
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-
-/// `Call im/v1/session/whoami` 的客户端写法。
-///
-/// 真实运行时 `proxy` 来自 `client.call::<ImV1>()`；这里只做类型检查，避免示例
-/// 依赖一个正在运行的 `im_server`。
-#[allow(dead_code)]
-async fn whoami_async_<C>(proxy: &ClientProxy<'_, C, ImV1>) -> RpcResult<Option<User>>
-where
-    C: TrRpcClientConfig + 'static,
-{
-    call_unary_async(proxy, "session/whoami", ()).await
-}
 
 /// `Call im/v1/session/set_display_name` 的请求 / 响应类型头。
 ///

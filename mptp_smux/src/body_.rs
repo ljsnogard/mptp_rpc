@@ -28,13 +28,15 @@ use abs_buff::{
     error::{ReadErrTag, TrTaggedError},
 };
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
-use abs_mptp::{messaging::BodyInfo, spec::NumOrStr};
 #[cfg(feature = "client")]
 use abs_mptp::spec::access_method::AccessMethod;
+use abs_mptp::{messaging::BodyInfo, spec::NumOrStr};
 use anylr::{SomeOf, some_of::SomeLR};
 use mptp_wire::{
     chunked::{ChunkedReadAsync, ChunkedReadError, ChunkedReadFuture, ChunkedReader},
-    limited::{LimitedReader, LimitedReaderAsync, LimitedReaderError, LimitedReaderFuture, LimitedRefSegm},
+    limited::{
+        LimitedReader, LimitedReaderAsync, LimitedReaderError, LimitedReaderFuture, LimitedRefSegm,
+    },
 };
 
 use crate::{
@@ -70,11 +72,10 @@ impl BodyPlan {
             BodyInfo::FixedLength(size) => {
                 let size_ = match size {
                     NumOrStr::Num(size) => size,
-                    NumOrStr::Str(text) => text.trim().parse::<usize>().map_err(|_| {
-                        ProtocolError::InvalidBodySize {
-                            text: text.into(),
-                        }
-                    })?,
+                    NumOrStr::Str(text) => text
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| ProtocolError::InvalidBodySize { text: text.into() })?,
                 };
                 Result::Ok(BodyPlan::Sized { size_ })
             }
@@ -133,7 +134,7 @@ pub(crate) enum BodyState {
 /// 报文是定长还是分块：任何解码器都能直接吃它。
 ///
 /// **档位是实现细节**：对外只有一个类型，内部才分「定长 / 分块」。需要取出「前缀
-/// 已经决定的那一种读口」时，用 [`TrMptpBuffRead`](abs_mptp::messaging::read::TrMptpBuffRead)
+/// 已经决定的那一种读口」时，用 [`TrMptpBuffRead`](abs_mptp::messaging::content::TrMptpContRecv)
 /// 的两个 `try_into_*`——取错分支会把另一个读口原样还回来。
 pub struct BodyRead<'f, Rx>
 where
@@ -193,11 +194,7 @@ where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {
     /// 按已经定下的体边界构造视图。
-    pub(crate) fn from_plan_(
-        plan: BodyPlan,
-        rx: &'f mut Rx,
-        state: &'f mut BodyState,
-    ) -> Self {
+    pub(crate) fn from_plan_(plan: BodyPlan, rx: &'f mut Rx, state: &'f mut BodyState) -> Self {
         let view_ = match plan {
             // 没有体：额度为 0 的限长视图。读起来立刻表现为 EOF，且**一个字节都不会碰**
             // 接收半边——这正是「没有体就不预读」那条纪律的落地方式。
@@ -248,16 +245,16 @@ where
     }
 }
 
-impl<'f, Rx> abs_mptp::messaging::read::TrMptpBuffRead for BodyRead<'f, Rx>
+impl<'f, Rx> abs_mptp::messaging::content::TrMptpContRecv for BodyRead<'f, Rx>
 where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {
-    type ChunkedRead = ChunkedReader<'f, Rx>;
+    type ChunkedRecv = ChunkedReader<'f, Rx>;
 
-    type LimitedRead = LimitedReader<'f, Rx>;
+    type LimitedRecv = LimitedReader<'f, Rx>;
 
     /// 取出**分块**读口；前缀决定的是定长时，把定长读口原样还回来。
-    fn try_into_chunked(mut self) -> Result<Self::ChunkedRead, Self::LimitedRead> {
+    fn try_into_chunked(mut self) -> Result<Self::ChunkedRecv, Self::LimitedRecv> {
         match core::mem::replace(&mut self.view_, BodyView::Empty) {
             BodyView::Chunked { reader_, state_ } => {
                 *state_ = BodyState::Chunked {
@@ -277,7 +274,7 @@ where
     }
 
     /// 取出**定长**读口；前缀决定的是分块时，把分块读口原样还回来。
-    fn try_into_limited(mut self) -> Result<Self::LimitedRead, Self::ChunkedRead> {
+    fn try_into_limited(mut self) -> Result<Self::LimitedRecv, Self::ChunkedRecv> {
         match core::mem::replace(&mut self.view_, BodyView::Empty) {
             BodyView::Sized { reader_, state_ } => {
                 *state_ = BodyState::Sized {
@@ -347,7 +344,7 @@ fn remap_right_<TyLeft, TyRight, TyNew>(
     }
 }
 
-impl<Rx> TrBuffTryRead<u8> for BodyRead<'_, Rx>
+impl<'a, Rx> TrBuffTryRead<u8> for BodyRead<'a, Rx>
 where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {
@@ -359,7 +356,7 @@ where
 
     type Err = BodyError<<Rx as TrBuffTryRead<u8>>::Err>;
 
-    fn try_read<'f>(&'f mut self, demand: &'f Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
+    fn try_read<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
         match &mut self.view_ {
             BodyView::Sized { reader_, .. } => {
                 remap_right_(reader_.try_read(demand), BodyError::Sized)
@@ -372,7 +369,7 @@ where
     }
 }
 
-impl<Rx> TrBuffRead<u8> for BodyRead<'_, Rx>
+impl<'a, Rx> TrBuffRead<u8> for BodyRead<'a, Rx>
 where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {
@@ -436,9 +433,7 @@ where
         TyTok: 'f + TrCancellationToken,
     {
         match self {
-            BodyReadAsync::Sized(async_) => {
-                BodyReadFuture::Sized(async_.may_cancel_with(cancel))
-            }
+            BodyReadAsync::Sized(async_) => BodyReadFuture::Sized(async_.may_cancel_with(cancel)),
             BodyReadAsync::Chunked(async_) => {
                 BodyReadFuture::Chunked(async_.may_cancel_with(cancel))
             }
@@ -494,8 +489,7 @@ where
         match this {
             BodyReadFuture::Sized(fut) => {
                 let fut = unsafe { Pin::new_unchecked(fut) };
-                fut.poll(cx)
-                    .map(|res| remap_right_(res, BodyError::Sized))
+                fut.poll(cx).map(|res| remap_right_(res, BodyError::Sized))
             }
             BodyReadFuture::Chunked(fut) => {
                 let fut = unsafe { Pin::new_unchecked(fut) };
@@ -510,7 +504,7 @@ where
 ///
 /// 后缀流是**裸字节**：没有长度声明、没有块帧，读到对端半关闭为止。因此它内部始终
 /// 是一个「额度用不完」的限长视图，
-/// [`TrMptpBuffRead`](abs_mptp::messaging::read::TrMptpBuffRead) 的两个
+/// [`TrMptpBuffRead`](abs_mptp::messaging::content::TrMptpContRecv) 的两个
 /// `try_into_*` 都交出同一个读口——后缀流本来就不存在「定长还是分块」这个分岔。
 pub struct SuffixRead<'f, Rx>
 where
@@ -532,26 +526,26 @@ where
     }
 }
 
-impl<'f, Rx> abs_mptp::messaging::read::TrMptpBuffRead for SuffixRead<'f, Rx>
+impl<'f, Rx> abs_mptp::messaging::content::TrMptpContRecv for SuffixRead<'f, Rx>
 where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {
-    type ChunkedRead = LimitedReader<'f, Rx>;
+    type ChunkedRecv = LimitedReader<'f, Rx>;
 
-    type LimitedRead = LimitedReader<'f, Rx>;
+    type LimitedRecv = LimitedReader<'f, Rx>;
 
     /// 续流没有块帧，交出的就是裸字节读口。
-    fn try_into_chunked(self) -> Result<Self::ChunkedRead, Self::LimitedRead> {
+    fn try_into_chunked(self) -> Result<Self::ChunkedRecv, Self::LimitedRecv> {
         Result::Err(self.reader_)
     }
 
     /// 同上。
-    fn try_into_limited(self) -> Result<Self::LimitedRead, Self::ChunkedRead> {
+    fn try_into_limited(self) -> Result<Self::LimitedRecv, Self::ChunkedRecv> {
         Result::Ok(self.reader_)
     }
 }
 
-impl<Rx> TrBuffTryRead<u8> for SuffixRead<'_, Rx>
+impl<'a, Rx> TrBuffTryRead<u8> for SuffixRead<'a, Rx>
 where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {
@@ -562,12 +556,12 @@ where
 
     type Err = LimitedReaderError<<Rx as TrBuffTryRead<u8>>::Err>;
 
-    fn try_read<'f>(&'f mut self, demand: &'f Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
+    fn try_read<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
         self.reader_.try_read(demand)
     }
 }
 
-impl<Rx> TrBuffRead<u8> for SuffixRead<'_, Rx>
+impl<'a, Rx> TrBuffRead<u8> for SuffixRead<'a, Rx>
 where
     Rx: TrBuffRead<u8> + TrConsumerState,
 {

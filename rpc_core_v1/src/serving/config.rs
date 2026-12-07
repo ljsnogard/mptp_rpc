@@ -14,9 +14,9 @@
 //! without depending on this crate. This module re-exports them and adds a ready-made default
 //! allocation policy.
 
-use crate::x_deps::{abs_mm, abs_rpc_serv};
-
 pub use abs_rpc_serv::config::{TrServingAllocConfig, TrServingConfig};
+
+use crate::x_deps::{abs_mm, abs_rpc_serv};
 
 /// **缺省**的服务端分配约定：共享连接对象与 ring 都走系统分配器。
 ///

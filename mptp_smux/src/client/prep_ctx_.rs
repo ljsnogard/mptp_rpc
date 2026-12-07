@@ -22,7 +22,7 @@ use crate::{
 /// 它的所有工厂都不必跟着动。
 pub struct ClientPrepCtx<'a, C>
 where
-    C: TrMuxConfig,
+    C: TrMuxConfig<u8>,
 {
     /// 本端子流身份里的本端 dock。
     local_dock_: &'a C::Dock,
@@ -33,7 +33,7 @@ where
 
 impl<'a, C> ClientPrepCtx<'a, C>
 where
-    C: TrMuxConfig,
+    C: TrMuxConfig<u8>,
 {
     /// 由「本端 dock + 目标 dock」构造。
     ///
@@ -49,7 +49,7 @@ where
 
 impl<C> TrPrepareCtx for ClientPrepCtx<'_, C>
 where
-    C: TrMuxConfig,
+    C: TrMuxConfig<u8>,
 {
     type Dock = C::Dock;
 

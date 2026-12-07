@@ -17,8 +17,8 @@
 //! the shared connection and per-channel ring memory. The wire format is owned by `mptp_smux`
 //! now, so it is no longer a knob here.
 
-use crate::x_deps::{abs_mm, abs_mptp, abs_smux, mptp_smux};
 use super::alloc_config_::TrRpcClientAllocConfig;
+use crate::x_deps::{abs_mm, abs_mptp, abs_smux, mptp_smux};
 
 /// 一个 MPTP RPC 客户端所需的配置。
 ///
@@ -44,5 +44,6 @@ impl TrRpcClientAllocConfig for DefaultRpcAllocConfig {
 ///
 /// 它从连接配置推导而来，本 crate 不重新定义垛口。
 pub type Dock<TyRpcCliCfg> =
-    <<<TyRpcCliCfg as abs_mptp::client::config::TrConfig>::MuxConn as abs_smux::conn::TrConnection>::Config
-        as abs_smux::conf::TrMuxConfig>::Dock;
+    <<<TyRpcCliCfg as abs_mptp::client::config::TrConfig>::MuxConn as abs_smux::conn::TrConnection<
+    u8,
+>>::Config as abs_smux::conf::TrMuxConfig<u8>>::Dock;

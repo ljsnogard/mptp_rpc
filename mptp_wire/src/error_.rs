@@ -1,10 +1,15 @@
 //! MPTP 前缀线格式的具体错误类型。
 //!
-//! 本模块不依赖任何传输层类型；编解码错误直接保留 `mp_denco` 的 [`MpError`]，
-//! 未知方法位保留原始数值，不再把信息拼成字符串后丢弃结构。
+//! 本模块不依赖任何传输层类型。编解码的结构性错误保留 `mp_denco` 的错误类型；
+//! 设备 / 驱动层错误因 `MessagingError` 不泛型而保留可读文本（底层类型本身是
+//! 泛型参数，无法塞进一个非泛型错误枚举）；取消、EOF 与契约违规各自独立。
 
-use mp_denco::MpError;
+use alloc::string::String;
+
+use mp_denco::{MpEncodeError, message::MpMessageDecodeError};
 use thiserror::Error;
+
+use crate::io_::ReadExactError;
 
 /// 编码或解码 MPTP 报文前缀时出现的错误。
 ///
@@ -18,15 +23,46 @@ use thiserror::Error;
 /// ```
 #[derive(Debug, Error)]
 pub enum MessagingError {
-    /// 把前缀写进发送半边时失败（含等待期间被取消）。
-    ///
-    /// 具体格式 / 缓冲错误保留在 [`MpError`] 中。
+    /// 把前缀写进发送半边时，`mp_denco` 状态机报出的编码错误。
     #[error("编码报文前缀失败：{0}")]
-    Encode(MpError),
+    Encode(MpEncodeError),
 
-    /// 从接收半边解出前缀时失败：不是合法的 MessagePack、对端提前关闭，或读 ring 失败。
+    /// 从接收半边解出前缀时，`mp_denco` 状态机报出的解码错误。
     #[error("解码报文前缀失败：{0}")]
-    Decode(MpError),
+    Decode(MpMessageDecodeError),
+
+    /// 设备 / 驱动层错误（读写失败、底层缓冲报错、窗口契约违规等）。
+    ///
+    /// 底层设备错误类型是本 crate 每个公开函数上的泛型参数，无法收进一个非泛型
+    /// 错误枚举；这里保留它的 `Display` 文本，错误分类仍由本枚举的其余变体承担。
+    #[error("报文前缀的设备 / 驱动层错误：{0}")]
+    Driver(String),
+
+    /// 等待期间调用方通过取消令牌取消了读写。
+    #[error("报文前缀的读写被取消")]
+    Cancelled,
+
+    /// 前缀尚未读完，对端就关闭了子流。
+    #[error("报文前缀在读满之前遇到 EOF")]
+    UnexpectedEof,
+
+    /// 驱动与状态机的契约被破坏（正常路径不应出现）。
+    #[error("报文前缀的驱动 / 状态机契约被破坏")]
+    Contract,
+
+    /// 线上 tag 不是 MPTP 前缀允许的形状。
+    ///
+    /// 例如头键必须是整数或字符串，头值必须是整数或 `[type_id, bin]` 数组；
+    /// 其他 MessagePack 形状直接报错，不猜一个近似的顶上。
+    #[error("报文前缀出现不允许的 MessagePack 标记：{tag:#04x}")]
+    BadTag {
+        /// 读到的首个标记字节。
+        tag: u8,
+    },
+
+    /// 解码状态机报告成功，却取不出输出（内部契约）。
+    #[error("报文前缀解码完成但输出不可取出")]
+    Incomplete,
 
     /// 线上方法位不在本端认识的集合里。
     ///
@@ -37,4 +73,25 @@ pub enum MessagingError {
         /// 从线上读到的原始方法位。
         code: u8,
     },
+}
+
+impl MessagingError {
+    /// 由设备层错误的 `Display` 构造 [`MessagingError::Driver`]。
+    pub(crate) fn driver(err: impl core::fmt::Display) -> Self {
+        MessagingError::Driver(alloc::format!("{err}"))
+    }
+}
+
+impl<TyErr> From<ReadExactError<TyErr>> for MessagingError
+where
+    TyErr: core::fmt::Display,
+{
+    fn from(err: ReadExactError<TyErr>) -> Self {
+        match err {
+            ReadExactError::Cancelled { .. } => MessagingError::Cancelled,
+            // 段一个字节都搬不动属于驱动 / 设备契约问题，不是报文格式错误。
+            ReadExactError::Stalled { .. } => MessagingError::Contract,
+            ReadExactError::Inner(err) => MessagingError::driver(err),
+        }
+    }
 }

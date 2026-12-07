@@ -10,17 +10,17 @@
 //! server share them; callers map [`CopyError`] into request / response / suffix
 //! protocol errors.
 
+use alloc::string::ToString;
+
 use abs_buff::{
     Demand, TrBuffRead, TrBuffWrite,
-    buffer::{TrBuffSegmMut, TrBuffSegmRef, TrBuffSegmView, TrConsumerState, TrProducerState},
+    buffer::{TrConsumerState, TrProducerState, TrSegmMut, TrSegmRef, TrSegmView},
     error::{ReadErrTag, TrTaggedError},
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use anylr::{SomeOf, some_of::SomeLR};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::limited::LimitedWriter;
-
-use alloc::string::ToString;
 
 use crate::{
     error_::ProtocolError,
@@ -93,7 +93,7 @@ where
             .read_async(&demand)
             .may_cancel_with(cancel.child_token())
             .await;
-        let mut segm = match pick_left_(res) {
+        let segm = match pick_left_(res) {
             Result::Ok(segm) => segm,
             Result::Err(err) => {
                 if matches!(err.err_tag(), ReadErrTag::Closing) {
@@ -121,7 +121,7 @@ where
             .write_async(&write_demand)
             .may_cancel_with(cancel.child_token())
             .await;
-        let mut target = match pick_left_(wres) {
+        let target = match pick_left_(wres) {
             Result::Ok(target) => target,
             Result::Err(err) => {
                 return Result::Err(CopyError::Write {
@@ -129,16 +129,28 @@ where
                 });
             }
         };
+        // 逐个连续片搬运：`move_items_to_segm` 只接受具体 `SegmMut`，而两端的
+        // 外层段都是 GAT 投影。目标段在块结束时 drop，写入量随之结算。
         let moved = {
-            let mut source = segm.as_segm_ref();
-            let mut target_child = target.as_segm_mut();
-            source.move_items_to_segm(&mut target_child)
+            let mut source = segm;
+            let mut target = target;
+            let mut moved = 0usize;
+            while let Option::Some(mut src_child) = source.first_segm_ref() {
+                let Option::Some(mut dst_child) = target.first_segm_mut() else {
+                    break;
+                };
+                let step = src_child.move_items_to_segm(&mut dst_child);
+                if step == 0usize {
+                    break;
+                }
+                moved += step;
+            }
+            moved
         };
         if moved == 0usize {
             return Result::Err(CopyError::EmptySegment);
         }
-        // 目标段在这里回收：写入量随之结算到 `LimitedWriter` 的额度上。
-        drop(target);
+        // 目标段在迭代结束时回收：写入量随之结算到 `LimitedWriter` 的额度上。
         total += moved;
     }
     Result::Ok(total)
@@ -169,7 +181,7 @@ where
             .read_async(&demand)
             .may_cancel_with(cancel.child_token())
             .await;
-        let mut segm = match pick_left_(res) {
+        let segm = match pick_left_(res) {
             Result::Ok(segm) => segm,
             Result::Err(err) => {
                 if matches!(err.err_tag(), ReadErrTag::Closing) {
@@ -194,7 +206,7 @@ where
             .write_async(&write_demand)
             .may_cancel_with(cancel.child_token())
             .await;
-        let mut target = match pick_left_(wres) {
+        let target = match pick_left_(wres) {
             Result::Ok(target) => target,
             Result::Err(err) => {
                 return Result::Err(CopyError::Write {
@@ -202,15 +214,27 @@ where
                 });
             }
         };
+        // 逐个连续片搬运：`move_items_to_segm` 只接受具体 `SegmMut`，而两端的
+        // 外层段都是 GAT 投影。目标段在块结束时 drop，写入量随之结算。
         let moved = {
-            let mut source = segm.as_segm_ref();
-            let mut target_child = target.as_segm_mut();
-            source.move_items_to_segm(&mut target_child)
+            let mut source = segm;
+            let mut target = target;
+            let mut moved = 0usize;
+            while let Option::Some(mut src_child) = source.first_segm_ref() {
+                let Option::Some(mut dst_child) = target.first_segm_mut() else {
+                    break;
+                };
+                let step = src_child.move_items_to_segm(&mut dst_child);
+                if step == 0usize {
+                    break;
+                }
+                moved += step;
+            }
+            moved
         };
         if moved == 0usize {
             return Result::Err(CopyError::EmptySegment);
         }
-        drop(target);
         total += moved;
     }
 }
@@ -240,7 +264,11 @@ where
             .await;
         match some_of.into_inner() {
             SomeLR::Left(segm) | SomeLR::Both(segm, _) => {
-                dropped += segm.iter_slices().into_iter().map(<[u8]>::len).sum::<usize>();
+                dropped += segm
+                    .iter_slices()
+                    .into_iter()
+                    .map(<[u8]>::len)
+                    .sum::<usize>();
             }
             SomeLR::Right(err) => {
                 if matches!(err.err_tag(), ReadErrTag::Closing) {
@@ -261,10 +289,7 @@ where
 /// 与否已经不影响本端要发的响应。取消时也直接返回已丢弃的字节数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(DrainToEof, pub(crate), new(pub(crate)))]
-pub(crate) async fn drain_to_eof_async_<'f, TyRx, TyTok>(
-    rx: &'f mut TyRx,
-    cancel: TyTok,
-) -> usize
+pub(crate) async fn drain_to_eof_async_<'f, TyRx, TyTok>(rx: &'f mut TyRx, cancel: TyTok) -> usize
 where
     TyRx: TrBuffRead<u8>,
     TyTok: TrCancellationToken,
@@ -287,7 +312,8 @@ where
         match some_of.into_inner() {
             SomeLR::Left(mut segm) | SomeLR::Both(mut segm, _) => {
                 while segm.least_count() > 0usize {
-                    let moved = segm.move_items_to_buff(&mut sink);
+                    // `&mut [MaybeUninit<u8>]` 本身就是 `IntoSegmMut` 目标。
+                    let moved = segm.move_items_to(&mut sink[..]);
                     if moved == 0usize {
                         break;
                     }
@@ -301,8 +327,9 @@ where
 
 #[cfg(test)]
 mod tests_ {
-    use super::*;
     use abs_cancel::NonCancellableToken;
+
+    use super::*;
 
     /// 测试定长搬运恰好搬走声明字节数。
     /// Test that sized copy moves exactly the declared number of bytes.
@@ -315,9 +342,9 @@ mod tests_ {
     #[tokio::test]
     async fn copy_sized_moves_exact_bytes_() {
         let src_bytes = [1u8, 2, 3, 4];
-        let mut src: &[u8] = &src_bytes;
+        let mut src = abs_buff::SliceBuffRead::new(&src_bytes[..]);
         let mut dst_buf = [0u8; 8];
-        let mut dst: &mut [u8] = &mut dst_buf;
+        let mut dst = abs_buff::SliceBuffWrite::new(&mut dst_buf[..]);
 
         let moved = copy_sized_async_(&mut src, &mut dst, 4usize, NonCancellableToken::new())
             .await
@@ -337,9 +364,9 @@ mod tests_ {
     #[tokio::test]
     async fn copy_sized_reports_truncation_() {
         let src_bytes = [1u8, 2];
-        let mut src: &[u8] = &src_bytes;
+        let mut src = abs_buff::SliceBuffRead::new(&src_bytes[..]);
         let mut dst_buf = [0u8; 8];
-        let mut dst: &mut [u8] = &mut dst_buf;
+        let mut dst = abs_buff::SliceBuffWrite::new(&mut dst_buf[..]);
 
         let err = copy_sized_async_(&mut src, &mut dst, 4usize, NonCancellableToken::new())
             .await
@@ -364,9 +391,9 @@ mod tests_ {
     #[tokio::test]
     async fn copy_all_moves_until_source_end_() {
         let src_bytes = [9u8, 8, 7];
-        let mut src: &[u8] = &src_bytes;
+        let mut src = abs_buff::SliceBuffRead::new(&src_bytes[..]);
         let mut dst_buf = [0u8; 8];
-        let mut dst: &mut [u8] = &mut dst_buf;
+        let mut dst = abs_buff::SliceBuffWrite::new(&mut dst_buf[..]);
 
         let moved = copy_all_async_(&mut src, &mut dst, NonCancellableToken::new())
             .await

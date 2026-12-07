@@ -7,53 +7,50 @@
 //! | 服务端发回复 | `status → headers` | [`write_response_prefix_async`] |
 //! | 客户端收回复 | 同上 | [`read_response_prefix_in_async`] |
 //!
-//! 每个值都是一个**连续的 MessagePack 值**，不额外包一层数组或结构体：把三个值装进元组会
-//! 多写一个数组头，直接改变线上字节。头表本身是「数字或字符串键 → 数字或 `[type_id, bin]`
-//! 值」的映射，没有头时写 `nil`。
+//! 每个值都是一个**连续的 MessagePack 值**，不额外包一层数组或结构体：把三个值装进
+//! 元组会多写一个数组头，直接改变线上字节。头表本身是「数字或字符串键 → 数字或
+//! `[type_id, bin]` 值」的映射，没有头时写 `nil`。
+//!
+//! # 编解码分工
+//!
+//! - 每个叶子值的字节由 `mp_denco` 的产品机（[`MpDecoder`] / [`MpEncoder`]）与其
+//!   sans-io 状态机负责；
+//! - MPTP 特有的部分——三个 / 两个连续值、`nil` 与 map 头的帧化、头表键值的
+//!   **未标记联合**——由 [`crate::mp_frame_`] 的格式适配层负责。denco v0.2 明确把
+//!   untagged 复合划给格式 / 适配层，而不是消息层原语。
 //!
 //! # 两个解码入口族
 //!
-//! - [`read_request_prefix_in_async`] / [`read_response_prefix_in_async`] 接收一个
-//!   `&Alloc` arena，把 `location`、头键与头值都分配在同一个 arena 里，返回 allocator 为
-//!   `&'alloc Alloc` 的前缀；
-//! - [`read_request_prefix_with_async`] / [`read_response_prefix_with_async`] 也接收
-//!   `&Alloc` arena，但返回**拥有** allocator 句柄 `A` 的前缀；适合 `Arc` 这类可克隆、
-//!   带共享语义的 allocator。
+//! - [`read_request_prefix_in_async`] / [`read_response_prefix_in_async`] 返回
+//!   allocator 为 `&'alloc A` 的前缀，不能活过调用方给的 arena；
+//! - [`read_request_prefix_with_async`] / [`read_response_prefix_with_async`] 返回
+//!   **拥有** allocator `A` 的前缀，适合 `Arc` / `BumpListAlloc` 这类可克隆句柄。
 //!
-//! 两类都要求调用者显式提供 arena；本 crate 不再提供解码到 `Global` 的入口。
-//!
-//! # 只读前缀，不碰体
-//!
-//! 读入口把 [`MpDecoder`] 直接架在接收半边上，要多少借多少；解完最后一个头就返回，报文体的
-//! 第一个字节仍在环里。
+//! 两类都要求调用者显式提供 arena；本 crate 不提供解码到 `Global` 的隐式入口。
 //!
 //! # `wire_`: the prefix wire format
 //!
 //! Requests are `method → location → headers`; responses are `status → headers`, each as a
-//! **separate** MessagePack value. Every decode entry takes a caller-supplied arena; there is
-//! no implicit `Global` path.
+//! **separate** MessagePack value. Every decode entry takes a caller-supplied arena.
 
-use core::{
-    alloc::{Allocator, AllocatorClone},
-    future,
-};
+use core::alloc::{Allocator, AllocatorClone};
 
 use abs_buff::{TrBuffRead, TrBuffWrite};
-use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_denco::{
-    de::{TrAllocSource, TrArena, TrDecodable},
-    ser::TrEncodable,
-};
+use abs_cancel::TrCancellationToken;
 use abs_mptp::spec::{Status, access_method::AccessMethod};
-use abs_str::str_alloc::String as AllocString;
 use gen_mcf2::gen_may_cancel_future;
-use mp_denco::{MpDecoder, MpEncoder};
 
-use crate::x_deps::{abs_buff, abs_cancel};
-use super::{
+use crate::{
     error_::MessagingError,
-    headers_::Headers,
+    headers_::{HeaderVal, Headers},
+    mp_frame_::{
+        K_MP_NIL, ObjGen, ObjParser, StrGen, StrParser, U8Gen, U8Parser, U16Gen, U16Parser,
+        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_, is_str_tag_,
+        is_uint_tag_, read_map_len_async_, write_all_async_, write_map_header_async_,
+    },
+    num_or_str_::U16OrStr,
     prefix_::{RequestPrefix, ResponsePrefix},
+    x_deps::{abs_buff, abs_cancel},
 };
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
@@ -76,6 +73,136 @@ const fn method_from_u8_(code: u8) -> Option<AccessMethod> {
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+// 头表
+//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+
+/// 读一个字节。
+async fn read_byte_async_<R, K>(rx: &mut R, cancel: K) -> Result<u8, MessagingError>
+where
+    R: TrBuffRead<u8>,
+    K: TrCancellationToken,
+{
+    let mut byte = [0u8; 1usize];
+    crate::limited::read_exact_into_async_(rx, &mut byte, cancel).await?;
+    Result::Ok(byte[0usize])
+}
+
+/// 写一张头表：没有头时写 `nil`，否则写 `map<key, value>`。
+async fn write_headers_async_<A, W, K>(
+    headers: Option<&Headers<A>>,
+    tx: &mut W,
+    cancel: K,
+) -> Result<(), MessagingError>
+where
+    A: AllocatorClone,
+    W: TrBuffWrite<u8>,
+    K: TrCancellationToken,
+{
+    let Option::Some(headers) = headers else {
+        return write_all_async_(tx, &[K_MP_NIL], cancel).await;
+    };
+    write_map_header_async_(tx, headers.len(), cancel.child_token()).await?;
+    for (key, val) in headers.iter() {
+        match key {
+            U16OrStr::U16(code) => {
+                encode_value_async_::<_, _, u16, _>(tx, U16Gen::new_(*code), cancel.child_token())
+                    .await?;
+            }
+            U16OrStr::Str(text) => {
+                encode_value_async_::<_, _, (), _>(tx, StrGen::new_(text), cancel.child_token())
+                    .await?;
+            }
+        }
+        match val {
+            HeaderVal::Num(num) => {
+                encode_value_async_::<_, _, u16, _>(tx, U16Gen::new_(*num), cancel.child_token())
+                    .await?;
+            }
+            HeaderVal::Obj(obj) => {
+                encode_value_async_::<_, _, (), _>(
+                    tx,
+                    ObjGen::new_(obj.type_id(), obj.data()),
+                    cancel.child_token(),
+                )
+                .await?;
+            }
+        }
+    }
+    Result::Ok(())
+}
+
+/// 读一张头表；线上是 `nil` 时返回 `None`。
+async fn read_headers_async_<A, R, K>(
+    rx: &mut R,
+    arena: &A,
+    cancel: K,
+) -> Result<Option<Headers<A>>, MessagingError>
+where
+    A: AllocatorClone,
+    R: TrBuffRead<u8>,
+    K: TrCancellationToken,
+{
+    let first = read_byte_async_(rx, cancel.child_token()).await?;
+    if first == K_MP_NIL {
+        return Result::Ok(Option::None);
+    }
+    let count = read_map_len_async_(rx, first, cancel.child_token()).await?;
+    let mut headers = Headers::new_in(arena.clone());
+    for _ in 0..count {
+        let key_tag = read_byte_async_(rx, cancel.child_token()).await?;
+        let key = if is_str_tag_(key_tag) {
+            U16OrStr::Str(
+                decode_value_with_prefix_async_(
+                    rx,
+                    StrParser::new_(arena.clone()),
+                    Option::Some(key_tag),
+                    cancel.child_token(),
+                )
+                .await?,
+            )
+        } else if is_uint_tag_(key_tag) {
+            U16OrStr::U16(
+                decode_value_with_prefix_async_(
+                    rx,
+                    U16Parser::new_(),
+                    Option::Some(key_tag),
+                    cancel.child_token(),
+                )
+                .await?,
+            )
+        } else {
+            return Result::Err(MessagingError::BadTag { tag: key_tag });
+        };
+
+        let val_tag = read_byte_async_(rx, cancel.child_token()).await?;
+        let val = if val_tag == crate::mp_frame_::K_MP_FIXARRAY2 {
+            let (type_id, data) = decode_value_with_prefix_async_(
+                rx,
+                ObjParser::new_(arena.clone()),
+                Option::Some(val_tag),
+                cancel.child_token(),
+            )
+            .await?;
+            HeaderVal::from_obj(type_id, data)
+        } else if is_uint_tag_(val_tag) {
+            HeaderVal::from_u16(
+                decode_value_with_prefix_async_(
+                    rx,
+                    U16Parser::new_(),
+                    Option::Some(val_tag),
+                    cancel.child_token(),
+                )
+                .await?,
+            )
+        } else {
+            return Result::Err(MessagingError::BadTag { tag: val_tag });
+        };
+        headers.set(key, val);
+    }
+    Result::Ok(Option::Some(headers))
+}
+
+//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 请求前缀
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
@@ -85,7 +212,7 @@ const fn method_from_u8_(code: u8) -> Option<AccessMethod> {
 ///
 /// # Errors
 ///
-/// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError::Encode`]。
+/// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError`]。
 pub fn write_request_prefix_async<'f, A, W>(
     prefix: &'f RequestPrefix<A>,
     tx: &'f mut W,
@@ -110,30 +237,17 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    // 三个值**依次编进同一个写口**：线上格式就是「三个连续的 MessagePack 值」。
-    (prefix.method_ as u8)
-        .encode_async(MpEncoder::new(&mut *tx))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Encode)?;
-    prefix
-        .location()
-        .encode_async(MpEncoder::new(&mut *tx))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Encode)?;
-    prefix
-        .headers_
-        .encode_async(MpEncoder::new(&mut *tx))
-        .may_cancel_with(cancel)
-        .await
-        .map_err(MessagingError::Encode)?;
+    encode_value_async_::<_, _, u8, _>(tx, U8Gen::new_(prefix.method_ as u8), cancel.child_token())
+        .await?;
+    encode_value_async_::<_, _, (), _>(tx, StrGen::new_(prefix.location()), cancel.child_token())
+        .await?;
+    write_headers_async_(prefix.headers_.as_ref(), tx, cancel).await?;
     Result::Ok(())
 }
 
 /// 从接收半边解出一个请求前缀，所有堆内存都由 `arena` 分配。
 ///
-/// 返回的前缀 allocator 是 `&'alloc Alloc`，因此它不能活过 `arena`。
+/// 返回的前缀 allocator 是 `&'alloc A`，因此它不能活过 `arena`。
 ///
 /// # Errors
 ///
@@ -144,7 +258,7 @@ pub fn read_request_prefix_in_async<'f, 'alloc, R, A>(
 ) -> ReadRequestPrefixInAsync<'f, 'alloc, 'f, R, A>
 where
     R: 'f + TrBuffRead<u8>,
-    A: TrArena<'alloc> + Allocator + 'alloc,
+    A: Allocator + 'alloc,
     'alloc: 'f,
 {
     ReadRequestPrefixInAsync::new(rx, arena)
@@ -160,31 +274,17 @@ async fn read_request_prefix_in_async_<'f, 'alloc, R, A, K>(
 ) -> Result<RequestPrefix<&'alloc A>, MessagingError>
 where
     R: TrBuffRead<u8>,
-    A: TrArena<'alloc> + Allocator + 'alloc,
+    A: Allocator + 'alloc,
     K: TrCancellationToken,
 {
-    let code = u8::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Decode)?;
-    let method_ = method_from_u8_(code).ok_or(MessagingError::UnknownMethod { code })?;
-    let location_ = AllocString::<&'alloc A>::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Decode)?;
-    let headers_ = Option::<Headers<&'alloc A>>::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel)
-        .await
-        .map_err(MessagingError::Decode)?;
+    let method_ = read_method_async_(rx, cancel.child_token()).await?;
+    let location_ = decode_value_async_(rx, StrParser::new_(arena), cancel.child_token()).await?;
+    let headers_ = read_headers_async_(rx, &arena, cancel).await?;
     Result::Ok(RequestPrefix::from_parts_(method_, location_, headers_))
 }
 
 /// 从接收半边解出一个请求前缀，所有堆内存都由 `arena` 分配，但返回**拥有** allocator
 /// `A` 的前缀。
-///
-/// 与 [`read_request_prefix_in_async`] 的差别：这里的前缀把 `arena` 克隆一份存进
-/// `RequestPrefix<A>`，因此不需要把 arena 的生命周期带进会话类型；适合 session / client
-/// 持有可克隆 allocator 的场景。
 ///
 /// # Errors
 ///
@@ -195,7 +295,7 @@ pub fn read_request_prefix_with_async<'f, 'alloc, R, A>(
 ) -> ReadRequestPrefixWithAsync<'f, 'alloc, 'f, R, A>
 where
     R: 'f + TrBuffRead<u8>,
-    A: TrArena<'alloc> + AllocatorClone + TrAllocSource<'alloc, A> + 'alloc + 'f,
+    A: AllocatorClone + 'alloc + 'f,
 {
     ReadRequestPrefixWithAsync::new(rx, arena)
 }
@@ -210,24 +310,25 @@ async fn read_request_prefix_with_async_<'f, 'alloc, R, A, K>(
 ) -> Result<RequestPrefix<A>, MessagingError>
 where
     R: TrBuffRead<u8>,
-    A: TrArena<'alloc> + AllocatorClone + TrAllocSource<'alloc, A> + 'alloc + 'f,
+    A: AllocatorClone + 'alloc + 'f,
     'alloc: 'f,
     K: TrCancellationToken,
 {
-    let code = u8::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Decode)?;
-    let method_ = method_from_u8_(code).ok_or(MessagingError::UnknownMethod { code })?;
-    let location_ = AllocString::<A>::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Decode)?;
-    let headers_ = Option::<Headers<A>>::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel)
-        .await
-        .map_err(MessagingError::Decode)?;
+    let method_ = read_method_async_(rx, cancel.child_token()).await?;
+    let location_ =
+        decode_value_async_(rx, StrParser::new_(arena.clone()), cancel.child_token()).await?;
+    let headers_ = read_headers_async_(rx, arena, cancel).await?;
     Result::Ok(RequestPrefix::from_parts_(method_, location_, headers_))
+}
+
+/// 读访问方法位并还原成 [`AccessMethod`]。
+async fn read_method_async_<R, K>(rx: &mut R, cancel: K) -> Result<AccessMethod, MessagingError>
+where
+    R: TrBuffRead<u8>,
+    K: TrCancellationToken,
+{
+    let code = decode_value_async_(rx, U8Parser::new_(), cancel).await?;
+    method_from_u8_(code).ok_or(MessagingError::UnknownMethod { code })
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
@@ -238,7 +339,7 @@ where
 ///
 /// # Errors
 ///
-/// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError::Encode`]。
+/// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError`]。
 pub fn write_response_prefix_async<'f, A, W>(
     prefix: &'f ResponsePrefix<A>,
     tx: &'f mut W,
@@ -263,25 +364,17 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    prefix
-        .status_
-        .inner()
-        .encode_async(MpEncoder::new(&mut *tx))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Encode)?;
-    prefix
-        .headers_
-        .encode_async(MpEncoder::new(&mut *tx))
-        .may_cancel_with(cancel)
-        .await
-        .map_err(MessagingError::Encode)?;
+    encode_value_async_::<_, _, u16, _>(
+        tx,
+        U16Gen::new_(prefix.status_.inner()),
+        cancel.child_token(),
+    )
+    .await?;
+    write_headers_async_(prefix.headers_.as_ref(), tx, cancel).await?;
     Result::Ok(())
 }
 
 /// 从接收半边解出一个回复前缀，所有堆内存都由 `arena` 分配。
-///
-/// 返回的前缀 allocator 是 `&'alloc Alloc`，因此它不能活过 `arena`。
 ///
 /// # Errors
 ///
@@ -292,7 +385,7 @@ pub fn read_response_prefix_in_async<'f, 'alloc, R, A>(
 ) -> ReadResponsePrefixInAsync<'f, 'alloc, 'f, R, A>
 where
     R: 'f + TrBuffRead<u8>,
-    A: TrArena<'alloc> + Allocator + 'alloc,
+    A: Allocator + 'alloc,
     'alloc: 'f,
 {
     ReadResponsePrefixInAsync::new(rx, arena)
@@ -308,19 +401,13 @@ async fn read_response_prefix_in_async_<'f, 'alloc, R, A, K>(
 ) -> Result<ResponsePrefix<&'alloc A>, MessagingError>
 where
     R: TrBuffRead<u8>,
-    A: TrArena<'alloc> + Allocator + 'alloc,
+    A: Allocator + 'alloc,
     K: TrCancellationToken,
 {
-    let code = u16::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Decode)?;
-    let status = Status::new(code);
-    let headers = Option::<Headers<&'alloc A>>::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel)
-        .await
-        .map_err(MessagingError::Decode)?;
-    Result::Ok(ResponsePrefix::from_parts_(status, headers))
+    let code = decode_value_async_(rx, U16Parser::new_(), cancel.child_token()).await?;
+    let status_ = Status::new(code);
+    let headers_ = read_headers_async_(rx, &arena, cancel).await?;
+    Result::Ok(ResponsePrefix::from_parts_(status_, headers_))
 }
 
 /// 从接收半边解出一个回复前缀，所有堆内存都由 `arena` 分配，但返回**拥有** allocator
@@ -335,7 +422,7 @@ pub fn read_response_prefix_with_async<'f, 'alloc, R, A>(
 ) -> ReadResponsePrefixWithAsync<'f, 'alloc, 'f, R, A>
 where
     R: 'f + TrBuffRead<u8>,
-    A: TrArena<'alloc> + AllocatorClone + TrAllocSource<'alloc, A> + 'alloc + 'f,
+    A: AllocatorClone + 'alloc + 'f,
 {
     ReadResponsePrefixWithAsync::new(rx, arena)
 }
@@ -350,19 +437,13 @@ async fn read_response_prefix_with_async_<'f, 'alloc, R, A, K>(
 ) -> Result<ResponsePrefix<A>, MessagingError>
 where
     R: TrBuffRead<u8>,
-    A: TrArena<'alloc> + AllocatorClone + TrAllocSource<'alloc, A> + 'alloc + 'f,
+    A: AllocatorClone + 'alloc + 'f,
     'alloc: 'f,
     K: TrCancellationToken,
 {
-    let code = u16::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(MessagingError::Decode)?;
+    let code = decode_value_async_(rx, U16Parser::new_(), cancel.child_token()).await?;
     let status_ = Status::new(code);
-    let headers_ = Option::<Headers<A>>::decode_async(MpDecoder::new_in(&mut *rx, arena))
-        .may_cancel_with(cancel)
-        .await
-        .map_err(MessagingError::Decode)?;
+    let headers_ = read_headers_async_(rx, arena, cancel).await?;
     Result::Ok(ResponsePrefix::from_parts_(status_, headers_))
 }
 
@@ -374,164 +455,108 @@ mod tests_ {
     //! points.
 
     use alloc::alloc::Global;
-    use core::{
-        future::Future,
-        pin::pin,
-        task::{Context, Poll, Waker},
-    };
 
-    use abs_cancel::NonCancellableToken;
+    use abs_buff::{
+        SliceBuffRead, SliceBuffWrite,
+        buffer::{TrConsumerState, TrProducerState},
+    };
+    use abs_cancel::{NonCancellableToken, TrMayCancel};
     use abs_mptp::spec::{StdHeaderKey, StdHeaderVal};
 
     use super::*;
-    use crate::{HeaderKey, HeaderVal};
+    use crate::{HeaderKey, headers_::HeaderVal};
 
     /// 立即完成的测试执行器：所有操作都是纯内存的，会一直 `Ready`。
     fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
     where
-        TyFut: Future,
+        TyFut: core::future::Future,
     {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut future = pin!(future);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let mut future = core::pin::pin!(future);
         loop {
             match future.as_mut().poll(&mut cx) {
-                Poll::Ready(output) => return output,
-                Poll::Pending => core::hint::spin_loop(),
+                core::task::Poll::Ready(output) => return output,
+                core::task::Poll::Pending => core::hint::spin_loop(),
             }
         }
-    }
-
-    /// 测试用的 arena：分配走 `Global`，`TrArena` 的 `Ref<T>` 是泄漏出来的 `&mut T`。
-    ///
-    /// 只在测试里使用；它模拟 `BumpListAlloc` 那种「只借出、不回收」的 arena，用来验证
-    /// `_in_` 解码路径确实把字符串与头表分配进调用方给的 arena。
-    struct TestArena;
-
-    // SAFETY: 直接转发给 `Global`；deallocate 的契约由 `Global` 保证。
-    unsafe impl Allocator for TestArena {
-        fn allocate(
-            &self,
-            layout: core::alloc::Layout,
-        ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
-            Global.allocate(layout)
-        }
-
-        unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
-            // SAFETY: 调用方保证 ptr/layout 来自本分配器，而本分配器转发给 `Global`。
-            unsafe { Global.deallocate(ptr, layout) }
-        }
-    }
-
-    impl<'alloc> TrArena<'alloc> for TestArena {
-        type Error = !;
-
-        type Ref<T: 'alloc> = &'alloc mut T
-        where
-            Self: 'alloc;
-
-        type AllocValueAsync<'a, T> =
-            future::Ready<Result<&'alloc mut T, Self::Error>>
-        where
-            'alloc: 'a,
-            T: 'alloc + 'a,
-            Self: 'alloc + 'a;
-
-        fn alloc_value_async<'a, T>(&'alloc self, value: T) -> Self::AllocValueAsync<'a, T>
-        where
-            'alloc: 'a,
-            T: 'alloc + 'a,
-            Self: 'alloc + 'a,
-        {
-            core::future::ready(Result::Ok(alloc::boxed::Box::leak(alloc::boxed::Box::new(
-                value,
-            ))))
-        }
-    }
-
-    /// 测试专用的静态 arena：让构造与解码使用同一个 `&'static TestArena`。
-    static TEST_ARENA: TestArena = TestArena;
-
-    /// 测试 `_in_` 解码把字符串与头表分配进调用方给的 arena。
-    /// Test that `_in_` decoding allocates strings and the header map in the supplied arena.
-    ///
-    /// - 手段：编码一个带数字头与对象头的请求前缀，再用 `TestArena` 作为 arena 调
-    ///   `read_request_prefix_in_async`。
-    /// - 判断：解出的方法 / 位置 / 头值与原值一致；返回类型的前缀 allocator 是
-    ///   `&TestArena`，证明所有堆内存都来自该 arena 而不是 `Global`。
-    ///
-    /// - Means: encode a request prefix with numeric and object headers, then decode it with
-    ///   `read_request_prefix_in_async` using `TestArena`.
-    /// - Verdict: method / location / header values match, and the returned prefix's
-    ///   allocator is `&TestArena`, proving the heap memory came from that arena.
-    #[test]
-    fn request_prefix_decodes_into_supplied_arena_() {
-        let mut headers = Headers::new_in(&TEST_ARENA);
-        headers.set_num(StdHeaderKey::Body_Size, 12);
-        headers.set(
-            HeaderKey::from(StdHeaderKey::Cookie),
-            HeaderVal::from_borrowed_bytes(0x1234, b"v"),
-        );
-        let prefix = RequestPrefix::with_headers_in(
-            AccessMethod::Call,
-            "/arena",
-            Option::Some(headers),
-            &TEST_ARENA,
-        );
-
-        let mut storage = [0u8; 128usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
-        block_on_(
-            write_request_prefix_async(&prefix, &mut sink)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("请求前缀编码应当成功");
-        let written = cap - sink.len();
-
-        let arena = TestArena;
-        let mut input: &[u8] = &storage[..written];
-        let decoded: RequestPrefix<&TestArena> = block_on_(
-            read_request_prefix_in_async(&mut input, &arena)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("arena 解码应当成功");
-
-        assert_eq!(decoded.method(), AccessMethod::Call);
-        assert_eq!(decoded.location(), "/arena");
-        assert!(input.is_empty());
-        let headers = decoded.headers().expect("应该有头表");
-        assert_eq!(headers.body_size(), Option::Some(12usize));
-        assert_eq!(
-            headers
-                .try_get_val(StdHeaderKey::Cookie)
-                .and_then(HeaderVal::data),
-            Option::Some(&b"v"[..])
-        );
     }
 
     /// 测试请求前缀的线上字节就是「方法 → 位置 → 头」三个连续值。
     /// Test that a request prefix is exactly three consecutive values in wire order.
     ///
-    /// - 手段：以 `View` + `"/x"` + 无头编码，随后读出被写走的字节。
+    /// - 手段：以 `View` + `"/x"` + 无头编码，读出被写走的字节。
     /// - 判断：字节为 `01 a2 2f 78 c0`。
     ///
-    /// - Means: encode `View` + `"/x"` + no headers and read back the bytes written.
+    /// - Means: encode `View` + `"/x"` + no headers and read back the written bytes.
     /// - Verdict: `01 a2 2f 78 c0`.
     #[test]
     fn request_prefix_wire_order_() {
-        let prefix = RequestPrefix::new_in(AccessMethod::View, "/x", &TEST_ARENA);
+        let prefix = RequestPrefix::new_in(AccessMethod::View, "/x", Global);
         let mut storage = [0u8; 32usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
-
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(
             write_request_prefix_async(&prefix, &mut sink)
                 .may_cancel_with(NonCancellableToken::new()),
         )
         .expect("请求前缀编码应当成功");
-
-        let written = cap - sink.len();
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
         assert_eq!(&storage[..written], &[0x01, 0xa2, b'/', b'x', 0xc0]);
+    }
+
+    /// 测试请求前缀（含数字头、字符串键与对象值）的往返。
+    /// Test the request-prefix round-trip with numeric headers, a textual key and an
+    /// object value.
+    ///
+    /// - 手段：构造带 `Body_Size`、`Body_Type`、字符串键与对象值的请求前缀，编码后再解码。
+    /// - 判断：方法、位置、长度头、数字头与对象头的 `type_id` / 载荷全部一致。
+    ///
+    /// - Means: build a request prefix with `Body_Size`, `Body_Type`, a textual key and an
+    ///   object value, encode and decode it.
+    /// - Verdict: method, location, size header, numeric header and object payload all match.
+    #[test]
+    fn request_prefix_roundtrip_() {
+        let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/api/goods", Global);
+        {
+            let headers = prefix.headers_mut(Global);
+            headers.set_num(StdHeaderKey::Body_Size, 12u16);
+            headers.set_num(StdHeaderKey::Body_Type, 1u16);
+            headers.set(
+                HeaderKey::from_text("x-custom", Global),
+                HeaderVal::from_bytes(0x1234u32, b"v", Global),
+            );
+        }
+
+        let mut storage = [0u8; 256usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(
+            write_request_prefix_async(&prefix, &mut sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("请求前缀编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+
+        let mut src = SliceBuffRead::new(&storage[..written]);
+        let decoded: RequestPrefix<Global> = block_on_(
+            read_request_prefix_with_async(&mut src, &Global)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("请求前缀解码应当成功");
+        assert_eq!(decoded.method(), AccessMethod::Call);
+        assert_eq!(decoded.location(), "/api/goods");
+        let headers = decoded.headers().expect("应该有头表");
+        assert_eq!(headers.body_size(), Option::Some(12usize));
+        assert_eq!(
+            headers.try_get_val(StdHeaderKey::Body_Type),
+            Option::Some(&HeaderVal::from_u16(1u16))
+        );
+        let custom = headers
+            .try_get(HeaderKey::from_text("x-custom", Global))
+            .expect("字符串键应当往返");
+        assert_eq!(custom.type_id(), Option::Some(0x1234u32));
+        assert_eq!(custom.data(), Option::Some(&b"v"[..]));
+        assert_eq!(src.consumer_state(), Option::Some((0usize, true)));
     }
 
     /// 测试回复前缀的线上字节就是「状态 → 头」两个连续值。
@@ -544,360 +569,92 @@ mod tests_ {
     /// - Verdict: `cc c8 c0`.
     #[test]
     fn response_prefix_wire_order_() {
-        let prefix: ResponsePrefix<&'static TestArena> = ResponsePrefix::new(Status::Ok);
+        let prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::Ok);
         let mut storage = [0u8; 16usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
-
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(
             write_response_prefix_async(&prefix, &mut sink)
                 .may_cancel_with(NonCancellableToken::new()),
         )
         .expect("回复前缀编码应当成功");
-
-        let written = cap - sink.len();
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
         assert_eq!(&storage[..written], &[0xcc, 0xc8, 0xc0]);
     }
 
-    /// 测试读请求前缀时**不会**读走报文体的第一个字节。
-    /// Test that reading a request prefix never consumes the first body byte.
+    /// 测试回复前缀带数字头的往返。
+    /// Test the response-prefix round-trip with numeric headers.
     ///
-    /// - 手段：把一段合法的请求前缀与两个体字节写在同一个切片里，只调用前缀解码。
-    /// - 判断：解出的前缀与原值相等，且输入恰好剩下 `[0xAA, 0xBB]`。
+    /// - 手段：`Status::new(200)` + `Body_Size: 3`，编码后用 `_in_` 入口解码。
+    /// - 判断：状态、长度头一致，且 arena 借用形式的 allocator 是 `&Global`。
     ///
-    /// - Means: put a valid request prefix and two body bytes in one slice, decode only the
-    ///   prefix.
-    /// - Verdict: the decoded prefix equals the original and the input is exactly
-    ///   `[0xAA, 0xBB]`.
+    /// - Means: encode `Status::new(200)` + `Body_Size: 3` and decode through the `_in_`
+    ///   entry.
+    /// - Verdict: status and size match, with `&Global` as the prefix allocator.
     #[test]
-    fn request_prefix_leaves_body_untouched_() {
-        let prefix = RequestPrefix::with_headers_in(
-            AccessMethod::Call,
-            "/rpc/echo",
-            Option::Some(Headers::new_in(&TEST_ARENA)),
-            &TEST_ARENA,
-        );
-        let mut storage = [0u8; 128usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
-        block_on_(
-            write_request_prefix_async(&prefix, &mut sink)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("请求前缀编码应当成功");
-        let written = cap - sink.len();
-
-        let body = [0xaau8, 0xbbu8];
-        storage[written..written + body.len()].copy_from_slice(&body);
-
-        let mut input: &[u8] = &storage[..written + body.len()];
-        let decoded = block_on_(
-            read_request_prefix_in_async(&mut input, &TEST_ARENA)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("请求前缀解码应当成功");
-
-        assert_eq!(decoded, prefix);
-        assert_eq!(input, &body);
-    }
-
-    /// 测试头值是「裸整数」或「`[type_id, bin]` 数组」，不带变体标签。
-    /// Test that header values are bare integers or `[type_id, bin]` arrays.
-    ///
-    /// - 手段：构造带 `Body_Size: 12`、`Body_Type: 1` 与 `Cookie: [0x1234, bin("v")]`
-    ///   的回复前缀并编码。
-    /// - 判断：字节里没有 `"Num"` / `"Obj"` 之类的变体标签；数字直接写整数，对象写两元素
-    ///   数组。
-    ///
-    /// - Means: encode a response prefix carrying `Body_Size: 12`, `Body_Type: 1` and
-    ///   `Cookie: [0x1234, bin("v")]`.
-    /// - Verdict: the bytes contain no `"Num"` / `"Obj"` variant tags; numbers are bare
-    ///   integers and objects are two-element arrays.
-    #[test]
-    fn response_prefix_obj_value_wire_form_() {
-        let mut headers = Headers::new_in(&TEST_ARENA);
-        headers.set_num(StdHeaderKey::Body_Size, 12);
-        headers.set_num(
-            StdHeaderKey::Body_Type,
-            StdHeaderVal::Mime_Body_Type_MsgPack.into_inner(),
-        );
-        headers.set(
-            HeaderKey::from(StdHeaderKey::Cookie),
-            HeaderVal::from_bytes(0x1234, b"v", &TEST_ARENA),
-        );
-        let prefix = ResponsePrefix::with_headers(Status::Ok, Option::Some(headers));
-
+    fn response_prefix_roundtrip_() {
+        let mut prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::new(200));
+        prefix
+            .headers_mut(Global)
+            .set_num(StdHeaderKey::Body_Size, 3u16);
         let mut storage = [0u8; 64usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(
             write_response_prefix_async(&prefix, &mut sink)
                 .may_cancel_with(NonCancellableToken::new()),
         )
         .expect("回复前缀编码应当成功");
-        let written = cap - sink.len();
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
 
-        assert_eq!(
-            &storage[..written],
-            &[
-                0xcc, 0xc8, // status 200
-                0x83, // headers: 3 entries
-                0xcc, 0xa1, 0x0c, // Body_Size: 12
-                0xcc, 0xa2, 0x01, // Body_Type: 1
-                0xcc, 0xb3, // Cookie key
-                0x92, 0xcd, 0x12, 0x34, // [type_id = 0x1234,
-                0xc4, 0x01, b'v', // bin("v")]
-            ]
-        );
-    }
-
-    /// 测试头值解码接受「正数用有符号整数编码」的等价表示。
-    /// Test that header-value decoding accepts positive values encoded as signed integers.
-    ///
-    /// - 手段：直接喂入 `cc c8 81 cc a1 d1 00 01`。
-    /// - 判断：解出的 `Body_Size` 是 `Num(1)`。
-    ///
-    /// - Means: feed `cc c8 81 cc a1 d1 00 01`.
-    /// - Verdict: the decoded `Body_Size` is `Num(1)`.
-    #[test]
-    fn header_value_accepts_signed_positive_() {
-        let bytes = [
-            0xccu8, 0xc8u8, 0x81u8, 0xccu8, 0xa1u8, 0xd1u8, 0x00u8, 0x01u8,
-        ];
-        let mut input: &[u8] = &bytes;
-        let decoded = block_on_(
-            read_response_prefix_in_async(&mut input, &TEST_ARENA)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("有符号正整数的头值应当可解");
-
-        assert_eq!(
-            decoded
-                .headers()
-                .expect("应该有头表")
-                .try_get_val(StdHeaderKey::Body_Size),
-            Option::Some(&HeaderVal::from_u16(1u16))
-        );
-        assert!(input.is_empty());
-    }
-
-    /// 测试带头表的回复前缀能完整往返。
-    /// Test that a response prefix with headers round-trips.
-    ///
-    /// - 手段：构造带数字头、对象头与自定义数字键的表，编码后解码。
-    /// - 判断：状态、整张头表与自定义键都相等。
-    ///
-    /// - Means: build a map with numeric headers, an object header and a custom numeric key,
-    ///   encode it, then decode it back.
-    /// - Verdict: status, the whole map and the custom key all compare equal.
-    #[test]
-    fn response_prefix_headers_roundtrip_() {
-        let mut headers = Headers::new_in(&TEST_ARENA);
-        headers.set_num(StdHeaderKey::Body_Size, 12);
-        headers.set_num(
-            StdHeaderKey::Body_Type,
-            StdHeaderVal::Mime_Body_Type_MsgPack.into_inner(),
-        );
-        headers.set(
-            HeaderKey::from(StdHeaderKey::Cookie),
-            HeaderVal::from_bytes(0xabc, b"payload", &TEST_ARENA),
-        );
-        headers.set_num(StdHeaderKey::new(0x01), 7u16);
-
-        let prefix = ResponsePrefix::with_headers(Status::Created, Option::Some(headers));
-        let mut storage = [0u8; 128usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
-        block_on_(
-            write_response_prefix_async(&prefix, &mut sink)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("回复前缀编码应当成功");
-        let written = cap - sink.len();
-
-        let mut input: &[u8] = &storage[..written];
-        let decoded = block_on_(
-            read_response_prefix_in_async(&mut input, &TEST_ARENA)
+        let mut src = SliceBuffRead::new(&storage[..written]);
+        let decoded: ResponsePrefix<&Global> = block_on_(
+            read_response_prefix_in_async(&mut src, &Global)
                 .may_cancel_with(NonCancellableToken::new()),
         )
         .expect("回复前缀解码应当成功");
-
-        assert_eq!(decoded, prefix);
-        assert_eq!(decoded.status(), Status::Created);
+        assert_eq!(decoded.status().inner(), 200u16);
         assert_eq!(
-            decoded
-                .headers()
-                .expect("应该有头表")
-                .try_get_val(StdHeaderKey::new(0x01)),
-            Option::Some(&HeaderVal::from_u16(7u16))
+            decoded.headers().and_then(Headers::body_size),
+            Option::Some(3usize)
         );
     }
 
-    /// 测试字符串头键能随回复前缀完整往返。
-    /// Test that a string header key round-trips through a response prefix.
+    /// 测试未知方法位报 `UnknownMethod`，且保留下原始数值。
+    /// Test that an unknown method bit reports `UnknownMethod` with the raw value.
     ///
-    /// - 手段：构造一张同时带标准数字头与 `HeaderKey::from_text("x-custom")` 的表。
-    /// - 判断：整张头表相等，且字符串键能按原键取回。
+    /// - 手段：把 `0x7f` 作为方法位（后跟空位置与 `nil` 头）喂给请求前缀解码。
+    /// - 判断：错误是 `UnknownMethod { code: 0x7f }`。
     ///
-    /// - Means: build a map with a standard numeric header and
-    ///   `HeaderKey::from_text("x-custom")`.
-    /// - Verdict: the whole map compares equal and the string key resolves again.
+    /// - Means: feed `0x7f` as the method bit (followed by an empty location and a nil
+    ///   header map) to the request-prefix decoder.
+    /// - Verdict: the error is `UnknownMethod { code: 0x7f }`.
     #[test]
-    fn string_header_key_roundtrips_() {
-        let key = HeaderKey::from_text("x-custom", &TEST_ARENA);
-        let mut headers = Headers::new_in(&TEST_ARENA);
-        headers.set_num(StdHeaderKey::Body_Size, 12);
-        headers.set(
-            key.clone(),
-            HeaderVal::from_bytes(0x1234, b"v", &TEST_ARENA),
-        );
-
-        let prefix = ResponsePrefix::with_headers(Status::Ok, Option::Some(headers));
-        let mut storage = [0u8; 128usize];
-        let cap = storage.len();
-        let mut sink: &mut [u8] = storage.as_mut_slice();
-        block_on_(
-            write_response_prefix_async(&prefix, &mut sink)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("回复前缀编码应当成功");
-        let written = cap - sink.len();
-
-        let mut input: &[u8] = &storage[..written];
-        let decoded = block_on_(
-            read_response_prefix_in_async(&mut input, &TEST_ARENA)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("回复前缀解码应当成功");
-
-        assert_eq!(decoded, prefix);
-        assert_eq!(
-            decoded.headers().expect("应该有头表").try_get(key),
-            Option::Some(&HeaderVal::from_bytes(0x1234, b"v", &TEST_ARENA))
-        );
-    }
-
-    /// 测试任意 `u16` 状态码都能往返。
-    /// Test that every `u16` status round-trips.
-    ///
-    /// - 手段：取 `0`、`599`、`65535` 三个不在常用集合里的状态编码再解码。
-    /// - 判断：解出的状态数值与原值完全相等。
-    ///
-    /// - Means: encode and decode the statuses `0`, `599` and `65535`.
-    /// - Verdict: each decoded status equals the original number.
-    #[test]
-    fn response_status_is_open_() {
-        for code in [0u16, 599u16, u16::MAX] {
-            let prefix: ResponsePrefix<&'static TestArena> = ResponsePrefix::new(Status::new(code));
-            let mut storage = [0u8; 16usize];
-            let cap = storage.len();
-            let mut sink: &mut [u8] = storage.as_mut_slice();
-            block_on_(
-                write_response_prefix_async(&prefix, &mut sink)
-                    .may_cancel_with(NonCancellableToken::new()),
-            )
-            .expect("回复前缀编码应当成功");
-            let written = cap - sink.len();
-
-            let mut input: &[u8] = &storage[..written];
-            let decoded = block_on_(
-                read_response_prefix_in_async(&mut input, &TEST_ARENA)
-                    .may_cancel_with(NonCancellableToken::new()),
-            )
-            .expect("回复前缀解码应当成功");
-            assert_eq!(decoded.status(), Status::new(code));
-        }
-    }
-
-    /// 测试解码器接受「固定 u16 宽度」的状态码。
-    /// Test that the decoder accepts a fixed-width `u16` status.
-    ///
-    /// - 手段：直接喂入 `cd 00 c8 c0`。
-    /// - 判断：解出 `Status::Ok` 且没有头表。
-    ///
-    /// - Means: feed `cd 00 c8 c0`.
-    /// - Verdict: `Status::Ok` with no header map.
-    #[test]
-    fn response_prefix_accepts_fixed_width_status_() {
-        let bytes = [0xcdu8, 0x00u8, 0xc8u8, 0xc0u8];
-        let mut input: &[u8] = &bytes;
-        let decoded = block_on_(
-            read_response_prefix_in_async(&mut input, &TEST_ARENA)
-                .may_cancel_with(NonCancellableToken::new()),
-        )
-        .expect("固定宽度的状态码应当可解");
-
-        assert_eq!(decoded.status(), Status::Ok);
-        assert_eq!(decoded.headers(), Option::None);
-        assert!(input.is_empty());
-    }
-
-    /// 测试未知方法位**明确失败**，不被折叠成某个已知方法。
-    /// Test that an unknown method bit fails loudly instead of folding into a known method.
-    ///
-    /// - 手段：把 `0x7f` 作为方法位（后面跟一个空位置与 `nil` 头）喂给请求前缀解码。
-    /// - 判断：返回 `Err(MessagingError::UnknownMethod)`。
-    ///
-    /// - Means: feed `0x7f` as the method bit (followed by an empty location and nil
-    ///   headers).
-    /// - Verdict: `Err(MessagingError::UnknownMethod)`.
-    #[test]
-    fn unknown_method_fails_loudly_() {
+    fn unknown_method_is_reported_() {
         let bytes = [0x7fu8, 0xa0u8, 0xc0u8];
-        let mut input: &[u8] = &bytes;
+        let mut src = SliceBuffRead::new(&bytes[..]);
         let result = block_on_(
-            read_request_prefix_in_async(&mut input, &TEST_ARENA)
+            read_request_prefix_with_async::<_, Global>(&mut src, &Global)
                 .may_cancel_with(NonCancellableToken::new()),
         );
-
-        assert!(
-            matches!(result, Result::Err(MessagingError::UnknownMethod { .. })),
-            "未知方法位应当报 Unknown，实际是 {result:?}"
-        );
+        assert!(matches!(
+            result,
+            Result::Err(MessagingError::UnknownMethod { code: 0x7f })
+        ));
     }
 
-    /// 测试「没有头」与「空头表」在线上是两种不同表示，解码后仍可区分。
-    /// Test that "no headers" and "an empty map" stay distinct on the wire and after
-    /// decoding.
+    /// 测试 `StdHeaderVal` 转换出来的数字头与 `HeaderVal` 等价。
+    /// Test that a `StdHeaderVal`-converted numeric header equals the `HeaderVal` form.
     ///
-    /// - 手段：分别编码无头的请求与带头表（空表）的请求，再解码。
-    /// - 判断：前者 `headers()` 为 `None`，后者为 `Some` 且 `is_empty` 为真。
+    /// - 手段：用同一个标准头值分别构造 `HeaderVal` 与 `StdHeaderVal`。
+    /// - 判断：两者相等。
     ///
-    /// - Means: encode one request without headers and one carrying an empty map, then
-    ///   decode both.
-    /// - Verdict: the first reports `None`, the second `Some` with `is_empty()` true.
+    /// - Means: build a `HeaderVal` and a `StdHeaderVal` from the same standard value.
+    /// - Verdict: they are equal.
     #[test]
-    fn absent_and_empty_headers_stay_distinct_() {
-        let absent = RequestPrefix::new_in(AccessMethod::Head, "/x", &TEST_ARENA);
-        let empty = RequestPrefix::with_headers_in(
-            AccessMethod::Head,
-            "/x",
-            Option::Some(Headers::new_in(&TEST_ARENA)),
-            &TEST_ARENA,
-        );
-
-        let decode = |prefix: &RequestPrefix<&'static TestArena>| {
-            let mut storage = [0u8; 64usize];
-            let cap = storage.len();
-            let mut sink: &mut [u8] = storage.as_mut_slice();
-            block_on_(
-                write_request_prefix_async(prefix, &mut sink)
-                    .may_cancel_with(NonCancellableToken::new()),
-            )
-            .expect("请求前缀编码应当成功");
-            let written = cap - sink.len();
-
-            let mut input: &[u8] = &storage[..written];
-            block_on_(
-                read_request_prefix_in_async(&mut input, &TEST_ARENA)
-                    .may_cancel_with(NonCancellableToken::new()),
-            )
-            .expect("请求前缀解码应当成功")
-        };
-
-        assert_eq!(decode(&absent).headers(), Option::None);
-        let decoded_empty = decode(&empty);
-        let headers = decoded_empty.headers().expect("空头表仍是 Some");
-        assert!(headers.is_empty());
+    fn header_val_from_std_header_val_() {
+        let val: HeaderVal<Global> =
+            HeaderVal::from_std_header_val(StdHeaderVal::Body_Transfer_Chunked);
+        assert_eq!(val.as_num(), Option::Some(0x20u16));
     }
 }

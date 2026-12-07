@@ -20,3 +20,25 @@ repository = "https://github.com/ljsnogard/mptp_rpc"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
+
+# ⚠️ 开发期临时补丁（依赖推送 / 发版后删除）
+#
+# 本 workspace 的几个同级依赖仍在各自仓库的**开发分支**上，gitee 镜像尚未同步：
+#
+# - `denco`：v0.2.0 在 `dev/v0.2.0` 分支，但仍有依赖（如尚未迁移的 `rpc_svc_macro`）
+#   写默认分支（v0.1）；不统一来源就会出现「同名不同源」的 `abs_denco` trait。
+# - `buffex`：gitee 的 `refactor/abs_buff` 分支落后于本地 `main`，而 gitee 上的
+#   `abs_smux` 仍指向该旧分支；旧版 `IntoBuffRead` 与 `abs_smux` 的新签名不兼容。
+#
+# 因此开发期统一重定向到同级检出。推送 / 发版后删除本段即可。
+[patch."https://gitee.com/lino_snsalias/denco.rs.git"]
+abs_denco = { path = "../denco/abs_denco" }
+denco_macro = { path = "../denco/denco_macro" }
+mp_denco = { path = "../denco/mp_denco" }
+
+[patch."https://gitee.com/lino_snsalias/buffex.rs.git"]
+abs_buff = { path = "../buffex.rs/abs_buff" }
+buffex = { path = "../buffex.rs/buffex" }
+buffex_tokio_adapt = { path = "../buffex.rs/buffex_tokio_adapt" }
+buffex_compio_adapt = { path = "../buffex.rs/buffex_compio_adapt" }
+

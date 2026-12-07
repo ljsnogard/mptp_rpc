@@ -21,10 +21,12 @@
 //! # Examples
 //!
 //! ```
+//! use mptp_wire::x_deps::abs_buff::SliceBuffRead;
 //! use mptp_wire::limited::LimitedReader;
 //!
 //! # async fn demo() {
-//! let mut src: &[u8] = b"hello world";
+//! let data = b"hello world";
+//! let mut src = SliceBuffRead::new(&data[..]);
 //! // 这次读取只允许看到前 5 个字节，之后表现为流结束。
 //! let mut limited = LimitedReader::new(&mut src, 5usize);
 //! assert_eq!(limited.remaining(), 5usize);
@@ -36,8 +38,7 @@ use core::{error::Error, fmt};
 use abs_buff::{
     Demand, TrBuffRead, TrBuffTryRead, TrBuffTryWrite, TrBuffWrite,
     buffer::{
-        SegmMut, SegmRef, TrBuffSegmMut, TrBuffSegmRef, TrBuffSegmView, TrConsumerState,
-        TrProducerState,
+        SegmMut, SegmRef, TrConsumerState, TrProducerState, TrSegmMut, TrSegmRef, TrSegmView,
     },
     error::{ReadErrTag, TrTaggedError, WriteErrTag},
     gen_may_cancel_future,
@@ -48,7 +49,7 @@ use anylr::SomeOf;
 
 use crate::{
     io_::ReadExactError,
-    x_deps::{abs_buff, abs_cancel}
+    x_deps::{abs_buff, abs_cancel},
 };
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
@@ -163,7 +164,7 @@ pub(super) fn split_some_of_<TyLeft, TyRight>(
 /// 对单片段就是「未消费量」；对多片段（环尾拆开）是各片之和。只做求和，不分配。
 pub(super) fn total_of_<TySegm>(segm: &TySegm) -> usize
 where
-    TySegm: TrBuffSegmView,
+    TySegm: TrSegmView,
 {
     segm.iter_slices()
         .into_iter()
@@ -174,11 +175,11 @@ where
 /// 读段的透明包装：被回收时把「消费掉的字节数」结算回额度。
 ///
 /// 它自身不改变段的内容与顺序，只是把 `S` 原样转发出去；`take_segm_ref` /
-/// `as_segm_ref` 也都直接委托给 `S`，因此子段的消费会照常推进 `S` 的位置，最终在
+/// `first_segm_ref` 也都直接委托给 `S`，因此子段的消费会照常推进 `S` 的位置，最终在
 /// **本包装**被回收时一次性结算——父子段不会重复计数。
 pub struct LimitedRefSegm<'f, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     segm_: S,
     left_: &'f mut usize,
@@ -187,7 +188,7 @@ where
 
 impl<'f, S> LimitedRefSegm<'f, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     /// 由底层段、额度计数器与借出时的剩余总量构造。
     pub(super) const fn new_(segm: S, left: &'f mut usize, total: usize) -> Self {
@@ -201,7 +202,7 @@ where
 
 impl<S> Drop for LimitedRefSegm<'_, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     fn drop(&mut self) {
         let consumed = self.total_.saturating_sub(total_of_(&self.segm_));
@@ -209,9 +210,9 @@ where
     }
 }
 
-impl<S> TrBuffSegmView for LimitedRefSegm<'_, S>
+impl<S> TrSegmView for LimitedRefSegm<'_, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     type SlicesIter<'f>
         = S::SlicesIter<'f>
@@ -237,12 +238,12 @@ where
     }
 }
 
-impl<'a, S> TrBuffSegmRef<'a, u8> for LimitedRefSegm<'a, S>
+impl<'a, S> TrSegmRef<'a, u8> for LimitedRefSegm<'a, S>
 where
-    S: TrBuffSegmRef<'a, u8>,
+    S: TrSegmRef<'a, u8>,
 {
-    type Reclaimer<'f>
-        = S::Reclaimer<'f>
+    type Reclaim<'f>
+        = S::Reclaim<'f>
     where
         Self: 'f,
         S: 'f;
@@ -259,8 +260,8 @@ where
     }
 
     #[inline]
-    fn as_segm_ref<'f>(&'f mut self) -> SegmRef<'f, u8, Self::Reclaimer<'f>> {
-        self.segm_.as_segm_ref()
+    fn first_segm_ref<'f>(&'f mut self) -> Option<SegmRef<'f, u8, Self::Reclaim<'f>>> {
+        self.segm_.first_segm_ref()
     }
 }
 
@@ -270,7 +271,7 @@ where
 /// `S` 的写位置。
 pub struct LimitedMutSegm<'f, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     segm_: S,
     left_: &'f mut usize,
@@ -279,7 +280,7 @@ where
 
 impl<'f, S> LimitedMutSegm<'f, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     /// 由底层段、额度计数器与借出时的剩余空间总量构造。
     const fn new_(segm: S, left: &'f mut usize, total: usize) -> Self {
@@ -293,7 +294,7 @@ where
 
 impl<S> Drop for LimitedMutSegm<'_, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     fn drop(&mut self) {
         let written = self.total_.saturating_sub(total_of_(&self.segm_));
@@ -301,9 +302,9 @@ where
     }
 }
 
-impl<S> TrBuffSegmView for LimitedMutSegm<'_, S>
+impl<S> TrSegmView for LimitedMutSegm<'_, S>
 where
-    S: TrBuffSegmView,
+    S: TrSegmView,
 {
     type SlicesIter<'f>
         = S::SlicesIter<'f>
@@ -329,12 +330,12 @@ where
     }
 }
 
-impl<'a, S> TrBuffSegmMut<'a, u8> for LimitedMutSegm<'a, S>
+impl<'a, S> TrSegmMut<'a, u8> for LimitedMutSegm<'a, S>
 where
-    S: TrBuffSegmMut<'a, u8>,
+    S: TrSegmMut<'a, u8>,
 {
-    type Reclaimer<'f>
-        = S::Reclaimer<'f>
+    type Reclaim<'f>
+        = S::Reclaim<'f>
     where
         Self: 'f,
         S: 'f;
@@ -351,8 +352,8 @@ where
     }
 
     #[inline]
-    fn as_segm_mut<'f>(&'f mut self) -> SegmMut<'f, u8, Self::Reclaimer<'f>> {
-        self.segm_.as_segm_mut()
+    fn first_segm_mut<'f>(&'f mut self) -> Option<SegmMut<'f, u8, Self::Reclaim<'f>>> {
+        self.segm_.first_segm_mut()
     }
 }
 
@@ -391,10 +392,12 @@ pub(super) fn narrow_demand_(demand: &Demand<usize>, remaining: usize) -> Option
 /// # Examples
 ///
 /// ```
+/// use mptp_wire::x_deps::abs_buff::SliceBuffRead;
 /// use mptp_wire::limited::LimitedReader;
 ///
 /// # async fn demo() {
-/// let mut src: &[u8] = b"hello world";
+/// let data = b"hello world";
+/// let mut src = SliceBuffRead::new(&data[..]);
 /// let mut limited = LimitedReader::new(&mut src, 5usize);
 /// assert_eq!(limited.remaining(), 5usize);
 /// # }
@@ -446,7 +449,7 @@ pub(super) fn limited_try_read_<'f, R>(
     inner: &'f mut R,
     remaining: &'f mut usize,
     demand_slot: &'f mut Demand<usize>,
-    demand: &'f Demand<usize>,
+    demand: &Demand<usize>,
 ) -> SomeOf<LimitedRefSegm<'f, R::SegmRef<'f>>, LimitedReaderError<R::Err>>
 where
     R: TrBuffRead<u8>,
@@ -466,7 +469,7 @@ where
     }
 }
 
-impl<R> TrBuffTryRead<u8> for LimitedReader<'_, R>
+impl<'a, R> TrBuffTryRead<u8> for LimitedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
@@ -477,10 +480,7 @@ where
 
     type Err = LimitedReaderError<R::Err>;
 
-    fn try_read<'f>(
-        &'f mut self,
-        demand: &'f Demand<usize>,
-    ) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
+    fn try_read<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
         let LimitedReader {
             inner_,
             remaining_,
@@ -490,7 +490,7 @@ where
     }
 }
 
-impl<R> TrBuffRead<u8> for LimitedReader<'_, R>
+impl<'a, R> TrBuffRead<u8> for LimitedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
@@ -539,7 +539,7 @@ pub(super) async fn limited_read_step_<'f, R, K>(
     inner: &'f mut R,
     remaining: &'f mut usize,
     demand_slot: &'f mut Demand<usize>,
-    demand: &'f Demand<usize>,
+    demand: &Demand<usize>,
     cancel: K,
 ) -> SomeOf<LimitedRefSegm<'f, R::SegmRef<'f>>, LimitedReaderError<R::Err>>
 where
@@ -605,11 +605,12 @@ where
 /// # Examples
 ///
 /// ```
+/// use mptp_wire::x_deps::abs_buff::SliceBuffWrite;
 /// use mptp_wire::limited::LimitedWriter;
 ///
 /// # async fn demo() {
 /// let mut storage = [0u8; 8];
-/// let mut sink: &mut [u8] = &mut storage;
+/// let mut sink = SliceBuffWrite::new(&mut storage[..]);
 /// let limited = LimitedWriter::new(&mut sink, 3usize);
 /// assert_eq!(limited.remaining(), 3usize);
 /// # }
@@ -656,7 +657,7 @@ where
     }
 }
 
-impl<W> TrBuffTryWrite<u8> for LimitedWriter<'_, W>
+impl<'a, W> TrBuffTryWrite<u8> for LimitedWriter<'a, W>
 where
     W: TrBuffWrite<u8> + TrProducerState,
 {
@@ -667,10 +668,7 @@ where
 
     type Err = LimitedWriterError<W::Err>;
 
-    fn try_write<'f>(
-        &'f mut self,
-        demand: &'f Demand<usize>,
-    ) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
+    fn try_write<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
         let narrowed = narrow_demand_(demand, self.remaining_);
         let narrowed = match narrowed {
             Option::Some(narrowed) => narrowed,
@@ -692,7 +690,7 @@ where
     }
 }
 
-impl<W> TrBuffWrite<u8> for LimitedWriter<'_, W>
+impl<'a, W> TrBuffWrite<u8> for LimitedWriter<'a, W>
 where
     W: TrBuffWrite<u8> + TrProducerState,
 {
@@ -799,18 +797,15 @@ where
             return Result::Err(ReadExactError::Inner(err));
         };
 
-        // 与 `AsStdRead` 同一条路径：段的缓冲就是源自己的内存，`u8` 没有 drop 需求，
-        // 搬移只推进段自身的偏移。
-        let rest = &mut dst[filled..];
-        let target = unsafe {
-            core::slice::from_raw_parts_mut(
-                rest.as_mut_ptr().cast::<core::mem::MaybeUninit<u8>>(),
-                rest.len(),
-            )
+        // `&mut [u8]` 本身就是 `IntoSegmMut` 目标；`move_items_to` 会跨源段的
+        // 多个连续片搬运，且 `u8: Copy` 使其走安全路径（无需 `unsafe`）。
+        let Some(mut child) = segm.first_segm_ref() else {
+            return Result::Err(ReadExactError::Stalled {
+                expected: total,
+                filled,
+            });
         };
-        let mut child = segm.as_segm_ref();
-        // SAFETY: 被搬的是 `u8`（无需 drop），`target` 在整个搬移期间独占借用。
-        let moved = unsafe { child.move_items_to_buff(target) };
+        let moved = child.move_items_to(&mut dst[filled..]);
         debug_assert!(moved <= total - filled);
         filled += moved;
         if moved == 0usize {

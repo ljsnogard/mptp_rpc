@@ -99,7 +99,10 @@ where
             let mut prefix = ResponsePrefix::new(Status::MethodNotAllowed);
             prefix.headers_mut(session.allocator().clone()).set(
                 HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
-                HeaderVal::from_text(allowed.to_allow_value(), session.allocator().clone()),
+                HeaderVal::from_text(
+                    allowed.to_allow_value().as_str(),
+                    session.allocator().clone(),
+                ),
             );
             session
                 .response_prefix(prefix)

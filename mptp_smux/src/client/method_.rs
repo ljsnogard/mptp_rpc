@@ -153,9 +153,10 @@ where
         key: impl Into<HeaderKey<BumpListAlloc<A>>>,
         text: impl AsRef<str>,
     ) -> Self {
-        self.prefix_
-            .headers_mut(self.alloc_.clone())
-            .set(key, HeaderVal::from_text(text, self.alloc_.clone()));
+        self.prefix_.headers_mut(self.alloc_.clone()).set(
+            key,
+            HeaderVal::from_text(text.as_ref(), self.alloc_.clone()),
+        );
         self
     }
 
@@ -165,7 +166,7 @@ where
     pub fn header_text_named(mut self, name: &str, text: impl AsRef<str>) -> Self {
         self.prefix_.headers_mut(self.alloc_.clone()).set(
             HeaderKey::from_text(name, self.alloc_.clone()),
-            HeaderVal::from_text(text, self.alloc_.clone()),
+            HeaderVal::from_text(text.as_ref(), self.alloc_.clone()),
         );
         self
     }

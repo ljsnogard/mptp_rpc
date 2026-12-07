@@ -42,12 +42,14 @@
 //! # Examples
 //!
 //! ```
+//! use mptp_wire::x_deps::abs_buff::{SliceBuffRead, SliceBuffWrite};
 //! use mptp_wire::chunked::ChunkedEncode;
 //!
 //! # async fn demo() {
-//! let mut src: &[u8] = b"abc";
+//! let data = [b'a', b'b', b'c'];
+//! let mut src = SliceBuffRead::new(&data[..]);
 //! let mut storage = [0u8; 64];
-//! let mut sink: &mut [u8] = &mut storage;
+//! let mut sink = SliceBuffWrite::new(&mut storage[..]);
 //! let mut encode = ChunkedEncode::new(&mut src, &mut sink);
 //! // 搬完之后线上是 00 03 61 62 63 00 00：一块内容，加一个终止块。
 //! let wire = encode.write_all_async().await.expect("搬运不该失败");
@@ -58,8 +60,8 @@
 use core::error::Error;
 
 use abs_buff::{
-    Demand, TrBuffRead, TrBuffTryRead, TrBuffFlush,
-    buffer::{TrBuffSegmMut, TrBuffSegmRef, TrConsumerState, TrProducerState},
+    Demand, TrBuffFlush, TrBuffRead, TrBuffTryRead,
+    buffer::{TrConsumerState, TrProducerState, TrSegmMut, TrSegmRef},
     error::{ReadErrTag, TrTaggedError},
     gen_may_cancel_future,
     x_deps::anylr,
@@ -70,7 +72,7 @@ use anylr::SomeOf;
 use crate::{
     io_::ReadExactError,
     limited::{LimitedRefSegm, narrow_demand_, read_exact_into_async_, split_some_of_, total_of_},
-    x_deps::{abs_buff, abs_cancel}
+    x_deps::{abs_buff, abs_cancel},
 };
 
 /// 单个块能承载的最大字节数：`u16` 的上限。
@@ -141,7 +143,8 @@ impl<TySrcErr, TyDstErr> Error for ChunkedEncodeError<TySrcErr, TyDstErr>
 where
     TySrcErr: Error,
     TyDstErr: Error,
-{}
+{
+}
 
 /// 分块搬运器：把一个**读半边**的内容按块搬进一个**写半边**。
 ///
@@ -168,12 +171,14 @@ where
 /// # Examples
 ///
 /// ```
+/// use mptp_wire::x_deps::abs_buff::{SliceBuffRead, SliceBuffWrite};
 /// use mptp_wire::chunked::ChunkedEncode;
 ///
 /// # async fn demo() {
-/// let mut src: &[u8] = b"abc";
+/// let data = [b'a', b'b', b'c'];
+/// let mut src = SliceBuffRead::new(&data[..]);
 /// let mut storage = [0u8; 64];
-/// let mut sink: &mut [u8] = &mut storage;
+/// let mut sink = SliceBuffWrite::new(&mut storage[..]);
 /// let mut writer = ChunkedEncode::new(&mut src, &mut sink);
 /// // 线上是 00 03 61 62 63 00 00：一块内容，加一个终止块。
 /// let wire = writer.write_all_async().await.expect("搬运不该失败");
@@ -291,10 +296,8 @@ where
             // 段内的顺序就是线上顺序：先 2 字节大端长度，再内容。
             // `len <= cap <= K_MAX_CHUNK_PAYLOAD`，所以这里不会截断。
             let prefix = (len as u16).to_be_bytes();
-            let head = {
-                let mut dst_child = dst_segm.as_segm_mut();
-                dst_child.clone_items_from_buff(&prefix)
-            };
+            // `&[u8]` 是 `IntoSegmRef` 源；`move_items_from` 跨目标段搬运。
+            let head = dst_segm.move_items_from(&prefix[..]);
             if head != 2usize {
                 return Result::Err(ChunkedEncodeError::Unsatisfied {
                     expected: 2usize + len,
@@ -306,8 +309,12 @@ where
             // 直到本块的全部内容都写进目标段。
             let mut moved_into_dst = 0usize;
             while moved_into_dst < len {
-                let mut src_child = src_segm.as_segm_ref();
-                let mut dst_child = dst_segm.as_segm_mut();
+                let Some(mut src_child) = src_segm.first_segm_ref() else {
+                    break;
+                };
+                let Some(mut dst_child) = dst_segm.first_segm_mut() else {
+                    break;
+                };
                 let step = src_child.move_items_to_segm(&mut dst_child);
                 if step == 0usize {
                     break;
@@ -338,10 +345,7 @@ where
         Result::Ok(segm) => segm,
         Result::Err(err) => return Result::Err(ChunkedEncodeError::Target(err)),
     };
-    let head = {
-        let mut dst_child = dst_segm.as_segm_mut();
-        dst_child.clone_items_from_buff(&0u16.to_be_bytes())
-    };
+    let head = dst_segm.move_items_from(&0u16.to_be_bytes()[..]);
     drop(dst_segm);
     if head != 2usize {
         return Result::Err(ChunkedEncodeError::Unsatisfied {
@@ -482,7 +486,7 @@ pub(super) fn chunked_try_read_<'f, R>(
     chunk_left: &'f mut usize,
     ended: bool,
     demand_slot: &'f mut Demand<usize>,
-    demand: &'f Demand<usize>,
+    demand: &Demand<usize>,
 ) -> SomeOf<LimitedRefSegm<'f, R::SegmRef<'f>>, ChunkedReadError<R::Err>>
 where
     R: TrBuffRead<u8>,
@@ -507,19 +511,17 @@ where
     }
 }
 
-impl<R> TrBuffTryRead<u8> for ChunkedReader<'_, R>
+impl<'a, R> TrBuffTryRead<u8> for ChunkedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SegmRef<'f> = LimitedRefSegm<'f, R::SegmRef<'f>>
+    type SegmRef<'f>
+        = LimitedRefSegm<'f, R::SegmRef<'f>>
     where
         Self: 'f;
     type Err = ChunkedReadError<R::Err>;
 
-    fn try_read<'f>(
-        &'f mut self,
-        demand: &'f Demand<usize>,
-    ) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
+    fn try_read<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
         let ChunkedReader {
             chunked_src_: inner_,
             chunk_left_,
@@ -530,7 +532,7 @@ where
     }
 }
 
-impl<R> TrBuffRead<u8> for ChunkedReader<'_, R>
+impl<'a, R> TrBuffRead<u8> for ChunkedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
@@ -567,7 +569,7 @@ pub(super) async fn chunked_read_step_<'f, R, K>(
     chunk_left: &'f mut usize,
     ended: &'f mut bool,
     demand_slot: &'f mut Demand<usize>,
-    demand: &'f Demand<usize>,
+    demand: &Demand<usize>,
     cancel: K,
 ) -> SomeOf<LimitedRefSegm<'f, R::SegmRef<'f>>, ChunkedReadError<R::Err>>
 where

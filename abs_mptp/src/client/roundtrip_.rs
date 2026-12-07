@@ -1,82 +1,115 @@
-use abs_cancel::TrMayCancel;
+use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 
-use crate::{
-    messaging::{TrResponsePrefix, content::{TrMptpContRecv, TrMptpContSend}},
-    x_deps::abs_cancel,
-};
+use super::config as client_config;
+use crate::x_deps::abs_cancel::TrMayCancel;
+use crate::{messaging::content::TrMptpContRecv, x_deps::abs_buff};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RoundtripState {
-    /// 准备发送请求体
+    /// 准备发送请求体。
     SendingBody,
 
-    /// 准备发送后缀流（用于Push 或者 Call）
+    /// 准备发送后缀流（用于 Push 或者 Call）。
     SendingSuffix,
 
-    /// 请求已整体发出，等待对端回复
+    /// 请求已整体发出，等待对端回复。
     WaitingResp,
 
-    /// 响应已到达，且会话状态就绪可以接收
+    /// 响应已到达，且会话状态就绪可以接收。
     PrefixReady,
 
-    /// 回复存在回复体且会话状态就绪可以接收
+    /// 回复存在回复体且会话状态就绪可以接收。
     BodyReady,
 
-    /// 会话存在 Suffix Stream 且就绪可以接收
+    /// 会话存在 Suffix Stream 且就绪可以接收。
     SuffixReady,
 
-    /// 会话已结束（可能出错或者没有出错）
+    /// 会话已结束（可能出错或者没有出错）。
     Terminated,
 }
 
-/// 一个与对端之间的往返式会话对象。通常一个往返会话就是围绕一个 abs_smux 概念
-/// 里的 channel 进行的通信过程。通常一个会话对象也是其请求和答复等各类衍生对象
-/// 生命周期的存活根。
-pub trait TrRoundtripSession {
-    type RespBodyRead<'f>: 'f + TrMptpContRecv where Self: 'f;
+/// 一个与对端之间的往返式会话对象。通常一个往返会话就是围绕一个 `abs_smux` 概念
+/// 里的 channel 进行的通信过程。会话对象也是其请求 / 答复等衍生对象生命周期的
+/// 存活根。
+///
+/// # 为什么要生命周期与配置参数
+///
+/// 会话在 [`Self::recv_resp_prefix_async`] 里返回的响应前缀可能借用会话自己持有的
+/// 存储，因此 trait 带 `'a`；配置参数 `C` 则把「响应前缀长什么样」钉在调用方的
+/// 配置上，而不是假定某一具体线上类型。
+pub trait TrRoundtripSession<'a, C>
+where
+    C: client_config::TrConfig,
+    Self: 'a,
+{
+    /// 回复体的读视图：定长 / 分块二选一。
+    type RespBodyRead<'f>: 'f + TrMptpContRecv
+    where
+        Self: 'f;
 
-    type RespPrefix<'f>: 'f + TrResponsePrefix where Self: 'f;
-
-    type RespSuffixRead<'f>: 'f + TrMptpContRecv where Self: 'f;
+    /// 回复后缀流的读视图。
+    type RespSuffixRead<'f>: 'f + TrMptpContRecv
+    where
+        Self: 'f;
 
     type Err: core::error::Error;
 
-    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-
     fn state(&self) -> RoundtripState;
 
-    fn send_req_body_async<'f, B>(
-        &'f mut self,
-        body: B,
-    ) -> impl TrMayCancel<'f,
-        MayCancelOutput = Result<RoundtripState, Self::Err>,
-    > where
-        B: TrMptpContSend;
+    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+    // 发送请求体 / 后缀流
+    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
-    fn send_req_suffix_async<'f, S>(
+    type SendReqBodyAsync<'f, R>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, Self::Err>>
+    where
+        R: 'f + TrBuffRead<u8> + TrConsumerState,
+        Self: 'f;
+
+    fn send_req_body_async<'f, R>(&'f mut self, body: &'f mut R) -> Self::SendReqBodyAsync<'f, R>
+    where
+        R: TrBuffRead<u8> + TrConsumerState;
+
+    type SendReqSuffixAsync<'f, R>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, Self::Err>>
+    where
+        R: 'f + TrBuffRead<u8> + TrConsumerState,
+        Self: 'f;
+
+    fn send_req_suffix_async<'f, R>(
         &'f mut self,
-        suffix: S,
-    ) -> impl TrMayCancel<'f,
-        MayCancelOutput = Result<RoundtripState, Self::Err>,
-    > where
-        S: TrMptpContSend;
+        suffix: &'f mut R,
+    ) -> Self::SendReqSuffixAsync<'f, R>
+    where
+        R: TrBuffRead<u8> + TrConsumerState;
+
+    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+    // 接收回复
+    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
     /// 接收对端就本次请求给出的响应前缀（状态码 + 头）。
-    fn recv_resp_prefix_async<'f>(
-        &'f mut self,
-    ) -> impl TrMayCancel<'f,
-        MayCancelOutput = Result<Self::RespPrefix<'f>, Self::Err>>;
+    ///
+    /// 返回的是**响应**前缀（`RespPrefix`）：它与本端发出的请求前缀是两个独立的
+    /// 类型——对端可能由另一份代码编译、独立升级。
+    type RecvRespPrefixAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<client_config::RespPrefix<'a, C>, Self::Err>>
+    where
+        Self: 'f,
+        'a: 'f;
 
-    /// 读取回复体。如果在调用时并非处于能读取回复体的状态则报错。
-    fn recv_resp_body_async<'f>(
-        &'f mut self,
-    ) -> impl TrMayCancel<'f,
-        MayCancelOutput = Result<Self::RespBodyRead<'f>, Self::Err>>;
+    /// 接收对端就本次请求给出的响应前缀（状态码 + 头）。
+    fn recv_resp_prefix_async<'f>(&'f mut self) -> Self::RecvRespPrefixAsync<'f>
+    where
+        'a: 'f;
 
-    /// 读取本次回复的后缀流。如果在调用时并非处于能读取后缀流的状态则报错。
-    fn recv_resp_suffix_async<'f>(
-        &'f mut self,
-    ) -> impl TrMayCancel<'f,
-        MayCancelOutput = Result<Self::RespSuffixRead<'f>, Self::Err>>;
+    type RecvRespBodyAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Self::RespBodyRead<'f>, Self::Err>>
+    where
+        Self: 'f;
+
+    /// 读取回复体。调用时并非处于能读取回复体的状态则报错。
+    fn recv_resp_body_async<'f>(&'f mut self) -> Self::RecvRespBodyAsync<'f>;
+
+    type RecvSuffixAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Self::RespSuffixRead<'f>, Self::Err>>
+    where
+        Self: 'f;
+
+    /// 读取本次回复的后缀流。调用时并非处于能读取后缀流的状态则报错。
+    fn recv_resp_suffix_async<'f>(&'f mut self) -> Self::RecvSuffixAsync<'f>;
 }

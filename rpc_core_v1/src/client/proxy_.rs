@@ -22,7 +22,6 @@ use alloc::{
 use core::{marker::PhantomData, mem::MaybeUninit};
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_denco::{de::TrDecodableOwned, ser::TrEncodable};
 use abs_mptp::{
     client::{TrMptpClient, TrRoundtripSession},
     spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
@@ -33,6 +32,7 @@ use mptp_wire::{Headers, RequestPrefix};
 
 use crate::{
     client as rpc_client,
+    codec_::TrBodyCodec,
     messaging::body_::{
         BodyRing_, K_BODY_RING_CAP_, decode_from_async_, encode_into_async_, read_body_async_,
     },
@@ -194,8 +194,8 @@ where
     'a: 'f,
     C: rpc_client::TrRpcClientConfig,
     I: TrRpcInterface,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
     TyTok: TrCancellationToken,
 {
     let client = proxy.client();
@@ -283,7 +283,7 @@ pub fn call_endpoint_no_body_async<'f, C, Req>(
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<()>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
+    Req: TrBodyCodec + 'f,
 {
     EndpointCallNoBodyAsync::new(client, method, path.to_string(), request)
 }
@@ -300,7 +300,7 @@ async fn endpoint_call_no_body_async_<'f, C, Req, K>(
 ) -> RpcResult<()>
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
+    Req: TrBodyCodec + 'f,
     K: TrCancellationToken,
 {
     let alloc = client.new_request_alloc();
@@ -383,8 +383,8 @@ pub fn call_endpoint_typed_async<'f, C, Req, Rep>(
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
 {
     call_endpoint_typed_with_headers_async::<C, Req, Rep>(
         client,
@@ -419,8 +419,8 @@ pub fn call_endpoint_typed_with_headers_async<'f, C, Req, Rep>(
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
 {
     EndpointCallTypedAsync::<'f, 'f, C, Req, Rep>::new(
         client,
@@ -446,8 +446,8 @@ async fn endpoint_call_typed_async_<'f, C, Req, Rep, K>(
 ) -> RpcResult<Rep>
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
     K: TrCancellationToken,
 {
     let alloc = client.new_request_alloc();
@@ -544,8 +544,8 @@ where
     'a: 'f,
     C: crate::client::TrRpcClientConfig + 'f,
     I: TrRpcInterface + 'f,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
 {
     UnaryCallAsync::<'a, 'f, 'f, C, I, Req, Rep>::new(proxy, service, request)
 }
@@ -569,8 +569,8 @@ pub fn call_endpoint_async<'f, C, Req, Rep>(
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
 {
     EndpointCallAsync::new(client, method, path.to_string(), request)
 }
@@ -587,8 +587,8 @@ async fn endpoint_call_async_<'f, C, Req, Rep, K>(
 ) -> RpcResult<Rep>
 where
     C: crate::client::TrRpcClientConfig + 'f,
-    Req: TrEncodable + 'f,
-    Rep: TrDecodableOwned + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
     K: TrCancellationToken,
 {
     let alloc = client.new_request_alloc();

@@ -11,6 +11,7 @@
 //! responses it sends back. The client's contract lives in [`crate::client`]; the two are
 //! deliberately separate, since they may be compiled and upgraded independently.
 
+pub mod config;
 pub mod context;
 
 pub use context::TrServingContext;

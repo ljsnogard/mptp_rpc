@@ -71,7 +71,7 @@ use crate::{
 /// 垛口内部表示。
 pub trait TrUserConn<TyDock>
 where
-    Self: TrConnection<Config: TrMuxConfig<Data = u8, Dock = TyDock>>,
+    Self: TrConnection<u8, Config: TrMuxConfig<u8, Dock = TyDock>>,
     TyDock: TrDefaultDock,
 {
     /// 把协议约定的默认服务垛口数值变成**本端垛口类型上的取值**。
@@ -126,7 +126,7 @@ impl_default_dock_!(u64);
 impl<CyConn, CyDock> TrUserConn<CyDock> for CyConn
 where
     CyDock: TrDefaultDock,
-    CyConn: TrConnection<Config: TrMuxConfig<Data = u8, Dock = CyDock>>,
+    CyConn: TrConnection<u8, Config: TrMuxConfig<u8, Dock = CyDock>>,
 {
     fn default_serving_dock() -> CyDock {
         <CyDock as TrDefaultDock>::default_serving_dock()
@@ -162,7 +162,7 @@ type TypeMark_<TyConn, TyDock, TyAllocCfg> = PhantomData<fn() -> (TyConn, TyDock
 /// 各有缺省值，只关心传输的场合可以只写第一个。
 pub struct ClientConfig<
     TyConn,
-    TyDock = <<TyConn as TrConnection>::Config as TrMuxConfig>::Dock,
+    TyDock = <<TyConn as TrConnection<u8>>::Config as TrMuxConfig<u8>>::Dock,
     TyAllocCfg = DefaultRpcAllocConfig,
 > {
     /// 三个类型参数只出现在关联类型与函数体里，字段本身不含它们。
@@ -184,7 +184,7 @@ impl<TyConn, TyDock, TyAllocCfg> ClientConfig<TyConn, TyDock, TyAllocCfg> {
 impl<TyConn, TyDock, TyAllocCfg> abs_mptp::client::config::TrConfig
     for ClientConfig<TyConn, TyDock, TyAllocCfg>
 where
-    TyConn: TrConnection<Config: TrMuxConfig<Data = u8, Dock = TyDock>> + 'static,
+    TyConn: TrConnection<u8, Config: TrMuxConfig<u8, Dock = TyDock>> + 'static,
     TyDock: TrDefaultDock + 'static,
     TyAllocCfg: TrRpcClientAllocConfig + 'static,
 {
@@ -242,7 +242,7 @@ where
 /// [`abs_mptp::serving::config::TrConfig`] 与 [`mptp_smux::serving::config::TrConfig`]。
 pub struct ServingConfig<
     TyConn,
-    TyDock = <<TyConn as TrConnection>::Config as TrMuxConfig>::Dock,
+    TyDock = <<TyConn as TrConnection<u8>>::Config as TrMuxConfig<u8>>::Dock,
     TyAllocCfg = DefaultServingAllocConfig,
 > {
     /// 三个类型参数只出现在关联类型与函数体里，字段本身不含它们。
@@ -261,7 +261,7 @@ impl<TyConn, TyDock, TyAllocCfg> ServingConfig<TyConn, TyDock, TyAllocCfg> {
 impl<TyConn, TyDock, TyAllocCfg> abs_mptp::serving::config::TrConfig
     for ServingConfig<TyConn, TyDock, TyAllocCfg>
 where
-    TyConn: TrConnection<Config: TrMuxConfig<Data = u8, Dock = TyDock>> + 'static,
+    TyConn: TrConnection<u8, Config: TrMuxConfig<u8, Dock = TyDock>> + 'static,
     TyDock: TrDefaultDock + 'static,
     TyAllocCfg: TrServingAllocConfig + 'static,
 {

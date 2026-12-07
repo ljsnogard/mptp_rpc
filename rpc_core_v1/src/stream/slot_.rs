@@ -21,8 +21,6 @@ use core::{
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffFlush, TrBuffWrite};
 use abs_cancel::{NonCancellableToken, TrMayCancel};
-use abs_denco::ser::TrEncodable;
-use mp_denco::MpEncoder;
 use mptp_smux::{
     client::{
         RequestSuffixStream, RequestSuffixWriter, Response,
@@ -35,8 +33,9 @@ use mptp_smux::{
 };
 
 use crate::{
+    codec_::TrBodyCodec,
     stream::{StreamError, StreamFuture},
-    x_deps::{abs_async_iter, abs_buff, abs_cancel, abs_denco, mp_denco, mptp_smux},
+    x_deps::{abs_async_iter, abs_buff, abs_cancel, mptp_smux},
 };
 
 /// 一个能借出标准 [`TrBuffWrite`] 的后缀写端。
@@ -170,7 +169,7 @@ pub struct Slot<'f, T, W> {
 
 impl<'f, T, W> Slot<'f, T, W>
 where
-    T: TrEncodable + 'f,
+    T: TrBodyCodec + 'f,
     W: TrSuffixWrite + 'f,
 {
     /// 把 `value` 直接编码进底层 suffix 的写 buff。
@@ -204,9 +203,7 @@ where
 
             let encoded = {
                 let mut view = writer.writer_mut()?;
-                value
-                    .encode_async(MpEncoder::new(&mut view))
-                    .may_cancel_with(NonCancellableToken::new())
+                crate::codec_::encode_into_async_(&value, &mut view, NonCancellableToken::new())
                     .await
                     .map_err(|err| StreamError::Encode(err.to_string()))
             };
@@ -316,7 +313,7 @@ where
 impl<'f, W, T> TrFlux<Slot<'f, T, W>> for TypedSlotFlux<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrEncodable + 'f,
+    T: TrBodyCodec + 'f,
 {
     type Iter<'x>
         = SlotIter<'f, W, T>
@@ -352,7 +349,7 @@ pub struct SlotIter<'f, W, T> {
 impl<'f, W, T> SlotIter<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrEncodable + 'f,
+    T: TrBodyCodec + 'f,
 {
     /// 结束写流：半关闭 writer 并完成收尾（客户端读回复 / 服务端 `finish`）。
     ///
@@ -380,7 +377,7 @@ where
 impl<'f, W, T> TrAsyncIterator for SlotIter<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrEncodable + 'f,
+    T: TrBodyCodec + 'f,
 {
     type Item = Slot<'f, T, W>;
 
@@ -415,18 +412,19 @@ where
 mod tests_ {
     use alloc::string::String;
 
-    use abs_buff::{Demand, TrBuffTryFlush, TrBuffTryWrite, TrBuffWrite, x_deps::anylr::SomeOf};
+    use abs_buff::{
+        Demand, SliceBuffRead, SliceBuffWrite, TrBuffFlush, TrBuffTryFlush, TrBuffTryWrite,
+        TrBuffWrite, buffer::TrProducerState, x_deps::anylr::SomeOf,
+    };
     use abs_cancel::NonCancellableToken;
-    use abs_denco::de::TrDecodable;
     use futures::executor::block_on;
-    use mp_denco::MpDecoder;
 
     use super::*;
 
-    /// 测试用写端：借用一段固定切片，记录已经写入的长度。
+    /// 测试用写端：在固定切片上写，并记录初始长度以便算已写入量。
     struct SliceSink<'a> {
-        /// 目标切片；写入时 `&mut [u8]` 自身会向前推进。
-        buf_: &'a mut [u8],
+        /// 内部切片写端。
+        inner_: SliceBuffWrite<'a, u8>,
 
         /// 初始长度，用来算已写入多少。
         init_: usize,
@@ -436,75 +434,79 @@ mod tests_ {
         /// 在给定切片上构造。
         fn new(buf: &'a mut [u8]) -> Self {
             let init_ = buf.len();
-            SliceSink { buf_: buf, init_ }
+            SliceSink {
+                inner_: SliceBuffWrite::new(buf),
+                init_,
+            }
         }
 
         /// 已写入的字节数。
         fn used(&self) -> usize {
-            self.init_ - self.buf_.len()
+            let left = self.inner_.producer_state().expect("切片写端恒有状态").0;
+            self.init_ - left
         }
     }
 
-    /// [`SliceSink`] 的写视图：持有 `&mut &mut [u8]`，写入会推进外层切片。
+    /// 借出 [`SliceSink`] 内部写端的视图。
     struct SliceSinkView<'b, 'a> {
-        /// 指向切片变量的可变引用。
-        buf_: &'b mut &'a mut [u8],
+        /// 指向内部切片写端的可变引用。
+        inner_: &'b mut SliceBuffWrite<'a, u8>,
     }
 
     impl<'b, 'a> TrBuffTryWrite<u8> for SliceSinkView<'b, 'a> {
         type SegmMut<'f>
-            = <&'a mut [u8] as TrBuffTryWrite<u8>>::SegmMut<'f>
+            = <SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::SegmMut<'f>
         where
             Self: 'f;
 
-        type Err = <&'a mut [u8] as TrBuffTryWrite<u8>>::Err;
+        type Err = <SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::Err;
 
         fn try_write<'f>(
             &'f mut self,
-            demand: &'f Demand<usize>,
+            demand: &Demand<usize>,
         ) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
-            <&'a mut [u8] as TrBuffTryWrite<u8>>::try_write(self.buf_, demand)
+            self.inner_.try_write(demand)
         }
     }
 
     impl<'b, 'a> TrBuffWrite<u8> for SliceSinkView<'b, 'a> {
         type WriteAsync<'f>
-            = <&'a mut [u8] as TrBuffWrite<u8>>::WriteAsync<'f>
+            = <SliceBuffWrite<'a, u8> as TrBuffWrite<u8>>::WriteAsync<'f>
         where
             Self: 'f;
 
         fn write_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::WriteAsync<'f> {
-            <&'a mut [u8] as TrBuffWrite<u8>>::write_async(self.buf_, demand)
+            self.inner_.write_async(demand)
         }
     }
 
     impl<'b, 'a> TrBuffTryFlush<u8> for SliceSinkView<'b, 'a> {
         fn try_flush(&mut self) -> Result<(), Self::Err> {
-            <&'a mut [u8] as TrBuffTryFlush<u8>>::try_flush(self.buf_)
+            self.inner_.try_flush()
         }
 
         fn close(&mut self) -> Result<(), Self::Err> {
-            <&'a mut [u8] as TrBuffTryFlush<u8>>::close(self.buf_)
+            self.inner_.close()
         }
     }
 
     impl<'b, 'a> TrBuffFlush<u8> for SliceSinkView<'b, 'a> {
         type FlushAsync<'f>
-            = <&'a mut [u8] as TrBuffFlush<u8>>::FlushAsync<'f>
+            = <SliceBuffWrite<'a, u8> as TrBuffFlush<u8>>::FlushAsync<'f>
         where
             Self: 'f;
 
         type CloseAsync<'f>
-            = <&'a mut [u8] as TrBuffFlush<u8>>::CloseAsync<'f>
+            = <SliceBuffWrite<'a, u8> as TrBuffFlush<u8>>::CloseAsync<'f>
         where
             Self: 'f;
 
         fn flush_async(&mut self) -> Self::FlushAsync<'_> {
-            <&'a mut [u8] as TrBuffFlush<u8>>::flush_async(self.buf_)
+            self.inner_.flush_async()
         }
 
         fn close_async(&mut self) -> Self::CloseAsync<'_> {
-            <&'a mut [u8] as TrBuffFlush<u8>>::close_async(self.buf_)
+            self.inner_.close_async()
         }
     }
 
@@ -516,7 +518,7 @@ mod tests_ {
 
         fn writer_mut(&mut self) -> Result<Self::Writer<'_>, StreamError> {
             Result::Ok(SliceSinkView {
-                buf_: &mut self.buf_,
+                inner_: &mut self.inner_,
             })
         }
     }
@@ -532,15 +534,19 @@ mod tests_ {
 
     /// 从一段 MessagePack 字节里依次解出两个 `String`。
     async fn decode_two_(bytes: &[u8]) -> (String, String) {
-        let mut src: &[u8] = bytes;
-        let first = String::decode_async(MpDecoder::new(&mut src))
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("解第一个值");
-        let second = String::decode_async(MpDecoder::new(&mut src))
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("解第二个值");
+        let mut src = SliceBuffRead::new(bytes);
+        let first = crate::messaging::body_::decode_from_async_::<String, _, _>(
+            &mut src,
+            NonCancellableToken::new(),
+        )
+        .await
+        .expect("解第一个值");
+        let second = crate::messaging::body_::decode_from_async_::<String, _, _>(
+            &mut src,
+            NonCancellableToken::new(),
+        )
+        .await
+        .expect("解第二个值");
         (first, second)
     }
 

@@ -16,7 +16,7 @@ abs_buff = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
 abs_mptp = { path = "../abs_mptp" }
 # `BumpListAllocRef` 把 denco 的 `TrArena` / `TrArenaBytes` / `TrAllocSource` 转发到
 # per-request / per-session arena 句柄上。
-abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", features = ["type-id"] }
+abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0", features = ["type-id"] }
 abs_str = { git = "https://gitee.com/lino_snsalias/abs_str-rs.git", default-features = false, features = [
     "str_alloc",
 ] }
@@ -35,11 +35,12 @@ mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2
 # 因此不需要 `abs_art_facade::Runtime`。后端的点亮是全图并集的，由**应用**（下游 crate）
 # 自己声明 `abs_art-facade/rt-*` 即可，不需要经本 crate 逐层转发。
 
-# 会话 / 客户端 / 服务端持有的 arena 分配器。`denco_arena` 让 `MpDecoder::new_in`
-# 能把位置字符串、头键与头值直接分配进同一个分配器。
-bumplist_alloc = { git = "https://gitee.com/lino_snsalias/bumplist_alloc.rs.git", features = [
-    "denco_arena",
-] }
+# 会话 / 客户端 / 服务端持有的 arena 分配器。
+#
+# denco v0.2 删除了旧的 `TrArena` / `TrAllocSource`，解码器改为直接接受
+# `A: Allocator + Clone`；`BumpListAlloc` 本身就满足这对约束，因此**不再需要**
+# `bumplist_alloc` 的 `denco_arena` 特性（该特性只服务于已删除的旧 trait）。
+bumplist_alloc = { git = "https://gitee.com/lino_snsalias/bumplist_alloc.rs.git" }
 
 [features]
 # 两端对等：同时编译客户端与服务端。

@@ -14,7 +14,6 @@ use alloc::format;
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_denco::{de::TrDecodableOwned, ser::TrEncodable};
 use abs_mptp::{
     client::TrMptpClient,
     spec::{Status, access_method::AccessMethod},
@@ -25,12 +24,13 @@ use mptp_wire::{Headers, RequestPrefix};
 
 use crate::{
     client::TrRpcClientConfig,
+    codec_::TrBodyCodec,
     messaging::{RpcError, RpcResult, body_::read_body_async_},
     stream::{
         AcceptType, RpcDataTypeInfo, TypedJustFlux, TypedSlotFlux, apply_request_type_headers,
         validate_response_types, write_accept,
     },
-    x_deps::{abs_buff, abs_cancel, abs_denco, abs_mptp, gen_mcf2, mptp_smux, mptp_wire},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_smux, mptp_wire},
 };
 
 /// 打开一条类型化 Pull 流。
@@ -54,7 +54,7 @@ pub fn open_pull_async<'f, C, T>(
 where
     C: TrRpcClientConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrDecodableOwned + 'static,
+    T: TrBodyCodec + 'static,
 {
     OpenPullAsync::new(client, path, info)
 }
@@ -71,7 +71,7 @@ async fn open_pull_async_<'f, C, T, K>(
 where
     C: TrRpcClientConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrDecodableOwned + 'static,
+    T: TrBodyCodec + 'static,
     K: TrCancellationToken,
 {
     let accept = info
@@ -136,7 +136,7 @@ pub fn open_push_async<'f, C, T>(
 where
     C: TrRpcClientConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrEncodable + 'static,
+    T: TrBodyCodec + 'static,
 {
     OpenPushAsync::new(client, path, info)
 }
@@ -153,7 +153,7 @@ async fn open_push_async_<'f, C, T, K>(
 where
     C: TrRpcClientConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrEncodable + 'static,
+    T: TrBodyCodec + 'static,
     K: TrCancellationToken,
 {
     let Some(_id) = info.request_suffix() else {

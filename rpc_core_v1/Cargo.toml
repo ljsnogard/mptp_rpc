@@ -18,9 +18,9 @@ abs_art-facade = { git = "https://gitee.com/lino_snsalias/abs_art.git" }
 # abs_art-facade = { path = "../../../abs_art/abs_art-facade" }
 
 # RPC body 编解码直接使用 denco 的异步抽象。
-abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
+abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0", features = ["driver-buffex"] }
+denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0" }
+mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0" }
 
 # body 的 ring 读写。RPC 层只提供字节源/汇，不在会话状态机上另开一条路径；错误体的
 # 小段字节也直接走段拷贝，不再经过 `abs_buff_stdio_adapt`。
@@ -52,7 +52,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi
 
 # 真实多流连接使用本机同级的 `smux_v1`（`abs_smux` 契约的现成实现），socket 侧读写适配器用
 # `buffex_tokio_adapt`。两者只在测试里出现——库本身仍然不选传输（见 `src/config_.rs`）。
-smux_v1 = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
+smux_core = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
 # `TrLocalScope`（把连接循环投到本线程本地队列上）在 `abs_art` 里；门面只转发运行时值，
 # 不转发这个 trait。
 abs_art = { git = "https://gitee.com/lino_snsalias/abs_art.git" }
@@ -79,7 +79,7 @@ default = ["rt-tokio", "type-id"]
 # 三个后端互斥三选一：只转发**一次**给门面即可；门面的选择是全图并集，它自己取到的就是
 # 同一个 `Runtime`。
 rt-compio = ["abs_art-facade/rt-compio"]
-rt-tokio  = ["abs_art-facade/rt-tokio", "smux_v1/test-tokio-runtime"]
+rt-tokio  = ["abs_art-facade/rt-tokio", "smux_core/test-tokio-runtime"]
 rt-smol   = ["abs_art-facade/rt-smol"]
 # 用 denco 的结构化 TypeId 生成 `Data_Type_Id`。`abs_denco/type-id` 与
 # `denco_macro/type-id` 必须同时开启；只开一个时，错误分别落在「找不到 derive」与

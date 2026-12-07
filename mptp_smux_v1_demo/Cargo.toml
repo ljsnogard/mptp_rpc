@@ -24,14 +24,14 @@ abs_buff = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
 
 # 业务体序列化：`abs_denco` 是抽象层，`mp_denco` 是 MessagePack 实现，`denco_macro` 提供派生。
 # 派生代码还会直接引用 `abs_cancel` 与 `gen_mcf2`，因此两者也必须是本 crate 的直接依赖。
-abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
+abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0" }
+denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0"  }
+mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0" }
 gen_mcf2 = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 
 abs_cancel = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 abs_mm = { git = "https://gitee.com/lino_snsalias/abs_mm.git", branch = "dev/0.3.0" }
-smux_v1 = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
+smux_core = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
 mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2.0" }
 
 # 运行时固定为 compio（`abs_art-facade` 的默认后端）。

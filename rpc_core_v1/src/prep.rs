@@ -37,11 +37,7 @@
 //! `mptp_smux` right before each hand-over, so the default strategy can live in the config as
 //! a **type**. The allocator instance itself comes from the allocation policy in that config.
 
-use core::{
-    alloc::AllocatorClone,
-    convert::Infallible,
-    mem::MaybeUninit,
-};
+use core::{alloc::AllocatorClone, convert::Infallible, mem::MaybeUninit};
 
 use abs_mm::CoreAlloc;
 use mm_ptr::Owned;
@@ -85,10 +81,7 @@ pub fn new_ring_buff_pair<A>(cap: usize, alloc: A) -> RingBuffs<RingBuff<A>>
 where
     A: AllocatorClone,
 {
-    RingBuffs::new(
-        new_ring_buff(cap, alloc.clone()),
-        new_ring_buff(cap, alloc),
-    )
+    RingBuffs::new(new_ring_buff(cap, alloc.clone()), new_ring_buff(cap, alloc))
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
@@ -201,8 +194,8 @@ where
     }
 
     /// 生产一份准备器；与客户端那份同形（见那里的说明）。
-    type GetPreparedAsync<'f> =
-        core::future::Ready<Result<Self::Prep, Self::Err>>
+    type GetPreparedAsync<'f>
+        = core::future::Ready<Result<Self::Prep, Self::Err>>
     where
         Self: 'f;
 
@@ -224,6 +217,7 @@ const _: fn() = || {
             + abs_mm::res_man::TrAllocBy<Alloc: AllocatorClone>,
         T: 'static + Sized,
         P: abs_smux::chan::TrPrepareRing<B, T>,
-    {}
+    {
+    }
     assert_prepare_ring::<RingBuff, u8, RingBuffs<RingBuff>>();
 };

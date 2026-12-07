@@ -113,10 +113,10 @@ where
     {
         let arena = ctx.arena();
         let method = ctx.method();
-        let headers = ctx.headers().clone();
+        let headers = ctx.headers();
         let info = endpoint.metadata().get::<RpcDataTypeInfo>().copied();
         if let Some(info) = info
-            && let Err(rejection) = validate_request_types(method, &headers, &info)
+            && let Err(rejection) = validate_request_types(method, headers, &info)
         {
             let status = rejection.status();
             return box_future_(arena, async move { Ok(Option::Some(status)) });

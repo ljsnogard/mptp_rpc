@@ -22,17 +22,16 @@
 use alloc::string::{String, ToString};
 use core::mem::MaybeUninit;
 
-use abs_cancel::{NonCancellableToken, TrMayCancel};
-use abs_denco::{de::TrDecodableOwned, ser::TrEncodable};
+use abs_cancel::NonCancellableToken;
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use futures::future::join;
-use mp_denco::MpDecoder;
 use mptp_smux::{
     ServeError,
     serving::{ServingSession, SuffixStream, config::TrConfig},
 };
 
 use crate::{
+    codec_::TrBodyCodec,
     messaging::body_::{BodyRing_, K_BODY_RING_CAP_, encode_into_async_},
     serving::types_::{RpcDataTypeInfo, typed_response},
     x_deps::{abs_cancel, abs_mptp},
@@ -59,15 +58,15 @@ pub trait TrReplyError {
 pub async fn decode_body_async<C, T>(session: &mut ServingSession<C>) -> Result<T, ServeError>
 where
     C: TrConfig,
-    T: TrDecodableOwned,
+    T: TrBodyCodec,
 {
     let mut body = session.req_body_async().await?;
-    T::decode_async(MpDecoder::new(&mut body))
-        .may_cancel_with(NonCancellableToken::new())
+    let value = crate::codec_::decode_from_async_(&mut body, NonCancellableToken::new())
         .await
         .map_err(|err| ServeError::Target {
             detail: err.to_string(),
-        })
+        })?;
+    Result::Ok(value)
 }
 
 /// 编码一个业务值并写成 `200 Ok` 回复。
@@ -82,7 +81,7 @@ pub async fn write_ok_async<C, T>(
 ) -> Result<(), ServeError>
 where
     C: TrConfig,
-    T: ?Sized + TrEncodable,
+    T: TrBodyCodec,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -140,7 +139,7 @@ pub async fn write_typed_value_async<C, T>(
 ) -> Result<(), ServeError>
 where
     C: TrConfig,
-    T: ?Sized + TrEncodable,
+    T: TrBodyCodec,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -178,7 +177,7 @@ where
 {
     let mut bytes = message.into_bytes();
     let len = bytes.len();
-    let mut src: &mut [u8] = bytes.as_mut_slice();
+    let mut src = crate::x_deps::abs_buff::SliceBuffRead::new(bytes.as_mut_slice());
     session.response(status).sized_async(&mut src, len).await?;
     Result::Ok(())
 }
@@ -195,7 +194,7 @@ pub async fn write_stream_item_async<'b, C, T>(
 ) -> Result<(), ServeError>
 where
     C: TrConfig,
-    T: ?Sized + TrEncodable,
+    T: TrBodyCodec,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);

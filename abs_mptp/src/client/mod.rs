@@ -13,6 +13,7 @@
 //! independently.
 
 mod client_;
+pub mod config;
 mod roundtrip_;
 
 pub use client_::TrMptpClient;

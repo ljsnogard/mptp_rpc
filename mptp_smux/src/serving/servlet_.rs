@@ -20,7 +20,7 @@ use abs_smux::{
     chan::{TrChannelHalf, TrChannelHandle},
     conn::{TrChannelListener, TrDockBinding},
 };
-use bumplist_alloc::{BumpListAlloc, PageSize};
+use bumplist_alloc::PageSize;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
     HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix, read_request_prefix_in_async,
@@ -32,6 +32,7 @@ use super::{
     prep_ctx_::ServingPrepCtx,
     session_::ServingSession,
 };
+use crate::BumpListAlloc;
 use crate::{
     copy_::drain_to_eof_async_,
     error_::{ProtocolError, ServeError, TransportError},
@@ -129,7 +130,7 @@ where
         &'f self,
         binding: &'f mut DockBinding<C>,
         reserve: usize,
-    ) -> <DockBinding<C> as TrDockBinding<MuxCfg<C>>>::ListenAsync<'f>
+    ) -> <DockBinding<C> as TrDockBinding<MuxCfg<C>, u8>>::ListenAsync<'f>
     where
         C: 'f,
     {
@@ -150,7 +151,7 @@ where
         C: 'a + 'l,
         H: 'a,
         'a: 'l,
-        ChannelHandle<C>: TrChannelHalf<MuxCfg<C>>,
+        ChannelHandle<C>: TrChannelHalf<MuxCfg<C>, u8>,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         AcceptAsync::new(self, listener)
@@ -185,7 +186,7 @@ where
     where
         C: 'f,
         H: 'f,
-        ChannelHandle<C>: TrChannelHalf<MuxCfg<C>>,
+        ChannelHandle<C>: TrChannelHalf<MuxCfg<C>, u8>,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         ServeListenerAsync::new(self, binding, reserve)
@@ -205,7 +206,7 @@ where
     H: TrServeHandler<C, A> + 'a,
     A: 'a + 'l + Allocator + Send,
     'a: 'l,
-    ChannelHandle<C>: TrChannelHalf<MuxCfg<C>>,
+    ChannelHandle<C>: TrChannelHalf<MuxCfg<C>, u8>,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -234,9 +235,9 @@ where
             })
         })?;
 
-    let mut welcome: &[u8] = &[];
+    let welcome: &[u8] = &[];
     let (tx, mut rx) = handle
-        .accept_async(&mut welcome, prepare)
+        .accept_async(welcome, prepare)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| {
@@ -291,7 +292,7 @@ where
         let mut prefix = ResponsePrefix::new(Status::MethodNotAllowed);
         prefix.headers_mut(session.allocator().clone()).set(
             HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
-            HeaderVal::from_text(allow.to_allow_value(), session.allocator().clone()),
+            HeaderVal::from_text(allow.to_allow_value().as_str(), session.allocator().clone()),
         );
         session
             .response_prefix(prefix)
@@ -365,7 +366,7 @@ where
     C: TrConfig<A> + 'f,
     H: TrServeHandler<C, A> + 'f,
     A: 'f + Allocator + Send,
-    ChannelHandle<C>: TrChannelHalf<MuxCfg<C>>,
+    ChannelHandle<C>: TrChannelHalf<MuxCfg<C>, u8>,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -436,7 +437,7 @@ mod tests_ {
         let mut prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::MethodNotAllowed);
         prefix.headers_mut(Global).set(
             HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
-            HeaderVal::from_text(allow.to_allow_value(), Global),
+            HeaderVal::from_text(allow.to_allow_value().as_str(), Global),
         );
 
         let headers = prefix.headers().expect("刚刚写过头表");

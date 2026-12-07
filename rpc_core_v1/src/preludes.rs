@@ -25,7 +25,7 @@
 //!   `open_push_async`，以及类型头契约 `DataTypeId` / `TrDataTypeId` / `AcceptType` /
 //!   `RpcDataTypeInfo` / `TypePolicy`；
 //! - 取消：`TrMayCancel` / `TrCancellationToken` / `NonCancellableToken`；
-//! - 宏与派生：`gen_may_cancel_future` / `TrEncodable` / `TrDecodable`；
+//! - 宏与派生：`gen_may_cancel_future` / `Encode` / `Decode`；
 //! - 常用底座：`Shared` / `CoreAlloc` / `TrConnection`。
 //!
 //! # `preludes`: the common RPC imports
@@ -64,7 +64,7 @@ pub use crate::{
         abs_mm::CoreAlloc,
         abs_mptp::spec::Status,
         abs_smux::conn::TrConnection,
-        denco_macro::{TrDecodable, TrEncodable},
+        denco_macro::{Decode, Encode},
         gen_mcf2::gen_may_cancel_future,
         mm_ptr::Shared,
         mptp_smux::{

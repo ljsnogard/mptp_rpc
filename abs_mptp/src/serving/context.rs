@@ -1,17 +1,18 @@
 use abs_buff::{
-    TrBuffRead, TrBuffFlush,
+    TrBuffFlush, TrBuffRead,
     buffer::{TrConsumerState, TrProducerState},
 };
 
-use crate::{
-    messaging::TrRequestPrefix,
-    x_deps::abs_buff,
-};
+use crate::{messaging::TrRequestPrefix, x_deps::abs_buff};
 
 /// 服务端上下文
 pub trait TrServingContext {
-    type Tx<'f>: TrBuffFlush<u8> + TrProducerState where Self: 'f;
-    type Rx<'f>: TrBuffRead<u8> + TrConsumerState where Self: 'f;
+    type Tx<'f>: TrBuffFlush<u8> + TrProducerState
+    where
+        Self: 'f;
+    type Rx<'f>: TrBuffRead<u8> + TrConsumerState
+    where
+        Self: 'f;
 
     type ReqPrefix: TrRequestPrefix;
     type Err;

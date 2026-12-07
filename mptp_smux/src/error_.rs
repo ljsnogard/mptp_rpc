@@ -269,7 +269,10 @@ impl Display for ProtocolError {
             ProtocolError::SuffixRead { detail } => write!(f, "读取请求后缀流失败：{detail}"),
             ProtocolError::SuffixWrite { detail } => write!(f, "写入请求后缀流失败：{detail}"),
             ProtocolError::SuffixTruncated { declared, read } => {
-                write!(f, "请求后缀流被截断：声明 {declared} 字节，实际 {read} 字节")
+                write!(
+                    f,
+                    "请求后缀流被截断：声明 {declared} 字节，实际 {read} 字节"
+                )
             }
             ProtocolError::DrainBody { detail } => write!(f, "丢弃未读完的报文体失败：{detail}"),
             ProtocolError::SuffixWithBody => {

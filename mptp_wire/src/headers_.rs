@@ -2,21 +2,21 @@
 //!
 //! 头表是前缀里**唯一的开放部分**：方法与状态是固定取值，`location` 是一段文本，而头表允许
 //! 两端在标准键之外携带自定义键。本模块把这张表实现成一个便宜的句柄
-//! （`Arc<BTreeMap<HeaderKey<A>, HeaderVal<A>, A>, A>`），因此前缀解码一次之后，handler
-//! 拿到的克隆与框架手里的头表共享同一份存储；`A` 是调用方选择的 [`Allocator`]。
+//! （`BTreeMap<HeaderKey<A>, HeaderVal<A>, A>`），map 自身与每个键 / 值都由 `A` 分配；
+//! `A` 是调用方选择的 [`Allocator`]。
 //!
 //! # 键与值
 //!
-//! 键仍然是「数字或字符串」：[`HeaderKey`] 是 [`U16OrStr<A>`] 的别名，数字形态是协议
+//! 键仍然是「数字或字符串」：[`HeaderKey`] 是 [`U16OrStr`] 的别名，数字形态是协议
 //! 标准键值（`u16`），字符串形态是 `abs_str::String<A>`。值改用 [`HeaderVal`]，它只有
 //! 两种形态：
 //!
-//! - [`HeaderVal::from_num`]：简单标准头值（`Body_Size`、`Body_Transfer`……）；
+//! - [`HeaderVal::from_u16`]：简单标准头值（`Body_Size`、`Body_Transfer`……）；
 //! - [`HeaderVal::from_obj`]：复杂值，承载 `abs_mptp::spec::ObjEnvelope` 的
 //!   MessagePack 字节流与逻辑类型 `type_id`。
 //!
-//! 键与值的字符串 / 字节容器都由 `A` 分配；类型自身只要求 `A: Allocator`，构造与解码
-//! 另需 `A: Clone` / `A: TrAllocSource`。
+//! 键与值的字符串 / 字节容器都由 `A` 分配；类型自身只要求 `A: Allocator`，克隆与解码
+//! 另需 `A: Clone`。
 //!
 //! # 线上形态
 //!
@@ -29,42 +29,30 @@
 //! numeric-or-textual; values are either numbers or a two-element MessagePack array
 //! `[type_id(u32), bin]`. Every string / byte container is allocated by `A: Allocator`.
 
-use alloc::{
-    collections::BTreeMap,
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, vec::Vec};
 use core::{
     alloc::{Allocator, AllocatorClone},
     borrow::Borrow,
-    fmt, future,
+    fmt,
 };
 
-use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_denco::{
-    de::{
-        Error as DencoError, MapAccess, MapAccessExt, SeqAccess, SeqAccessExt, TrAllocSource,
-        TrArena, TrDecodable, TrDecoder, Unexpected, Visitor,
-    },
-    ser::{TrEncodable, TrEncodeMap, TrEncodeSeq, TrEncoder},
-};
+use abs_denco::de::{TrBorrowingDecodeMachine, TrBorrowingDecoder};
 use abs_mptp::spec::{
     NumOrObj as AbsNumOrObj, ObjEnvelope, StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut,
     TrNumOrObj,
 };
-use gen_mcf2::gen_may_cancel_future;
-use mp_denco::MpEncoder;
+use abs_str::str_alloc::String as AllocString;
 
-use crate::x_deps::{abs_cancel, abs_mptp};
 use super::num_or_str_::U16OrStr;
 
 /// 一个头键：数字形态是协议标准键，字符串形态由 [`Allocator`] 分配。
 ///
-/// 它等价于 [`U16OrStr<A>`]；保留这个名字是为了让 [`HeaderEntry`] 的键字段有强类型，
+/// 它等价于 [`U16OrStr<abs_str::String<A>>`]；保留这个名字是为了让 [`HeaderEntry`] 的键字段有强类型，
 /// 并保持原有调用点可读。
 ///
 /// A header key: a numeric protocol key or a string allocated by `A`. It is the same type
-/// as [`U16OrStr<A>`].
-pub type HeaderKey<A> = U16OrStr<A>;
+/// as [`U16OrStr<abs_str::String<A>>`].
+pub type HeaderKey<A> = U16OrStr<AllocString<A>>;
 
 /// 文本头值的逻辑类型标识：与 `str` / `String` 的 denco 结构化指纹一致。
 ///
@@ -73,22 +61,15 @@ pub type HeaderKey<A> = U16OrStr<A>;
 /// 字节流」这一条协议形状。
 pub const K_TEXT_HEADER_TYPE_ID: u32 = <str as abs_denco::type_id::TrHasTypeId>::TYPE_ID_32;
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum HeaderVal<B>
-where
-    B: Borrow<[u8]>,
-{
+pub enum HeaderVal<A: Allocator> {
     /// 数字形态。
     Num(u16),
 
-    /// 对象形态：逻辑类型 + MessagePack 字节流。
-    Obj(ObjEnvelope<B>),
+    /// 对象形态：逻辑类型 + 已由 `A` 分配的 MessagePack 字节流。
+    Obj(ObjEnvelope<Vec<u8, A>>),
 }
 
-impl<B> HeaderVal<B>
-where
-    B: Borrow<[u8]>,
-{
+impl<A: Allocator> HeaderVal<A> {
     /// 由标准头的固定取值构造数字形态。
     ///
     /// Build the numeric form from a standard-header value.
@@ -103,28 +84,41 @@ where
         HeaderVal::Num(num)
     }
 
-    /// 由 `type_id` 与已分配的 MessagePack 字节流构造对象形态。
+    /// [`HeaderVal::from_u16`] 的兼容别名。
+    ///
+    /// Compatibility alias for [`HeaderVal::from_u16`].
+    pub const fn from_num(num: u16) -> Self {
+        HeaderVal::Num(num)
+    }
+
+    /// 由 `type_id` 与**已分配**的 MessagePack 字节流构造对象形态。
     ///
     /// Build the object form from a logical `type_id` and an already allocated MessagePack
     /// byte stream.
-    pub const fn from_obj(type_id: u32, data: B) -> Self {
+    pub const fn from_obj(type_id: u32, data: Vec<u8, A>) -> Self {
         HeaderVal::Obj(ObjEnvelope::new(type_id, data))
     }
-}
 
-impl<'a> HeaderVal<&'a [u8]> {
-    pub const fn from_borrowed_bytes(
-        type_id: u32,
-        data: &'a [u8],
-    ) -> Self {
+    /// 把一段字节复制进 `alloc` 后构造对象形态。
+    ///
+    /// Copy `bytes` into `alloc` and build the object form.
+    pub fn from_bytes(type_id: u32, bytes: &[u8], alloc: A) -> Self {
+        let mut data = Vec::with_capacity_in(bytes.len(), alloc);
+        data.extend_from_slice(bytes);
         HeaderVal::from_obj(type_id, data)
     }
-}
 
-impl<B> HeaderVal<B>
-where
-    B: Borrow<[u8]>,
-{
+    /// 把一个文本头编码成 MessagePack string 后构造对象形态。
+    ///
+    /// 文本头的逻辑类型是 `str`，载荷是 **MessagePack string**（不是裸 UTF-8），
+    /// 这样标准文本头仍然可以和任意 `type_id` 的对象形态共用同一条 wire 形状。
+    ///
+    /// Encode a textual header as a MessagePack string inside the object form.
+    pub fn from_text(text: &str, alloc: A) -> Self {
+        let data = crate::mp_frame_::encode_str_in_(text, alloc);
+        HeaderVal::from_obj(K_TEXT_HEADER_TYPE_ID, data)
+    }
+
     /// 数字形态的取值；对象形态返回 `None`。
     ///
     /// The numeric value, or `None` for the object form.
@@ -138,7 +132,7 @@ where
     /// 对象形态的借用；数字形态返回 `None`。
     ///
     /// Borrow the object form, or `None` for a numeric value.
-    pub fn as_obj(&self) -> Option<&ObjEnvelope<B>> {
+    pub fn as_obj(&self) -> Option<&ObjEnvelope<Vec<u8, A>>> {
         match self {
             HeaderVal::Num(_) => Option::None,
             HeaderVal::Obj(obj) => Option::Some(obj),
@@ -158,24 +152,127 @@ where
     pub fn data(&self) -> Option<&[u8]> {
         self.as_obj().map(ObjEnvelope::data)
     }
+
+    /// 文本头值：`type_id` 是 `str` 指纹时，把载荷按 MessagePack `str` 零拷贝解出。
+    ///
+    /// 数字形态、类型不是 `str` 的对象、或载荷不是合法的单条 MessagePack `str`
+    /// 时返回 `None`。载荷在这里是稳定的自有字节，因此可以安全地借用。
+    ///
+    /// The textual value, decoded zero-copy when the payload is a MessagePack `str`
+    /// carrying the `str` type id. Returns `None` for numbers and non-text objects.
+    pub fn as_text(&self) -> Option<&str> {
+        let obj = self.as_obj()?;
+        if obj.type_id() != K_TEXT_HEADER_TYPE_ID {
+            return Option::None;
+        }
+        let data = obj.data();
+        let mut decoder = mp_denco::de::BorrowingStrDecoder::new();
+        let status = {
+            let mut machine = decoder.machine();
+            machine.feed(data).ok()?
+        };
+        if status.total_consumed() != Option::Some(data.len()) {
+            return Option::None;
+        }
+        decoder.try_into_output().ok()
+    }
+
+    /// 把头值读成 `u64`：数字形态直接拓宽；文本形态接受十进制或 `0x` 十六进制。
+    ///
+    /// `Data_Type_Id` 这类标准头在线上写成 `0x` 十六进制文本，因此这里不能只看
+    /// [`Self::as_num`]。文本不是合法整数、或对象载荷不是文本时返回 `None`。
+    ///
+    /// Read the header value as `u64`: numbers widen directly, textual values accept
+    /// decimal or `0x` hexadecimal.
+    pub fn as_u64(&self) -> Option<u64> {
+        if let Option::Some(num) = self.as_num() {
+            return Option::Some(u64::from(num));
+        }
+        let text = self.as_text()?;
+        let text = text.trim();
+        match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+            Option::Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            Option::None => text.parse::<u64>().ok(),
+        }
+    }
+
+    /// 把整条头值复制到另一个 allocator。
+    ///
+    /// Copy this header value onto another allocator; object payloads are re-allocated.
+    pub fn realloc_in<B: Allocator>(&self, alloc: B) -> HeaderVal<B> {
+        match self {
+            HeaderVal::Num(num) => HeaderVal::Num(*num),
+            HeaderVal::Obj(obj) => HeaderVal::from_bytes(obj.type_id(), obj.data(), alloc),
+        }
+    }
 }
 
-impl<B> From<StdHeaderVal> for HeaderVal<B>
-where
-    B: Borrow<[u8]>,
-{
+impl<A: Allocator> fmt::Debug for HeaderVal<A> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HeaderVal::Num(num) => formatter.debug_tuple("Num").field(num).finish(),
+            HeaderVal::Obj(obj) => formatter
+                .debug_struct("Obj")
+                .field("type_id", &obj.type_id())
+                .field("data", &obj.data())
+                .finish(),
+        }
+    }
+}
+
+impl<A: Allocator> PartialEq for HeaderVal<A> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (HeaderVal::Num(left), HeaderVal::Num(right)) => left == right,
+            (HeaderVal::Obj(left), HeaderVal::Obj(right)) => {
+                left.type_id() == right.type_id() && left.data() == right.data()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl<A: Allocator> Eq for HeaderVal<A> {}
+
+impl<A: Allocator> PartialOrd for HeaderVal<A> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Option::Some(self.cmp(other))
+    }
+}
+
+impl<A: Allocator> Ord for HeaderVal<A> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        match (self, other) {
+            (HeaderVal::Num(left), HeaderVal::Num(right)) => left.cmp(right),
+            (HeaderVal::Num(_), HeaderVal::Obj(_)) => core::cmp::Ordering::Less,
+            (HeaderVal::Obj(_), HeaderVal::Num(_)) => core::cmp::Ordering::Greater,
+            (HeaderVal::Obj(left), HeaderVal::Obj(right)) => left
+                .type_id()
+                .cmp(&right.type_id())
+                .then_with(|| left.data().cmp(right.data())),
+        }
+    }
+}
+
+impl<A: Allocator + Clone> Clone for HeaderVal<A> {
+    fn clone(&self) -> Self {
+        match self {
+            HeaderVal::Num(num) => HeaderVal::Num(*num),
+            HeaderVal::Obj(obj) => HeaderVal::Obj(obj.clone()),
+        }
+    }
+}
+
+impl<A: Allocator> From<StdHeaderVal> for HeaderVal<A> {
     fn from(value: StdHeaderVal) -> Self {
         HeaderVal::from_std_header_val(value)
     }
 }
 
-impl<B> TrNumOrObj for HeaderVal<B>
-where
-    B: Borrow<[u8]>,
-{
+impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
     type NumType = u16;
 
-    type ObjType = ObjEnvelope<B>;
+    type ObjType = ObjEnvelope<Vec<u8, A>>;
 
     fn as_num_or_obj(&self) -> AbsNumOrObj<Self::NumType, &[u8]> {
         match self {
@@ -197,347 +294,6 @@ where
             HeaderVal::Num(num) => Result::Err(num),
         }
     }
-}
-
-//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-// 头值的 MessagePack 编解码
-//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-
-/// MessagePack `bin` 段的编码适配器。
-///
-/// `[T]` 的 `TrEncodable` 实现写的是「整数序列」；对象载荷要的是一段 binary，因此用这个
-/// 薄适配器把 `encoder.encode_bytes` 暴露成序列元素。
-struct BinRef<'b>(&'b [u8]);
-
-impl<'b> TrEncodable for BinRef<'b> {
-    type EncodeAsync<'a, E> = E::EncodeBytesAsync<'a, 'b>
-    where
-        Self: 'a,
-        E: TrEncoder + 'a,
-        E::Ok: 'a,
-        E::Error: 'a;
-
-    fn encode_async<'a, E>(&'a self, encoder: E) -> Self::EncodeAsync<'a, E>
-    where
-        Self: 'a,
-        E: TrEncoder + 'a,
-        E::Ok: 'a,
-        E::Error: 'a,
-    {
-        encoder.encode_bytes(self.0)
-    }
-}
-
-impl<B> TrEncodable for HeaderVal<B>
-where
-    B: Borrow<[u8]>,
-{
-    type EncodeAsync<'a, E> = EncodeHeaderValAsync<'a, 'a, B, E>
-    where
-        Self: 'a,
-        E: TrEncoder + 'a,
-        E::Ok: 'a,
-        E::Error: 'a;
-
-    fn encode_async<'a, E>(&'a self, encoder: E) -> Self::EncodeAsync<'a, E>
-    where
-        Self: 'a,
-        E: TrEncoder + 'a,
-        E::Ok: 'a,
-        E::Error: 'a,
-    {
-        EncodeHeaderValAsync::new(self, encoder)
-    }
-}
-
-/// [`HeaderVal`] 编码的 step 函数：数字写整数，对象写 `[type_id, bin]`。
-#[gen_may_cancel_future(EncodeHeaderVal, pub, new(pub(crate)))]
-async fn encode_header_val_async_<'a, B, E, C>(
-    value: &'a HeaderVal<B>,
-    encoder: E,
-    cancel: C,
-) -> Result<E::Ok, E::Error>
-where
-    B: Borrow<[u8]>,
-    E: TrEncoder + 'a,
-    E::Ok: 'a,
-    E::Error: 'a,
-    C: TrCancellationToken,
-{
-    match value {
-        HeaderVal::Num(num) => encoder.encode_u16(*num).may_cancel_with(cancel).await,
-        HeaderVal::Obj(obj) => {
-            let mut seq = encoder
-                .encode_seq(Option::Some(2usize))
-                .may_cancel_with(cancel.child_token())
-                .await?;
-            let type_id = obj.type_id();
-            seq.encode_element(&type_id)
-                .may_cancel_with(cancel.child_token())
-                .await?;
-            let bin = BinRef(obj.data());
-            seq.encode_element(&bin)
-                .may_cancel_with(cancel.child_token())
-                .await?;
-            seq.end().may_cancel_with(cancel).await
-        }
-    }
-}
-
-/// 从 `decoder` 读出的一段、由 `A` 分配的字节。
-pub(crate) struct AllocBytes<A: Allocator>(Vec<u8, A>);
-
-impl<A: Allocator> AllocBytes<A> {
-    fn into_vec(self) -> Vec<u8, A> {
-        self.0
-    }
-}
-
-/// `bin` 段的访问者：把借来的字节拷进 `A`。
-struct BytesVisitor<A: Allocator> {
-    alloc_: A,
-}
-
-impl<'alloc, Alloc, A> Visitor<'alloc, Alloc> for BytesVisitor<A>
-where
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + 'alloc,
-{
-    type Value = AllocBytes<A>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a MessagePack binary value")
-    }
-
-    fn visit_bytes<'a, E>(
-        self,
-        value: &'a [u8],
-    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<Self::Value, E>>
-    where
-        Self: 'a,
-        Self::Value: 'a,
-        E: DencoError + 'a,
-    {
-        let mut owned = Vec::with_capacity_in(value.len(), self.alloc_);
-        owned.extend_from_slice(value);
-        future::ready(Result::Ok(AllocBytes(owned)))
-    }
-
-    fn visit_byte_buf<'a, E>(
-        self,
-        value: alloc::vec::Vec<u8>,
-    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<Self::Value, E>>
-    where
-        Self: 'a,
-        Self::Value: 'a,
-        E: DencoError + 'a,
-        'alloc: 'a,
-    {
-        let mut owned = Vec::with_capacity_in(value.len(), self.alloc_);
-        owned.extend_from_slice(value.as_slice());
-        future::ready(Result::Ok(AllocBytes(owned)))
-    }
-}
-
-impl<'alloc, Alloc, A> TrDecodable<'alloc, Alloc> for AllocBytes<A>
-where
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + TrAllocSource<'alloc, Alloc> + 'alloc,
-{
-    type DecodeAsync<'a, D>
-        = DecodeAllocBytesAsync<'alloc, 'a, 'a, Alloc, A, D>
-    where
-        'alloc: 'a,
-        D: TrDecoder<'alloc, Alloc> + 'a,
-        D::Error: 'a,
-        Self: 'a;
-
-    fn decode_async<'a, D>(de: D) -> Self::DecodeAsync<'a, D>
-    where
-        'alloc: 'a,
-        D: TrDecoder<'alloc, Alloc> + 'a,
-        D::Error: 'a,
-        Self: 'a,
-    {
-        let alloc = A::alloc_from(de.allocator());
-        DecodeAllocBytesAsync::new(de, alloc)
-    }
-}
-
-/// [`AllocBytes`] 解码的 step 函数。
-#[gen_may_cancel_future(DecodeAllocBytes, pub(crate), new(pub(crate)))]
-async fn decode_alloc_bytes_async_<'alloc, 'a, Alloc, A, D, C>(
-    de: D,
-    alloc: A,
-    cancel: C,
-) -> Result<AllocBytes<A>, D::Error>
-where
-    'alloc: 'a,
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + TrAllocSource<'alloc, Alloc> + 'alloc + 'a,
-    D: TrDecoder<'alloc, Alloc> + 'a,
-    D::Error: 'a,
-    C: TrCancellationToken,
-{
-    de.decode_bytes(BytesVisitor { alloc_: alloc })
-        .may_cancel_with(cancel)
-        .await
-}
-
-/// [`HeaderVal`] 的访问者：数字或两元素数组。
-struct ValVisitor<A: Allocator> {
-    alloc_: A,
-}
-
-impl<'alloc, Alloc, A> Visitor<'alloc, Alloc> for ValVisitor<A>
-where
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + TrAllocSource<'alloc, Alloc> + 'alloc,
-{
-    type Value = HeaderVal<A>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a non-negative integer or a [type_id, bin] array")
-    }
-
-    fn visit_u64<'a, E>(
-        self,
-        value: u64,
-    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<Self::Value, E>>
-    where
-        Self: 'a,
-        Self::Value: 'a,
-        E: DencoError + 'a,
-    {
-        let result = u16::try_from(value).map(HeaderVal::from_u16).map_err(|_| {
-            <E as DencoError>::invalid_value(
-                Unexpected::Unsigned(value),
-                &"a non-negative integer or a [type_id, bin] array",
-            )
-        });
-        future::ready(result)
-    }
-
-    fn visit_i64<'a, E>(
-        self,
-        value: i64,
-    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<Self::Value, E>>
-    where
-        Self: 'a,
-        Self::Value: 'a,
-        E: DencoError + 'a,
-    {
-        let result = u16::try_from(value).map(HeaderVal::from_u16).map_err(|_| {
-            <E as DencoError>::invalid_value(
-                Unexpected::Signed(value),
-                &"a non-negative integer or a [type_id, bin] array",
-            )
-        });
-        future::ready(result)
-    }
-
-    fn visit_seq<'a, S>(
-        self,
-        seq: S,
-    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<Self::Value, S::Error>>
-    where
-        'alloc: 'a,
-        Self: 'a,
-        Self::Value: 'a,
-        S: SeqAccess<'alloc, Alloc> + 'a,
-        S::Error: 'a,
-    {
-        DecodeHeaderObjAsync::new(seq, self.alloc_)
-    }
-}
-
-/// [`ValVisitor::visit_seq`] 的 step 函数：读 `[type_id, bin]`。
-#[gen_may_cancel_future(DecodeHeaderObj, pub(crate), new(pub(crate)))]
-async fn decode_header_obj_async_<'alloc, 'a, Alloc, A, S, C>(
-    mut seq: S,
-    alloc: A,
-    cancel: C,
-) -> Result<HeaderVal<A>, S::Error>
-where
-    'alloc: 'a,
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + TrAllocSource<'alloc, Alloc> + 'alloc + 'a,
-    S: SeqAccess<'alloc, Alloc> + 'a,
-    S::Error: 'a,
-    C: TrCancellationToken,
-{
-    let _ = alloc;
-    let type_id = seq
-        .next_element::<u32>()
-        .may_cancel_with(cancel.child_token())
-        .await?
-        .ok_or_else(|| {
-            <S::Error as DencoError>::invalid_length(0usize, &"a [type_id, bin] array")
-        })?;
-    let data = seq
-        .next_element::<AllocBytes<A>>()
-        .may_cancel_with(cancel.child_token())
-        .await?
-        .ok_or_else(|| {
-            <S::Error as DencoError>::invalid_length(1usize, &"a [type_id, bin] array")
-        })?;
-    if seq
-        .next_element::<()>()
-        .may_cancel_with(cancel.child_token())
-        .await?
-        .is_some()
-    {
-        return Result::Err(<S::Error as DencoError>::invalid_length(
-            3usize,
-            &"a [type_id, bin] array",
-        ));
-    }
-    Result::Ok(HeaderVal::from_obj(type_id, data.into_vec()))
-}
-
-impl<'alloc, Alloc, A> TrDecodable<'alloc, Alloc> for HeaderVal<A>
-where
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + TrAllocSource<'alloc, Alloc> + 'alloc,
-{
-    type DecodeAsync<'a, D>
-        = DecodeHeaderValAsync<'alloc, 'a, 'a, Alloc, A, D>
-    where
-        'alloc: 'a,
-        D: TrDecoder<'alloc, Alloc> + 'a,
-        D::Error: 'a,
-        Self: 'a;
-
-    fn decode_async<'a, D>(de: D) -> Self::DecodeAsync<'a, D>
-    where
-        'alloc: 'a,
-        D: TrDecoder<'alloc, Alloc> + 'a,
-        D::Error: 'a,
-        Self: 'a,
-    {
-        let alloc = A::alloc_from(de.allocator());
-        DecodeHeaderValAsync::new(de, alloc)
-    }
-}
-
-/// [`HeaderVal`] 解码的 step 函数：交给 `decode_any`，由 [`ValVisitor`] 分派。
-#[gen_may_cancel_future(DecodeHeaderVal, pub, new(pub(crate)))]
-async fn decode_header_val_async_<'alloc, 'a, Alloc, A, D, C>(
-    de: D,
-    alloc: A,
-    cancel: C,
-) -> Result<HeaderVal<A>, D::Error>
-where
-    'alloc: 'a,
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: Allocator + Clone + TrAllocSource<'alloc, Alloc> + 'alloc + 'a,
-    D: TrDecoder<'alloc, Alloc> + 'a,
-    D::Error: 'a,
-    C: TrCancellationToken,
-{
-    de.decode_any(ValVisitor { alloc_: alloc })
-        .may_cancel_with(cancel)
-        .await
 }
 
 /// 头表里的一条：**同时**能借成键与值。
@@ -654,9 +410,7 @@ where
 
 impl<A: AllocatorClone> fmt::Debug for Headers<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map()
-            .entries(self.map_.iter())
-            .finish()
+        f.debug_map().entries(self.map_.iter()).finish()
     }
 }
 
@@ -704,10 +458,7 @@ impl<A: AllocatorClone> Headers<A> {
     pub fn realloc_in<B: AllocatorClone>(&self, alloc: B) -> Headers<B> {
         let mut out = Headers::new_in(alloc.clone());
         for (key, val) in self.map_.iter() {
-            out.set(
-                key.realloc_in(alloc.clone()),
-                val.realloc_in(alloc.clone()),
-            );
+            out.set(key.realloc_in(alloc.clone()), val.realloc_in(alloc.clone()));
         }
         out
     }
@@ -716,13 +467,9 @@ impl<A: AllocatorClone> Headers<A> {
     ///
     /// Write a textual value; the payload is a MessagePack string tagged with the `str`
     /// type fingerprint.
-    pub fn set_text(
-        &mut self,
-        key: StdHeaderKey,
-        text: impl AsRef<str>,
-    ) {
+    pub fn set_text(&mut self, key: StdHeaderKey, text: impl AsRef<str>) {
         let alloc = self.alloc_.clone();
-        self.set(key, HeaderVal::from_text(text, alloc));
+        self.set(key, HeaderVal::from_text(text.as_ref(), alloc));
     }
 
     /// 按**文本键名**写一个文本值；键与值都由本头表自身的 allocator 分配。
@@ -743,24 +490,17 @@ impl<A: AllocatorClone> Headers<A> {
     ///     Some("value")
     /// );
     /// ```
-    pub fn set_text_named(
-        &mut self,
-        name: &str,
-        text: impl AsRef<str>,
-    ) {
+    pub fn set_text_named(&mut self, name: &str, text: impl AsRef<str>) {
         let alloc = self.alloc_.clone();
         self.set(
             HeaderKey::from_text(name, alloc.clone()),
-            HeaderVal::from_text(text, alloc),
+            HeaderVal::from_text(text.as_ref(), alloc),
         );
     }
 
     /// 按标准键写一个数字值（覆盖已有值）。
     pub fn set_num(&mut self, key: StdHeaderKey, num: u16) {
-        self.set(
-            HeaderKey::from(key),
-            HeaderVal::from_u16(num),
-        );
+        self.set(HeaderKey::from(key), HeaderVal::from_u16(num));
     }
 
     /// 按任意头键写一个值（覆盖已有值）。
@@ -781,9 +521,7 @@ impl<A: AllocatorClone> Headers<A> {
     where
         K: Borrow<HeaderKey<A>>,
     {
-        self.map_
-            .remove_entry(key.borrow())
-            .map(|(_, val)| val)
+        self.map_.remove_entry(key.borrow()).map(|(_, val)| val)
     }
 }
 
@@ -938,161 +676,6 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
     }
 }
 
-impl<A: AllocatorClone> TrEncodable for Headers<A> {
-    type EncodeAsync<'a, E>
-        = EncodeHeadersAsync<'a, 'a, A, E>
-    where
-        Self: 'a,
-        E: TrEncoder + 'a,
-        E::Ok: 'a,
-        E::Error: 'a;
-
-    fn encode_async<'a, E>(&'a self, encoder: E) -> Self::EncodeAsync<'a, E>
-    where
-        Self: 'a,
-        E: TrEncoder + 'a,
-        E::Ok: 'a,
-        E::Error: 'a,
-    {
-        EncodeHeadersAsync::new(self, encoder)
-    }
-}
-
-/// [`Headers`] 编码的 step 函数：键交给 [`HeaderKey`]，值交给 [`HeaderVal`]。
-#[gen_may_cancel_future(EncodeHeaders, pub, new(pub(crate)))]
-async fn encode_headers_async_<'a, A, E, C>(
-    headers: &'a Headers<A>,
-    encoder: E,
-    cancel: C,
-) -> Result<E::Ok, E::Error>
-where
-    A: AllocatorClone + 'a,
-    E: TrEncoder + 'a,
-    E::Ok: 'a,
-    E::Error: 'a,
-    C: TrCancellationToken,
-{
-    let mut map = encoder
-        .encode_map(Option::Some(headers.map_.len()))
-        .may_cancel_with(cancel.child_token())
-        .await?;
-    for (key, val) in headers.map_.iter() {
-        map.encode_key(key)
-            .may_cancel_with(cancel.child_token())
-            .await?;
-        map.encode_value(val)
-            .may_cancel_with(cancel.child_token())
-            .await?;
-    }
-    map.end().may_cancel_with(cancel).await
-}
-
-/// [`Headers`] 的访问者：遍历 MessagePack 映射，键交给 [`HeaderKey`]，值交给 [`HeaderVal`]。
-struct HeadersVisitor<A: Allocator> {
-    alloc_: A,
-}
-
-impl<'alloc, Alloc, A> Visitor<'alloc, Alloc> for HeadersVisitor<A>
-where
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: AllocatorClone + TrAllocSource<'alloc, Alloc> + 'alloc,
-{
-    type Value = Headers<A>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a map with numeric or string header keys")
-    }
-
-    fn visit_map<'a, M>(
-        self,
-        map: M,
-    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<Self::Value, M::Error>>
-    where
-        'alloc: 'a,
-        Self: 'a,
-        Self::Value: 'a,
-        M: MapAccess<'alloc, Alloc> + 'a,
-        M::Error: 'a,
-    {
-        DecodeHeadersMapAsync::new(map, self.alloc_)
-    }
-}
-
-/// [`Headers`] 解码的 step 函数：读出整张映射，再交给 [`Headers`]。
-#[gen_may_cancel_future(DecodeHeadersMap, pub(crate), new(pub(crate)))]
-async fn decode_headers_map_async_<'alloc, 'a, Alloc, A, M, C>(
-    mut map: M,
-    alloc: A,
-    cancel: C,
-) -> Result<Headers<A>, M::Error>
-where
-    'alloc: 'a,
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: AllocatorClone + TrAllocSource<'alloc, Alloc> + 'alloc + 'a,
-    M: MapAccess<'alloc, Alloc> + 'a,
-    M::Error: 'a,
-    C: TrCancellationToken,
-{
-    let mut values = BTreeMap::new_in(alloc.clone());
-    while let Option::Some((key, val)) = map
-        .next_entry::<HeaderKey<A>, HeaderVal<A>>()
-        .may_cancel_with(cancel.child_token())
-        .await?
-    {
-        values.insert(key, val);
-    }
-    Result::Ok(Headers {
-        map_: values,
-        alloc_: alloc,
-    })
-}
-
-impl<'alloc, Alloc, A> TrDecodable<'alloc, Alloc> for Headers<A>
-where
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: AllocatorClone + TrAllocSource<'alloc, Alloc> + 'alloc,
-{
-    type DecodeAsync<'a, D>
-        = DecodeHeadersAsync<'alloc, 'a, 'a, Alloc, A, D>
-    where
-        'alloc: 'a,
-        D: TrDecoder<'alloc, Alloc> + 'a,
-        D::Error: 'a,
-        Self: 'a;
-
-    fn decode_async<'a, D>(decoder: D) -> Self::DecodeAsync<'a, D>
-    where
-        'alloc: 'a,
-        D: TrDecoder<'alloc, Alloc> + 'a,
-        D::Error: 'a,
-        Self: 'a,
-    {
-        let alloc = A::alloc_from(decoder.allocator());
-        DecodeHeadersAsync::new(decoder, alloc)
-    }
-}
-
-/// [`Headers`] 解码的 step 函数：交给 `decode_map`，由 [`HeadersVisitor`] 遍历。
-#[gen_may_cancel_future(DecodeHeaders, pub, new(pub(crate)))]
-async fn decode_headers_async_<'alloc, 'a, Alloc, A, D, C>(
-    decoder: D,
-    alloc: A,
-    cancel: C,
-) -> Result<Headers<A>, D::Error>
-where
-    'alloc: 'a,
-    Alloc: TrArena<'alloc> + 'alloc,
-    A: AllocatorClone + TrAllocSource<'alloc, Alloc> + 'alloc + 'a,
-    D: TrDecoder<'alloc, Alloc> + 'a,
-    D::Error: 'a,
-    C: TrCancellationToken,
-{
-    decoder
-        .decode_map(HeadersVisitor { alloc_: alloc })
-        .may_cancel_with(cancel)
-        .await
-}
-
 #[cfg(test)]
 mod tests_ {
     //! 头表的纯本地点判定：取值、增删与两个 `abs_mptp` 契约。
@@ -1216,6 +799,25 @@ mod tests_ {
             Option::Some(HeaderVal::from_u16(7u16))
         );
         assert!(headers.is_empty());
+    }
+
+    /// 测试文本头值可以编码成对象形态并零拷贝解回。
+    /// Test that a textual header value round-trips through the object form zero-copy.
+    ///
+    /// - 手段：用 `HeaderVal::from_text` 构造文本值，再调用 `as_text`。
+    /// - 判断：文本内容与输入一致；数字形态与非 `str` 类型都返回 `None`。
+    ///
+    /// - Means: build a textual value through `HeaderVal::from_text` and call `as_text`.
+    /// - Verdict: the text matches; numbers and non-`str` type ids return `None`.
+    #[test]
+    fn text_header_val_roundtrips_() {
+        let val: HeaderVal<Global> = HeaderVal::from_text("text/plain", Global);
+        assert_eq!(val.as_text(), Option::Some("text/plain"));
+        assert_eq!(HeaderVal::<Global>::from_u16(7u16).as_text(), Option::None);
+        assert_eq!(
+            HeaderVal::from_bytes(0x1234u32, b"v", Global).as_text(),
+            Option::None
+        );
     }
 
     /// 测试整张头表可以跨 allocator 复制，数字与对象值都保留。

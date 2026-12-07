@@ -402,7 +402,7 @@ where
         let alloc = self.session_.allocator().clone();
         self.prefix_
             .headers_mut(alloc.clone())
-            .set(key, HeaderVal::from_text(text, alloc));
+            .set(key, HeaderVal::from_text(text.as_ref(), alloc));
         self
     }
 
@@ -413,7 +413,7 @@ where
         let alloc = self.session_.allocator().clone();
         self.prefix_.headers_mut(alloc.clone()).set(
             HeaderKey::from_text(name, alloc.clone()),
-            HeaderVal::from_text(text, alloc),
+            HeaderVal::from_text(text.as_ref(), alloc),
         );
         self
     }
@@ -853,15 +853,12 @@ where
 
     type Err = <Tx as TrBuffTryWrite<u8>>::Err;
 
-    fn try_write<'f>(
-        &'f mut self,
-        demand: &'f Demand<usize>,
-    ) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
+    fn try_write<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
         <Tx as TrBuffTryWrite<u8>>::try_write(self.tx_, demand)
     }
 }
 
-impl<Tx> TrBuffWrite<u8> for ResponseSuffixWriter<'_, Tx>
+impl<'a, Tx> TrBuffWrite<u8> for ResponseSuffixWriter<'a, Tx>
 where
     Tx: TrBuffWrite<u8>,
 {
@@ -875,7 +872,7 @@ where
     }
 }
 
-impl<Tx> TrBuffTryFlush<u8> for ResponseSuffixWriter<'_, Tx>
+impl<'a, Tx> TrBuffTryFlush<u8> for ResponseSuffixWriter<'a, Tx>
 where
     Tx: TrBuffFlush<u8>,
 {
@@ -888,7 +885,7 @@ where
     }
 }
 
-impl<Tx> TrBuffFlush<u8> for ResponseSuffixWriter<'_, Tx>
+impl<'a, Tx> TrBuffFlush<u8> for ResponseSuffixWriter<'a, Tx>
 where
     Tx: TrBuffFlush<u8>,
 {
@@ -970,7 +967,7 @@ where
     if size == 0usize {
         return Result::Ok(());
     }
-    let mut src = chunk;
+    let mut src = abs_buff::SliceBuffRead::new(chunk);
     let tx = session_.core_.tx_mut_()?;
     copy_sized_async_(&mut src, tx, size, cancel)
         .await

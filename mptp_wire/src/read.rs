@@ -6,11 +6,7 @@
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_mptp::messaging::content::TrMptpContRecv;
 
-use crate::{
-    chunked::ChunkedReader,
-    limited::LimitedReader,
-    x_deps::abs_buff,
-};
+use crate::{chunked::ChunkedReader, limited::LimitedReader, x_deps::abs_buff};
 
 /// 在 MPTP 协议中封装的两种读流，要么是定长，要么分块。
 pub enum ContentRecv<'a, R>

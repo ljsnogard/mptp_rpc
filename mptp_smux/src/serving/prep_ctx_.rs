@@ -20,7 +20,7 @@ use crate::{
 /// 只改本类型与 `server_` 里的构造点，客户端那份以及它的所有工厂都不必跟着动。
 pub struct ServingPrepCtx<'a, C>
 where
-    C: TrMuxConfig,
+    C: TrMuxConfig<u8>,
 {
     /// 本条子流身份里的本端 dock（服务端监听的那个）。
     local_dock_: &'a C::Dock,
@@ -31,7 +31,7 @@ where
 
 impl<'a, C> ServingPrepCtx<'a, C>
 where
-    C: TrMuxConfig,
+    C: TrMuxConfig<u8>,
 {
     /// 由「本端 dock + 远端 dock」构造。
     ///
@@ -47,7 +47,7 @@ where
 
 impl<C> TrPrepareCtx for ServingPrepCtx<'_, C>
 where
-    C: TrMuxConfig,
+    C: TrMuxConfig<u8>,
 {
     type Dock = C::Dock;
 

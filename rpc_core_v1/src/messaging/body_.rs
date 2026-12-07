@@ -17,21 +17,20 @@ use alloc::{format, string::ToString, vec, vec::Vec};
 use core::mem::MaybeUninit;
 
 #[cfg(test)]
-use abs_buff::buffer::TrBuffSegmMut;
+use abs_buff::buffer::TrSegmMut;
 use abs_buff::{
     Demand, TrBuffRead, TrBuffWrite,
-    buffer::{TrBuffSegmRef, TrBuffSegmView, TrConsumerState},
+    buffer::{TrConsumerState, TrSegmRef, TrSegmView},
     error::{ReadErrTag, TrTaggedError},
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_denco::{de::TrDecodableOwned, ser::TrEncodable};
 use buffex::ring::Ring;
-use mp_denco::{MpDecoder, MpEncoder};
 #[cfg(test)]
 use mptp_wire::chunked::ChunkedReader;
 use mptp_wire::limited::LimitedReader;
 
 use super::error_::{RpcError, RpcResult};
+use crate::codec_::{CodecError, TrBodyCodec};
 use crate::x_deps::{abs_buff, abs_cancel};
 
 /// 编码 / 发送之间的 ring 窗口（字节）。
@@ -54,31 +53,35 @@ pub(crate) type BodyRing_ = Ring<[MaybeUninit<u8>; K_BODY_RING_CAP_]>;
 /// 业务值无法编码，或写口报错时返回 [`RpcError::Encode`]。
 pub(crate) async fn encode_into_async_<V, T, K>(value: &V, tx: &mut T, cancel: K) -> RpcResult<()>
 where
-    V: ?Sized + TrEncodable,
+    V: TrBodyCodec,
     T: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    value
-        .encode_async(MpEncoder::new(tx))
-        .may_cancel_with(cancel)
+    crate::codec_::encode_into_async_(value, tx, cancel)
         .await
-        .map_err(|err| RpcError::Encode(err.to_string()))
+        .map_err(|err| match err {
+            CodecError::Encode(detail) => RpcError::Encode(detail),
+            CodecError::Decode(detail) => RpcError::Decode(detail),
+        })
 }
 
 /// 从接收半边直接解出一个值。
+///
+/// # Errors
+///
+/// 字节不是合法编码或 schema 不匹配时返回 [`RpcError::Decode`]。
 pub(crate) async fn decode_from_async_<V, R, K>(rx: &mut R, cancel: K) -> RpcResult<V>
 where
-    V: TrDecodableOwned,
+    V: TrBodyCodec,
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
-    // `MpDecoder::new` 的 arena 固定为 `NoArena`，与 `TrDecodableOwned` 的
-    // `for<'alloc> TrDecodable<'alloc, NoArena>` 对上；这里不需要再显式写
-    // `'alloc`。
-    V::decode_async(MpDecoder::new(&mut *rx))
-        .may_cancel_with(cancel)
+    crate::codec_::decode_from_async_(rx, cancel)
         .await
-        .map_err(|err| RpcError::Decode(err.to_string()))
+        .map_err(|err| match err {
+            CodecError::Encode(detail) => RpcError::Encode(detail),
+            CodecError::Decode(detail) => RpcError::Decode(detail),
+        })
 }
 
 /// 按请求头的体声明（定长 / 分块）直接从接收半边解码，不经过整段 `Vec`。
@@ -90,7 +93,7 @@ pub(crate) async fn decode_body_from_async_<V, R, K>(
     cancel: K,
 ) -> RpcResult<V>
 where
-    V: TrDecodableOwned,
+    V: TrBodyCodec,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -126,7 +129,7 @@ where
             let err = res.pick_right().expect("既不含左值，则必含右值");
             return Result::Err(RpcError::Transport(format!("写 RPC body 失败：{err}")));
         };
-        let moved = segm.move_items_from_as_buff(&bytes[written..]);
+        let moved = segm.move_items_from(&bytes[written..]);
         written += moved;
         if moved == 0usize {
             return Result::Err(RpcError::Transport(
@@ -168,7 +171,7 @@ where
         };
         let take = segm.least_count();
         let mut chunk = vec![0u8; take];
-        let moved = segm.move_items_to_as_buff(chunk.as_mut_slice());
+        let moved = segm.move_items_to(chunk.as_mut_slice());
         out.extend_from_slice(&chunk[..moved]);
         if moved == 0usize {
             return Result::Err(RpcError::Transport(
@@ -182,9 +185,9 @@ where
 #[cfg(test)]
 pub(crate) async fn decode_slice_async_<T>(bytes: &[u8]) -> RpcResult<T>
 where
-    T: TrDecodableOwned,
+    T: TrBodyCodec,
 {
-    let mut slice: &[u8] = bytes;
+    let mut slice = crate::x_deps::abs_buff::SliceBuffRead::new(bytes);
     decode_from_async_::<T, _, _>(&mut slice, abs_cancel::NonCancellableToken::new()).await
 }
 
@@ -209,7 +212,7 @@ mod tests_ {
             if let Option::Some(segm) = res.as_mut().pick_left() {
                 let take = segm.least_count();
                 let mut chunk = vec![0u8; take];
-                let moved = segm.move_items_to_as_buff(chunk.as_mut_slice());
+                let moved = segm.move_items_to(chunk.as_mut_slice());
                 out.extend_from_slice(&chunk[..moved]);
                 continue;
             }
@@ -224,7 +227,7 @@ mod tests_ {
     /// 把一个值经栈上 ring 边编码边读出。
     fn encode_via_ring_<T>(value: &T) -> Vec<u8>
     where
-        T: ?Sized + TrEncodable,
+        T: TrBodyCodec,
     {
         let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
         let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -255,7 +258,7 @@ mod tests_ {
             let demand = Demand::exactly(3usize);
             let res = writer.write_async(&demand).await;
             let mut segm = res.pick_left().expect("写端应能借出写段");
-            assert_eq!(segm.move_items_from_as_buff(&b"abc"[..]), 3usize);
+            assert_eq!(segm.move_items_from(&b"abc"[..]), 3usize);
             drop(segm);
             writer.close();
         };
@@ -336,7 +339,7 @@ mod tests_ {
     #[test]
     fn reads_error_body_without_std_adapter_() {
         let data = b"error-body";
-        let mut src: &[u8] = data;
+        let mut src = crate::x_deps::abs_buff::SliceBuffRead::new(data);
         let got = block_on(read_body_async_(
             &mut src,
             data.len(),
@@ -345,7 +348,7 @@ mod tests_ {
         .expect("按精确长度读错误体应当成功");
         assert_eq!(got, data);
 
-        let mut src: &[u8] = data;
+        let mut src = crate::x_deps::abs_buff::SliceBuffRead::new(data);
         let err = block_on(read_body_async_(
             &mut src,
             data.len() + 4usize,
@@ -369,8 +372,9 @@ mod tests_ {
         let original = "streamed-body".to_string();
         let bytes = encode_via_ring_(&original);
 
+        let mut src = crate::x_deps::abs_buff::SliceBuffRead::new(bytes.as_slice());
         let decoded: String = block_on(decode_body_from_async_(
-            &mut bytes.as_slice(),
+            &mut src,
             false,
             bytes.len(),
             NonCancellableToken::new(),
@@ -383,8 +387,9 @@ mod tests_ {
         chunked.extend_from_slice(&bytes);
         chunked.extend_from_slice(&0u16.to_be_bytes());
 
+        let mut src = crate::x_deps::abs_buff::SliceBuffRead::new(chunked.as_slice());
         let decoded: String = block_on(decode_body_from_async_(
-            &mut chunked.as_slice(),
+            &mut src,
             true,
             0usize,
             NonCancellableToken::new(),

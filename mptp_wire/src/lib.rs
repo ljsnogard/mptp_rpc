@@ -15,12 +15,20 @@
 //!
 //! MPTP 的请求前缀是三个**连续的顶层 MessagePack 值**：`method → location → headers`；
 //! 回复前缀是两个：`status → headers`。它们不是一个数组或结构体，因此不能对
-//! `RequestPrefix` / `ResponsePrefix` 整体派生 denco 的 `TrEncodable` / `TrDecodable`；
-//! 四个入口按字段顺序逐个编码 / 解码，避免多写容器头。
+//! `RequestPrefix` / `ResponsePrefix` 整体派生 denco 的消息类型；四个入口按字段顺序
+//! 逐个编码 / 解码，避免多写容器头。
 //!
-//! 编解码直接架在 [`abs_buff`] 的 `TrBuffRead` / `TrBuffWrite` 上：
-//! [`mp_denco::MpDecoder`] / [`mp_denco::MpEncoder`] 只借需要的段，不预读体的第一个字节，
-//! 也不把整个前缀预攒进 `Vec`。每个 await 点都接受调用方取消令牌。
+//! denco v0.2 删除了旧单层用户类型层（`TrEncodable` / `TrDecodable`），改为「sans-io
+//! 状态机 + 格式产品机」。本 crate 的迁移遵循它的分层：
+//!
+//! - 每个叶子值（方法、位置、状态、头键、头值）由 `mp_denco` 的产品机
+//!   （[`mp_denco::message::MpDecoder`] / [`mp_denco::message::MpEncoder`]）与 denco 的
+//!   sans-io 驱动读写，本 crate 不重复实现整数 / 字符串 / bin 的字节编码；
+//! - MPTP 特有的帧化与头表**未标记联合**由内部格式适配层完成（denco 明确把 untagged
+//!   复合划给格式 / 适配层），见 `mp_frame_` 模块文档。
+//!
+//! 编解码架在 [`abs_buff`] 的 `TrBuffRead` / `TrBuffWrite` 上：产品机只借需要的段，
+//! 不预读体的第一个字节，也不把整个前缀预攒进 `Vec`。每个 await 点都接受取消令牌。
 //!
 //! # `mptp_wire`: transport-independent MPTP prefix wire format
 //!
@@ -41,6 +49,7 @@ extern crate alloc;
 mod error_;
 mod headers_;
 mod io_;
+mod mp_frame_;
 mod num_or_str_;
 mod prefix_;
 mod wire_;

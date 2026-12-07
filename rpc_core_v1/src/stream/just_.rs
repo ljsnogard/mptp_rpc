@@ -18,14 +18,13 @@ use core::{
 
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
-use abs_cancel::{NonCancellableToken, TrMayCancel};
-use abs_denco::de::TrDecodableOwned;
-use mp_denco::MpDecoder;
+use abs_cancel::NonCancellableToken;
 
 use super::error_::ready_async_;
 use crate::{
+    codec_::TrBodyCodec,
     stream::{StreamError, StreamFuture},
-    x_deps::{abs_async_iter, abs_buff, abs_cancel, abs_denco, mp_denco},
+    x_deps::{abs_async_iter, abs_buff, abs_cancel},
 };
 
 /// 一条读流的共享守卫状态。
@@ -178,7 +177,7 @@ where
 impl<'f, R, T> TrFlux<Just<'f, T>> for TypedJustFlux<'f, R, T>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrDecodableOwned + 'f,
+    T: TrBodyCodec + 'f,
 {
     type Iter<'x>
         = JustIter<'f, R, T>
@@ -214,7 +213,7 @@ pub struct JustIter<'f, R, T> {
 impl<'f, R, T> TrAsyncIterator for JustIter<'f, R, T>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrDecodableOwned + 'f,
+    T: TrBodyCodec + 'f,
 {
     type Item = Just<'f, T>;
 
@@ -256,7 +255,7 @@ async fn just_next_async_<'f, R, T>(
 ) -> Result<Just<'f, T>, StreamError>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrDecodableOwned + 'f,
+    T: TrBodyCodec + 'f,
 {
     {
         let guard = state.borrow();
@@ -280,9 +279,7 @@ where
         armed_: true,
     };
 
-    let decoded = T::decode_async(MpDecoder::new(&mut reader))
-        .may_cancel_with(NonCancellableToken::new())
-        .await;
+    let decoded = crate::codec_::decode_from_async_(&mut reader, NonCancellableToken::new()).await;
     let value = match decoded {
         Result::Ok(value) => value,
         Result::Err(err) => {
@@ -312,26 +309,28 @@ mod tests_ {
     use alloc::{string::String, vec, vec::Vec};
 
     use abs_cancel::NonCancellableToken;
-    use abs_denco::ser::TrEncodable;
     use futures::executor::block_on;
-    use mp_denco::MpEncoder;
 
     use super::*;
 
     /// 把两个 `String` 依次编码进一段字节。
     async fn encode_two_(a: &String, b: &String) -> Vec<u8> {
+        use crate::x_deps::abs_buff::{SliceBuffWrite, buffer::TrProducerState};
+
         let mut storage = vec![0u8; 4096usize];
         let used = {
-            let mut sink: &mut [u8] = storage.as_mut_slice();
-            a.encode_async(MpEncoder::new(&mut sink))
-                .may_cancel_with(NonCancellableToken::new())
+            let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+            for value in [a, b] {
+                crate::messaging::body_::encode_into_async_(
+                    value,
+                    &mut sink,
+                    NonCancellableToken::new(),
+                )
                 .await
-                .expect("编码第一个值");
-            b.encode_async(MpEncoder::new(&mut sink))
-                .may_cancel_with(NonCancellableToken::new())
-                .await
-                .expect("编码第二个值");
-            4096usize - sink.len()
+                .expect("编码字符串");
+            }
+            let left = sink.producer_state().expect("切片写端恒有状态").0;
+            4096usize - left
         };
         storage.truncate(used);
         storage
@@ -348,7 +347,9 @@ mod tests_ {
     #[test]
     fn take_advances_in_order_() {
         let bytes = block_on(encode_two_(&"alpha".to_string(), &"beta".to_string()));
-        let mut flux = TypedJustFlux::<_, String>::new(bytes.as_slice());
+        let mut flux = TypedJustFlux::<_, String>::new(
+            crate::x_deps::abs_buff::SliceBuffRead::new(bytes.as_slice()),
+        );
         let mut iter = block_on(flux.pull_async());
 
         let first = block_on(iter.next_async()).expect("第一个值");
@@ -371,7 +372,9 @@ mod tests_ {
     #[test]
     fn guard_must_be_consumed_() {
         let bytes = block_on(encode_two_(&"alpha".to_string(), &"beta".to_string()));
-        let mut flux = TypedJustFlux::<_, String>::new(bytes.as_slice());
+        let mut flux = TypedJustFlux::<_, String>::new(
+            crate::x_deps::abs_buff::SliceBuffRead::new(bytes.as_slice()),
+        );
         let mut iter = block_on(flux.pull_async());
 
         block_on(iter.next_async()).expect("第一个值").take();
@@ -394,7 +397,9 @@ mod tests_ {
     #[test]
     fn dropping_guard_aborts_() {
         let bytes = block_on(encode_two_(&"alpha".to_string(), &"beta".to_string()));
-        let mut flux = TypedJustFlux::<_, String>::new(bytes.as_slice());
+        let mut flux = TypedJustFlux::<_, String>::new(
+            crate::x_deps::abs_buff::SliceBuffRead::new(bytes.as_slice()),
+        );
         let mut iter = block_on(flux.pull_async());
 
         drop(block_on(iter.next_async()).expect("第一个值"));
@@ -416,7 +421,9 @@ mod tests_ {
     #[test]
     fn truncated_value_is_decode_error_() {
         let bytes = block_on(encode_two_(&"alpha".to_string(), &"beta".to_string()));
-        let mut flux = TypedJustFlux::<_, String>::new(&bytes[..3]);
+        let mut flux = TypedJustFlux::<_, String>::new(
+            crate::x_deps::abs_buff::SliceBuffRead::new(&bytes[..3]),
+        );
         let mut iter = block_on(flux.pull_async());
         assert!(matches!(
             block_on(iter.next_async()),

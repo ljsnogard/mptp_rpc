@@ -69,7 +69,14 @@ mod session_core_;
 mod session_state_;
 
 // 兼容旧路径：`mptp_smux::messaging::*` 仍然可用，但类型由 `mptp_wire` 拥有。
-pub use bumplist_alloc::{BumpListAlloc, PageSize};
+/// 本 crate 固定使用 `NoFreeList` 策略的 bump 分配器。
+///
+/// `bumplist_alloc` 现在的第一个类型参数是**分配策略**（`S = NoFreeList`），第二个才是
+/// 底层 allocator；这里给出只暴露 allocator 的别名，保持本 crate 的公开类型
+/// `BumpListAlloc<A>` 与既有调用点不变。
+pub type BumpListAlloc<A = alloc::alloc::Global> =
+    bumplist_alloc::BumpListAlloc<bumplist_alloc::NoFreeList, A>;
+pub use bumplist_alloc::PageSize;
 pub use error_::{ClientError, ProtocolError, ServeError, StateError, TransportError};
 pub use method_set_::MethodSet;
 pub use mptp_wire as messaging;
