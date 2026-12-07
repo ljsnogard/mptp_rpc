@@ -65,10 +65,9 @@ pub use wire_::{
 ///
 /// 这不是稳定的公共 API 面；下游需要时优先使用具体类型。
 pub mod x_deps {
-    pub use abs_buff;
-    pub use abs_cancel;
     pub use abs_denco;
     pub use abs_mptp;
+    pub use abs_mptp::x_deps::{abs_buff, abs_cancel};
     pub use abs_str;
     pub use gen_mcf2;
     pub use mp_denco;

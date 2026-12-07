@@ -55,7 +55,7 @@ use abs_buff::{
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
-    client::{SessionState, TrMptpSession},
+    client::{RoundtripState, TrRoundtripSession},
     messaging::TrMsgPrefix,
 };
 use gen_mcf2::gen_may_cancel_future;
@@ -98,7 +98,7 @@ where
     core_: SessionCore<ChannelTx<C>, ChannelRx<C>, BumpListAlloc<A>>,
 
     /// 客户端侧的状态机。
-    state_: SessionState,
+    state_: RoundtripState,
 
     /// 本会话自己的 arena；请求前缀与回复前缀都由它分配。
     alloc_: BumpListAlloc<A>,
@@ -123,9 +123,9 @@ where
     ) -> Result<Self, ClientError> {
         let plan = BodyPlan::from_info_(request.body_info())?;
         let state_ = if matches!(plan, BodyPlan::Absent) {
-            SessionState::WaitingResp
+            RoundtripState::WaitingResp
         } else {
-            SessionState::SendingBody
+            RoundtripState::SendingBody
         };
         Result::Ok(MptpSession {
             core_: SessionCore::new_(request, plan, tx, rx),
@@ -174,12 +174,12 @@ where
     ///
     /// 只允许在请求前缀已写出、且请求没有 body（处于 `WaitingResp`）时调用。
     pub(crate) fn take_tx_for_suffix_(mut self) -> Result<(Self, ChannelTx<C>), ClientError> {
-        if self.state_ != SessionState::WaitingResp {
+        if self.state_ != RoundtripState::WaitingResp {
             let actual = self.state_;
             return Result::Err(ClientError::State(StateError::Client { actual }));
         }
         let tx = self.core_.take_tx_().ok_or(StateError::ChannelTaken)?;
-        self.state_ = SessionState::SendingSuffix;
+        self.state_ = RoundtripState::SendingSuffix;
         Result::Ok((self, tx))
     }
 }
@@ -392,7 +392,7 @@ where
 {
     if !matches!(
         session.state_,
-        SessionState::PrefixReady | SessionState::BodyReady
+        RoundtripState::PrefixReady | RoundtripState::BodyReady
     ) {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
@@ -408,12 +408,12 @@ where
             .map_err(ClientError::Protocol)?;
     }
     session.core_.set_body_state_(BodyState::Fresh);
-    session.state_ = SessionState::SuffixReady;
+    session.state_ = RoundtripState::SuffixReady;
     let rx = session.core_.take_rx_().ok_or(StateError::ChannelTaken)?;
     Result::Ok(rx)
 }
 
-impl<'a, C, A> TrMptpSession<'a, C> for MptpSession<C, A>
+impl<'a, C, A> TrRoundtripSession<'a, C> for MptpSession<C, A>
 where
     C: TrConfig<A>,
     A: Allocator + Send + 'a,
@@ -433,7 +433,7 @@ where
 
     type Err = ClientError;
 
-    fn state(&self) -> SessionState {
+    fn state(&self) -> RoundtripState {
         self.state_
     }
 
@@ -508,7 +508,7 @@ where
 async fn session_close_req_async_<'f, C, A, K>(
     session: &'f mut MptpSession<C, A>,
     cancel: K,
-) -> Result<SessionState, ClientError>
+) -> Result<RoundtripState, ClientError>
 where
     C: TrConfig<A>,
     A: Allocator + Send,
@@ -517,14 +517,14 @@ where
     let _ = cancel;
     if !matches!(
         session.state_,
-        SessionState::WaitingResp | SessionState::SendingSuffix
+        RoundtripState::WaitingResp | RoundtripState::SendingSuffix
     ) {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
     }
     // 发送半边被丢弃即半关闭；接收半边继续留着读回复。
     let _ = session.core_.take_tx_();
-    session.state_ = SessionState::WaitingResp;
+    session.state_ = RoundtripState::WaitingResp;
     Result::Ok(session.state_)
 }
 
@@ -539,14 +539,14 @@ async fn session_send_req_body_async_<'f, C, A, R, TyTok>(
     session: &'f mut MptpSession<C, A>,
     body: &'f mut R,
     cancel: TyTok,
-) -> Result<SessionState, ClientError>
+) -> Result<RoundtripState, ClientError>
 where
     C: TrConfig<A>,
     A: Allocator + Send,
     R: TrBuffRead<u8> + TrConsumerState,
     TyTok: TrCancellationToken,
 {
-    if session.state_ != SessionState::SendingBody {
+    if session.state_ != RoundtripState::SendingBody {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
     }
@@ -563,7 +563,7 @@ where
             copy_sized_async_(body, tx, size_, cancel.child_token())
                 .await
                 .map_err(req_copy_error_)?;
-            session.state_ = SessionState::WaitingResp;
+            session.state_ = RoundtripState::WaitingResp;
             Result::Ok(session.state_)
         }
         BodyPlan::Chunked => {
@@ -578,7 +578,7 @@ where
                         detail: err.to_string(),
                     })
                 })?;
-            session.state_ = SessionState::WaitingResp;
+            session.state_ = RoundtripState::WaitingResp;
             Result::Ok(session.state_)
         }
     }
@@ -629,7 +629,7 @@ async fn session_send_req_suffix_async_<'f, C, A, R, TyTok>(
     session: &'f mut MptpSession<C, A>,
     suffix: &'f mut R,
     cancel: TyTok,
-) -> Result<SessionState, ClientError>
+) -> Result<RoundtripState, ClientError>
 where
     C: TrConfig<A>,
     A: Allocator + Send,
@@ -638,17 +638,17 @@ where
 {
     if !matches!(
         session.state_,
-        SessionState::WaitingResp | SessionState::SendingSuffix
+        RoundtripState::WaitingResp | RoundtripState::SendingSuffix
     ) {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
     }
-    session.state_ = SessionState::SendingSuffix;
+    session.state_ = RoundtripState::SendingSuffix;
     let tx = session.core_.tx_mut_()?;
     copy_all_async_(suffix, tx, cancel.child_token())
         .await
         .map_err(suffix_copy_error_)?;
-    session.state_ = SessionState::WaitingResp;
+    session.state_ = RoundtripState::WaitingResp;
     Result::Ok(session.state_)
 }
 
@@ -670,7 +670,7 @@ where
 {
     if !matches!(
         session.state_,
-        SessionState::WaitingResp | SessionState::SendingSuffix
+        RoundtripState::WaitingResp | RoundtripState::SendingSuffix
     ) {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
@@ -698,7 +698,7 @@ where
         BodyPlan::for_response_(prefix.body_info(), method).map_err(ClientError::Protocol)?;
     session.core_.set_body_plan_(plan);
     session.core_.set_body_state_(BodyState::Fresh);
-    session.state_ = SessionState::PrefixReady;
+    session.state_ = RoundtripState::PrefixReady;
     Result::Ok(prefix)
 }
 
@@ -716,7 +716,7 @@ where
     TyTok: TrCancellationToken,
 {
     let _ = cancel;
-    if session.state_ != SessionState::PrefixReady {
+    if session.state_ != RoundtripState::PrefixReady {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
     }
@@ -725,7 +725,7 @@ where
         .body_plan_()
         .ok_or(StateError::NoRequestPrefix)?;
 
-    session.state_ = SessionState::BodyReady;
+    session.state_ = RoundtripState::BodyReady;
     let (rx, body_state) = session.core_.rx_and_body_mut_()?;
     Result::Ok(BodyRead::from_plan_(plan, rx, body_state))
 }
@@ -745,7 +745,7 @@ where
 {
     if !matches!(
         session.state_,
-        SessionState::PrefixReady | SessionState::BodyReady
+        RoundtripState::PrefixReady | RoundtripState::BodyReady
     ) {
         let actual = session.state_;
         return Result::Err(ClientError::State(StateError::Client { actual }));
@@ -763,7 +763,7 @@ where
             .map_err(ClientError::Protocol)?;
     }
     session.core_.set_body_state_(BodyState::Fresh);
-    session.state_ = SessionState::SuffixReady;
+    session.state_ = RoundtripState::SuffixReady;
 
     let (rx, _) = session.core_.rx_and_body_mut_()?;
     Result::Ok(SuffixRead::new_(rx))
@@ -818,7 +818,7 @@ where
     A: Allocator + Send,
 {
     /// 发送 future 的类型。
-    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<SessionState, ClientError>>
+    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, ClientError>>
     where
         Self: 'f,
         C: 'f,
@@ -836,7 +836,7 @@ where
     A: Allocator + Send,
 {
     /// 发送 future 的类型。
-    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<SessionState, ClientError>>
+    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, ClientError>>
     where
         Self: 'f,
         C: 'f,
@@ -895,7 +895,7 @@ where
     A: Allocator + Send,
 {
     type SendAsync<'f>
-        = ReadyMayCancel<Result<SessionState, ClientError>>
+        = ReadyMayCancel<Result<RoundtripState, ClientError>>
     where
         Self: 'f,
         C: 'f,
@@ -979,7 +979,7 @@ where
     A: Allocator + Send,
 {
     type SendAsync<'f>
-        = ReadyMayCancel<Result<SessionState, ClientError>>
+        = ReadyMayCancel<Result<RoundtripState, ClientError>>
     where
         Self: 'f,
         C: 'f,
@@ -1041,7 +1041,7 @@ where
         S: TrSuffixSend<C, A> + 'f,
         K: TrCancellationToken,
     {
-        if self.state_ == SessionState::SendingBody {
+        if self.state_ == RoundtripState::SendingBody {
             let _ = body
                 .send_body_async(self)
                 .may_cancel_with(cancel.child_token())
@@ -1109,7 +1109,7 @@ mod tests_ {
     //! real channel is involved here.
 
     use abs_mptp::{
-        messaging::BodySize,
+        messaging::BodyInfo,
         spec::{NumOrStr, access_method::AccessMethod},
     };
 
@@ -1126,21 +1126,21 @@ mod tests_ {
     #[test]
     fn body_plan_maps_declarations_() {
         assert_eq!(
-            BodyPlan::from_info_(BodySize::NilBody).expect("没有体应当判成 Absent"),
+            BodyPlan::from_info_(BodyInfo::NilBody).expect("没有体应当判成 Absent"),
             BodyPlan::Absent
         );
         assert_eq!(
-            BodyPlan::from_info_(BodySize::FixedLength(NumOrStr::Str("12")))
+            BodyPlan::from_info_(BodyInfo::FixedLength(NumOrStr::Str("12")))
                 .expect("文本形态的定长 12 应当判成 Sized"),
             BodyPlan::Sized { size_: 12usize }
         );
         assert_eq!(
-            BodyPlan::from_info_(BodySize::FixedLength(NumOrStr::Num(12)))
+            BodyPlan::from_info_(BodyInfo::FixedLength(NumOrStr::Num(12)))
                 .expect("数字形态的定长 12 应当判成 Sized"),
             BodyPlan::Sized { size_: 12usize }
         );
         assert_eq!(
-            BodyPlan::from_info_(BodySize::ChunkedData).expect("分块应当判成 Chunked"),
+            BodyPlan::from_info_(BodyInfo::ChunkedData).expect("分块应当判成 Chunked"),
             BodyPlan::Chunked
         );
     }
@@ -1158,9 +1158,9 @@ mod tests_ {
     fn body_plan_rejects_body_on_head_and_drop_() {
         for method in [AccessMethod::Head, AccessMethod::Drop] {
             for info in [
-                BodySize::FixedLength(NumOrStr::Str("8")),
-                BodySize::FixedLength(NumOrStr::Num(8)),
-                BodySize::ChunkedData,
+                BodyInfo::FixedLength(NumOrStr::Str("8")),
+                BodyInfo::FixedLength(NumOrStr::Num(8)),
+                BodyInfo::ChunkedData,
             ] {
                 let res = BodyPlan::for_response_(info, Option::Some(method));
                 assert!(
@@ -1187,7 +1187,7 @@ mod tests_ {
     fn body_plan_rejects_malformed_size_() {
         for text in ["12x", ""] {
             let res = BodyPlan::for_response_(
-                BodySize::FixedLength(NumOrStr::Str(text)),
+                BodyInfo::FixedLength(NumOrStr::Str(text)),
                 Option::Some(AccessMethod::View),
             );
             assert!(
@@ -1207,8 +1207,8 @@ mod tests_ {
     /// - Verdict: `Absent` differs from `Chunked` and is not a `Sized`.
     #[test]
     fn absent_body_is_its_own_boundary_() {
-        let absent = BodyPlan::from_info_(BodySize::NilBody).expect("没有体应当判成 Absent");
-        let chunked = BodyPlan::from_info_(BodySize::ChunkedData).expect("分块应当判成 Chunked");
+        let absent = BodyPlan::from_info_(BodyInfo::NilBody).expect("没有体应当判成 Absent");
+        let chunked = BodyPlan::from_info_(BodyInfo::ChunkedData).expect("分块应当判成 Chunked");
         assert_ne!(absent, chunked);
         assert!(!matches!(absent, BodyPlan::Sized { .. }));
     }

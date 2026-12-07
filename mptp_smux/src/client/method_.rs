@@ -24,7 +24,7 @@ use core::alloc::Allocator;
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::{client::TrMptpSession, spec::StdHeaderKey};
+use abs_mptp::{client::TrRoundtripSession, spec::StdHeaderKey};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix, limited::LimitedReader};
 
@@ -422,7 +422,7 @@ mod tests_ {
     use alloc::alloc::Global;
 
     use abs_mptp::{
-        messaging::{BodySize, TrMsgPrefix},
+        messaging::{BodyInfo, TrMsgPrefix},
         spec::{NumOrStr, access_method::AccessMethod},
     };
 
@@ -448,7 +448,7 @@ mod tests_ {
             AccessMethod::Call,
         ] {
             let prefix = RequestPrefix::new_in(method, "/x", Global);
-            assert_eq!(prefix.body_info(), BodySize::NilBody, "{method:?}");
+            assert_eq!(prefix.body_info(), BodyInfo::NilBody, "{method:?}");
         }
     }
 
@@ -467,7 +467,7 @@ mod tests_ {
         set_sized_header_(&mut prefix, 12usize, Global);
         assert_eq!(
             prefix.body_info(),
-            BodySize::FixedLength(NumOrStr::Num(12usize))
+            BodyInfo::FixedLength(NumOrStr::Num(12usize))
         );
     }
 
@@ -484,7 +484,7 @@ mod tests_ {
         let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
         set_sized_header_(&mut prefix, 8usize, Global);
         set_chunked_header_(&mut prefix, Global);
-        assert_eq!(prefix.body_info(), BodySize::ChunkedData);
+        assert_eq!(prefix.body_info(), BodyInfo::ChunkedData);
     }
 
     /// 测试零长度定长体归一成「没有体」。
@@ -499,6 +499,6 @@ mod tests_ {
     fn zero_sized_body_is_no_body_() {
         let mut prefix = RequestPrefix::new_in(AccessMethod::Post, "/x", Global);
         set_sized_header_(&mut prefix, 0usize, Global);
-        assert_eq!(prefix.body_info(), BodySize::NilBody);
+        assert_eq!(prefix.body_info(), BodyInfo::NilBody);
     }
 }

@@ -15,7 +15,7 @@
 use alloc::string::String;
 use core::fmt::{self, Display, Formatter};
 
-use abs_mptp::{client::SessionState, spec::access_method::AccessMethod};
+use abs_mptp::{client::RoundtripState, spec::access_method::AccessMethod};
 
 use crate::{method_set_::MethodSet, session_state_::ServingState};
 
@@ -300,7 +300,7 @@ pub enum StateError {
     /// 客户端会话处于意外的状态。
     Client {
         /// 当前状态。
-        actual: SessionState,
+        actual: RoundtripState,
     },
 
     /// 服务端会话处于意外的状态。
@@ -483,10 +483,10 @@ mod tests_ {
     #[test]
     fn state_error_keeps_actual_() {
         let err = StateError::Client {
-            actual: SessionState::SendingBody,
+            actual: RoundtripState::SendingBody,
         };
         match err {
-            StateError::Client { actual } => assert_eq!(actual, SessionState::SendingBody),
+            StateError::Client { actual } => assert_eq!(actual, RoundtripState::SendingBody),
             _ => panic!("应当命中 Client 变体"),
         }
     }

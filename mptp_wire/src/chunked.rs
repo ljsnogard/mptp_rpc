@@ -57,18 +57,20 @@
 
 use core::error::Error;
 
-use abs_buff::x_deps::anylr::SomeOf;
 use abs_buff::{
-    Demand, TrBuffRead, TrBuffTryRead, TrBuffWrite,
+    Demand, TrBuffRead, TrBuffTryRead, TrBuffFlush,
     buffer::{TrBuffSegmMut, TrBuffSegmRef, TrConsumerState, TrProducerState},
     error::{ReadErrTag, TrTaggedError},
     gen_may_cancel_future,
+    x_deps::anylr,
 };
 use abs_cancel::{TrCancellationToken, ok_or::XtOkOr};
+use anylr::SomeOf;
 
 use crate::{
     io_::ReadExactError,
     limited::{LimitedRefSegm, narrow_demand_, read_exact_into_async_, split_some_of_, total_of_},
+    x_deps::{abs_buff, abs_cancel}
 };
 
 /// 单个块能承载的最大字节数：`u16` 的上限。
@@ -182,7 +184,7 @@ where
 pub struct ChunkedEncode<'a, R, W>
 where
     R: TrBuffRead<u8> + TrConsumerState,
-    W: TrBuffWrite<u8> + TrProducerState,
+    W: TrBuffFlush<u8> + TrProducerState,
 {
     src_: &'a mut R,
     dst_: &'a mut W,
@@ -191,7 +193,7 @@ where
 impl<'a, R, W> ChunkedEncode<'a, R, W>
 where
     R: TrBuffRead<u8> + TrConsumerState,
-    W: TrBuffWrite<u8> + TrProducerState,
+    W: TrBuffFlush<u8> + TrProducerState,
 {
     /// 把一个读半边与一个写半边拼成一个分块搬运器。
     pub const fn new(src: &'a mut R, dst: &'a mut W) -> Self {
@@ -222,7 +224,7 @@ async fn chunked_write_all_async_<'f, R, W, K>(
 ) -> Result<usize, ChunkedEncodeError<R::Err, W::Err>>
 where
     R: TrBuffRead<u8> + TrConsumerState,
-    W: TrBuffWrite<u8> + TrProducerState,
+    W: TrBuffFlush<u8> + TrProducerState,
     K: TrCancellationToken,
 {
     let mut wire = 0usize;
@@ -509,8 +511,7 @@ impl<R> TrBuffTryRead<u8> for ChunkedReader<'_, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SegmRef<'f>
-        = LimitedRefSegm<'f, R::SegmRef<'f>>
+    type SegmRef<'f> = LimitedRefSegm<'f, R::SegmRef<'f>>
     where
         Self: 'f;
     type Err = ChunkedReadError<R::Err>;

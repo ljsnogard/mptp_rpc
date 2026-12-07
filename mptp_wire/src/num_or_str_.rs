@@ -34,6 +34,8 @@ use abs_mptp::spec::{NumOrStr as AbsNumOrStr, StdHeaderKey, TrNumOrStr as AbsTrN
 use abs_str::str_alloc::String as AllocString;
 use gen_mcf2::gen_may_cancel_future;
 
+use crate::x_deps::abs_cancel;
+
 /// 一个头键：要么是协议规定的 `u16` 数字，要么是使用者给出的字符串。
 ///
 /// 这是 `abs_mptp::spec::NumOrStr` 的 u16 特化复刻：数字形态固定为 `u16`，字符串形态

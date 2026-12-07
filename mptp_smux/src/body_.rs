@@ -28,7 +28,7 @@ use abs_buff::{
     error::{ReadErrTag, TrTaggedError},
 };
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
-use abs_mptp::{messaging::BodySize, spec::NumOrStr};
+use abs_mptp::{messaging::BodyInfo, spec::NumOrStr};
 #[cfg(feature = "client")]
 use abs_mptp::spec::access_method::AccessMethod;
 use anylr::{SomeOf, some_of::SomeLR};
@@ -64,10 +64,10 @@ impl BodyPlan {
     /// 请求方向用它：能发多少体完全由**已经写出去的前缀**决定。声明的长度不是合法
     /// 十进制数时当场失败——把一个解析不出来的长度当成 `0` 会让体一个字节都不发，
     /// 而头里已经声明了长度，两端从此错位。
-    pub(crate) fn from_info_(info: BodySize<'_>) -> Result<Self, ProtocolError> {
+    pub(crate) fn from_info_(info: BodyInfo<'_>) -> Result<Self, ProtocolError> {
         match info {
-            BodySize::NilBody => Result::Ok(BodyPlan::Absent),
-            BodySize::FixedLength(size) => {
+            BodyInfo::NilBody => Result::Ok(BodyPlan::Absent),
+            BodyInfo::FixedLength(size) => {
                 let size_ = match size {
                     NumOrStr::Num(size) => size,
                     NumOrStr::Str(text) => text.trim().parse::<usize>().map_err(|_| {
@@ -78,7 +78,7 @@ impl BodyPlan {
                 };
                 Result::Ok(BodyPlan::Sized { size_ })
             }
-            BodySize::ChunkedData => Result::Ok(BodyPlan::Chunked),
+            BodyInfo::ChunkedData => Result::Ok(BodyPlan::Chunked),
         }
     }
 
@@ -88,10 +88,10 @@ impl BodyPlan {
     /// 不一致——宁可在读第一个字节之前失败，也不要带着错位的流继续走。
     #[cfg(feature = "client")]
     pub(crate) fn for_response_(
-        info: BodySize<'_>,
+        info: BodyInfo<'_>,
         method: Option<AccessMethod>,
     ) -> Result<Self, ProtocolError> {
-        let has_body = !matches!(info, BodySize::NilBody);
+        let has_body = !matches!(info, BodyInfo::NilBody);
         if has_body
             && matches!(
                 method,

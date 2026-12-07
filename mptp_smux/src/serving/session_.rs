@@ -22,7 +22,7 @@ use abs_buff::{
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
-    messaging::{BodySize, TrMsgPrefix},
+    messaging::{BodyInfo, TrMsgPrefix},
     spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
 };
 use abs_str::str_alloc::String;
@@ -545,7 +545,7 @@ fn ensure_no_body_<A>(prefix: &ResponsePrefix<A>) -> Result<(), ProtocolError>
 where
     A: core::alloc::AllocatorClone,
 {
-    if !matches!(prefix.body_info(), BodySize::NilBody) {
+    if !matches!(prefix.body_info(), BodyInfo::NilBody) {
         return Result::Err(ProtocolError::BodyDeclaredButNotWritten);
     }
     Result::Ok(())

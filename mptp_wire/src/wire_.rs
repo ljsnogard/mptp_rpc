@@ -33,7 +33,10 @@
 //! **separate** MessagePack value. Every decode entry takes a caller-supplied arena; there is
 //! no implicit `Global` path.
 
-use core::alloc::{Allocator, AllocatorClone};
+use core::{
+    alloc::{Allocator, AllocatorClone},
+    future,
+};
 
 use abs_buff::{TrBuffRead, TrBuffWrite};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
@@ -46,6 +49,7 @@ use abs_str::str_alloc::String as AllocString;
 use gen_mcf2::gen_may_cancel_future;
 use mp_denco::{MpDecoder, MpEncoder};
 
+use crate::x_deps::{abs_buff, abs_cancel};
 use super::{
     error_::MessagingError,
     headers_::Headers,
@@ -199,16 +203,16 @@ where
 /// [`read_request_prefix_with_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ReadRequestPrefixWith, pub, new(pub(crate)))]
-async fn read_request_prefix_with_async_<'f, 'alloc, R, A, TyTok>(
+async fn read_request_prefix_with_async_<'f, 'alloc, R, A, K>(
     rx: &'f mut R,
     arena: &'alloc A,
-    cancel: TyTok,
+    cancel: K,
 ) -> Result<RequestPrefix<A>, MessagingError>
 where
     R: TrBuffRead<u8>,
     A: TrArena<'alloc> + AllocatorClone + TrAllocSource<'alloc, A> + 'alloc + 'f,
     'alloc: 'f,
-    TyTok: TrCancellationToken,
+    K: TrCancellationToken,
 {
     let code = u8::decode_async(MpDecoder::new_in(&mut *rx, arena))
         .may_cancel_with(cancel.child_token())
@@ -419,15 +423,14 @@ mod tests_ {
     }
 
     impl<'alloc> TrArena<'alloc> for TestArena {
-        type Error = core::convert::Infallible;
+        type Error = !;
 
-        type Ref<T: 'alloc>
-            = &'alloc mut T
+        type Ref<T: 'alloc> = &'alloc mut T
         where
             Self: 'alloc;
 
-        type AllocValueAsync<'a, T>
-            = core::future::Ready<Result<&'alloc mut T, core::convert::Infallible>>
+        type AllocValueAsync<'a, T> =
+            future::Ready<Result<&'alloc mut T, Self::Error>>
         where
             'alloc: 'a,
             T: 'alloc + 'a,
@@ -466,7 +469,7 @@ mod tests_ {
         headers.set_num(StdHeaderKey::Body_Size, 12);
         headers.set(
             HeaderKey::from(StdHeaderKey::Cookie),
-            HeaderVal::from_bytes(0x1234, b"v", &TEST_ARENA),
+            HeaderVal::from_borrowed_bytes(0x1234, b"v"),
         );
         let prefix = RequestPrefix::with_headers_in(
             AccessMethod::Call,
@@ -673,7 +676,7 @@ mod tests_ {
                 .headers()
                 .expect("应该有头表")
                 .try_get_val(StdHeaderKey::Body_Size),
-            Option::Some(&HeaderVal::from_num(1u16))
+            Option::Some(&HeaderVal::from_u16(1u16))
         );
         assert!(input.is_empty());
     }
@@ -726,7 +729,7 @@ mod tests_ {
                 .headers()
                 .expect("应该有头表")
                 .try_get_val(StdHeaderKey::new(0x01)),
-            Option::Some(&HeaderVal::from_num(7u16))
+            Option::Some(&HeaderVal::from_u16(7u16))
         );
     }
 

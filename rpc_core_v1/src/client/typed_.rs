@@ -168,7 +168,7 @@ where
         RequestPrefix::with_headers_in(AccessMethod::Push, path, Option::Some(headers), alloc);
 
     let session = client
-        .request_async(prefix)
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 Push {path} 失败：{err}")))?;

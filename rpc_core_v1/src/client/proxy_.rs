@@ -24,7 +24,7 @@ use core::{marker::PhantomData, mem::MaybeUninit};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_denco::{de::TrDecodableOwned, ser::TrEncodable};
 use abs_mptp::{
-    client::{TrMptpClient, TrMptpSession},
+    client::{TrMptpClient, TrRoundtripSession},
     spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
 };
 use gen_mcf2::gen_may_cancel_future;
@@ -217,7 +217,7 @@ where
         RequestPrefix::with_headers_in(AccessMethod::Call, &location, Option::Some(headers), alloc);
 
     let mut session = client
-        .request_async(prefix)
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 {location} 失败：{err}")))?;
@@ -315,7 +315,7 @@ where
     );
     let prefix = RequestPrefix::with_headers_in(method, &location, Option::Some(headers), alloc);
     let mut session = client
-        .request_async(prefix)
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 {location} 失败：{err}")))?;
@@ -468,7 +468,7 @@ where
     let prefix =
         RequestPrefix::with_headers_in(method, &location, Option::Some(headers), alloc.clone());
     let mut session = client
-        .request_async(prefix)
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 {location} 失败：{err}")))?;
@@ -603,7 +603,7 @@ where
     );
     let prefix = RequestPrefix::with_headers_in(method, &location, Option::Some(headers), alloc);
     let mut session = client
-        .request_async(prefix)
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 {location} 失败：{err}")))?;

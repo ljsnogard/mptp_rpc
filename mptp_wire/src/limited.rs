@@ -33,7 +33,6 @@
 
 use core::{error::Error, fmt};
 
-use abs_buff::x_deps::anylr::SomeOf;
 use abs_buff::{
     Demand, TrBuffRead, TrBuffTryRead, TrBuffTryWrite, TrBuffWrite,
     buffer::{
@@ -42,10 +41,15 @@ use abs_buff::{
     },
     error::{ReadErrTag, TrTaggedError, WriteErrTag},
     gen_may_cancel_future,
+    x_deps::anylr,
 };
 use abs_cancel::{TrCancellationToken, ok_or::XtOkOr};
+use anylr::SomeOf;
 
-use crate::io_::ReadExactError;
+use crate::{
+    io_::ReadExactError,
+    x_deps::{abs_buff, abs_cancel}
+};
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 错误类型

@@ -7,6 +7,8 @@ use core::{error::Error, fmt};
 
 use abs_buff::error::{ReadErrTag, TrTaggedError};
 
+use crate::x_deps::abs_buff;
+
 /// 从读缓冲精确读满一段字节时的错误。
 ///
 /// 与旧的字符串错误不同，每个分支都保留「期望多少、已读多少」这两个可判定的字段；

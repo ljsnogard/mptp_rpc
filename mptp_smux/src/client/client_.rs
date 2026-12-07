@@ -266,8 +266,7 @@ where
     A: Allocator + Send,
 {
     type Config = C;
-    type Session<'f>
-        = MptpSession<C, A>
+    type Roundtrip<'f> = MptpSession<C, A>
     where
         Self: 'f;
     type ReqErr = ClientError;
@@ -277,7 +276,7 @@ where
         Self: 'f;
 
     /// 开一条通往**配置声明的缺省垛口**的子流并发出一条请求。
-    fn request_async<'f>(&'f self, request: ReqPrefix<A>) -> Self::RequestAsync<'f> {
+    fn request_roundtrip_async<'f>(&'f self, request: ReqPrefix<A>) -> Self::RequestAsync<'f> {
         SendClientRequestAsync::new(self, request)
     }
 }

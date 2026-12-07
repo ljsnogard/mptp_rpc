@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "abs_mptp",
-    "abs_mptp_smux",
     "abs_rpc_serv",
     "matchit_route",
     "mptp_serving",
@@ -11,7 +10,6 @@ members = [
     "rpc_core_v1",
     "rpc_svc_macro",
 
-    "abs_mptp-tests",
     "mptp_smux_v1_demo",
 ]
 
@@ -22,4 +20,3 @@ repository = "https://github.com/ljsnogard/mptp_rpc"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
-

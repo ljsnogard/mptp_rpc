@@ -29,11 +29,13 @@
 //! numeric-or-textual; values are either numbers or a two-element MessagePack array
 //! `[type_id(u32), bin]`. Every string / byte container is allocated by `A: Allocator`.
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    vec::Vec,
+};
 use core::{
     alloc::{Allocator, AllocatorClone},
     borrow::Borrow,
-    cmp::Ordering,
     fmt, future,
 };
 
@@ -50,7 +52,9 @@ use abs_mptp::spec::{
     TrNumOrObj,
 };
 use gen_mcf2::gen_may_cancel_future;
+use mp_denco::MpEncoder;
 
+use crate::x_deps::{abs_cancel, abs_mptp};
 use super::num_or_str_::U16OrStr;
 
 /// 一个头键：数字形态是协议标准键，字符串形态由 [`Allocator`] 分配。
@@ -69,236 +73,75 @@ pub type HeaderKey<A> = U16OrStr<A>;
 /// 字节流」这一条协议形状。
 pub const K_TEXT_HEADER_TYPE_ID: u32 = <str as abs_denco::type_id::TrHasTypeId>::TYPE_ID_32;
 
-/// 把一段文本写成 MessagePack string 追加到 `out`。
-fn push_msgpack_str_<A: Allocator>(out: &mut Vec<u8, A>, text: &str) {
-    let len = text.len();
-    if len <= 31usize {
-        out.push(0xA0u8 | (len as u8));
-    } else if let Result::Ok(len) = u8::try_from(len) {
-        out.push(0xD9u8);
-        out.push(len);
-    } else if let Result::Ok(len) = u16::try_from(len) {
-        out.push(0xDAu8);
-        out.extend_from_slice(&len.to_be_bytes());
-    } else {
-        out.push(0xDBu8);
-        out.extend_from_slice(&(len as u32).to_be_bytes());
-    }
-    out.extend_from_slice(text.as_bytes());
-}
-
-/// 解析一段 MessagePack string；不是单个合法 string 时返回 `None`。
-fn decode_msgpack_str_(bytes: &[u8]) -> Option<&str> {
-    let (len, offset) = match *bytes.first()? {
-        code @ 0xA0u8..=0xBFu8 => (usize::from(code & 0x1Fu8), 1usize),
-        0xD9u8 => (usize::from(*bytes.get(1usize)?), 2usize),
-        0xDAu8 => (
-            usize::from(u16::from_be_bytes([
-                *bytes.get(1usize)?,
-                *bytes.get(2usize)?,
-            ])),
-            3usize,
-        ),
-        0xDBu8 => (
-            usize::try_from(u32::from_be_bytes([
-                *bytes.get(1usize)?,
-                *bytes.get(2usize)?,
-                *bytes.get(3usize)?,
-                *bytes.get(4usize)?,
-            ]))
-            .ok()?,
-            5usize,
-        ),
-        _ => return Option::None,
-    };
-    let end = offset.checked_add(len)?;
-    let text = core::str::from_utf8(bytes.get(offset..end)?).ok()?;
-    if end == bytes.len() {
-        Option::Some(text)
-    } else {
-        Option::None
-    }
-}
-
-/// 一个头值：`u16` 数字，或带逻辑类型标识的 MessagePack 字节流。
-///
-/// 简单标准头（`Body_Size`、`Body_Transfer`……）用 [`HeaderVal::from_num`]；复杂值用
-/// [`HeaderVal::from_obj`]，其字节流由 `A` 分配。
-///
-/// # Examples
-///
-/// ```
-/// use mptp_wire::HeaderVal;
-/// use std::alloc::Global;
-///
-/// let num = HeaderVal::<Global>::from_num(7u16);
-/// assert_eq!(num.as_num(), Some(7u16));
-///
-/// let obj = HeaderVal::from_bytes(0xabc, b"msgpack", Global);
-/// assert_eq!(obj.type_id(), Some(0xabc));
-/// assert_eq!(obj.data(), Some(&b"msgpack"[..]));
-/// ```
-///
-/// A header value: a `u16` number or a type-tagged MessagePack byte stream allocated by
-/// `A`.
-pub struct HeaderVal<A: Allocator>(U16OrObj<A>);
-
-/// [`HeaderVal`] 的内部形态。
-enum U16OrObj<A: Allocator> {
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum HeaderVal<B>
+where
+    B: Borrow<[u8]>,
+{
     /// 数字形态。
     Num(u16),
 
     /// 对象形态：逻辑类型 + MessagePack 字节流。
-    Obj(ObjEnvelope<Vec<u8, A>>),
+    Obj(ObjEnvelope<B>),
 }
 
-impl<A: Allocator + Clone> Clone for HeaderVal<A> {
-    fn clone(&self) -> Self {
-        match &self.0 {
-            U16OrObj::Num(num) => HeaderVal(U16OrObj::Num(*num)),
-            U16OrObj::Obj(obj) => HeaderVal(U16OrObj::Obj(obj.clone())),
-        }
-    }
-}
-
-impl<A: Allocator> fmt::Debug for HeaderVal<A> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            U16OrObj::Num(num) => formatter.debug_tuple("Num").field(num).finish(),
-            U16OrObj::Obj(obj) => formatter
-                .debug_struct("Obj")
-                .field("type_id", &obj.type_id())
-                .field("data", &obj.data())
-                .finish(),
-        }
-    }
-}
-
-impl<A: Allocator> PartialEq for HeaderVal<A> {
-    fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (U16OrObj::Num(left), U16OrObj::Num(right)) => left == right,
-            (U16OrObj::Obj(left), U16OrObj::Obj(right)) => {
-                left.type_id() == right.type_id() && left.data() == right.data()
-            }
-            _ => false,
-        }
-    }
-}
-
-impl<A: Allocator> Eq for HeaderVal<A> {}
-
-impl<A: Allocator> PartialOrd for HeaderVal<A> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Option::Some(self.cmp(other))
-    }
-}
-
-impl<A: Allocator> Ord for HeaderVal<A> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (&self.0, &other.0) {
-            (U16OrObj::Num(left), U16OrObj::Num(right)) => left.cmp(right),
-            (U16OrObj::Num(_), U16OrObj::Obj(_)) => Ordering::Less,
-            (U16OrObj::Obj(_), U16OrObj::Num(_)) => Ordering::Greater,
-            (U16OrObj::Obj(left), U16OrObj::Obj(right)) => {
-                (left.type_id(), left.data()).cmp(&(right.type_id(), right.data()))
-            }
-        }
-    }
-}
-
-impl<A: Allocator> HeaderVal<A> {
+impl<B> HeaderVal<B>
+where
+    B: Borrow<[u8]>,
+{
     /// 由标准头的固定取值构造数字形态。
     ///
     /// Build the numeric form from a standard-header value.
-    pub const fn from_header_val(value: StdHeaderVal) -> Self {
-        HeaderVal(U16OrObj::Num(value.into_inner()))
+    pub const fn from_std_header_val(v: StdHeaderVal) -> Self {
+        Self::from_u16(v.into_inner())
     }
 
     /// 由裸 `u16` 构造数字形态（不校验它是否是标准值）。
     ///
     /// Build the numeric form from a bare `u16` without checking its standard meaning.
-    pub const fn from_num(num: u16) -> Self {
-        HeaderVal(U16OrObj::Num(num))
+    pub const fn from_u16(num: u16) -> Self {
+        HeaderVal::Num(num)
     }
 
     /// 由 `type_id` 与已分配的 MessagePack 字节流构造对象形态。
     ///
     /// Build the object form from a logical `type_id` and an already allocated MessagePack
     /// byte stream.
-    pub fn from_obj(type_id: u32, data: Vec<u8, A>) -> Self {
-        HeaderVal(U16OrObj::Obj(ObjEnvelope::new(type_id, data)))
+    pub const fn from_obj(type_id: u32, data: B) -> Self {
+        HeaderVal::Obj(ObjEnvelope::new(type_id, data))
     }
+}
 
-    /// 把一段字节拷进 `alloc` 并构造对象形态。
-    ///
-    /// Copy a byte slice into `alloc` and build the object form.
-    pub fn from_bytes(type_id: u32, data: &[u8], alloc: A) -> Self
-    where
-        A: Clone,
-    {
-        let mut owned = Vec::with_capacity_in(data.len(), alloc);
-        owned.extend_from_slice(data);
-        HeaderVal::from_obj(type_id, owned)
+impl<'a> HeaderVal<&'a [u8]> {
+    pub const fn from_borrowed_bytes(
+        type_id: u32,
+        data: &'a [u8],
+    ) -> Self {
+        HeaderVal::from_obj(type_id, data)
     }
+}
 
-    /// 由一段文本构造对象形态；载荷是 MessagePack string，逻辑类型是 `str` 的指纹。
-    ///
-    /// Build the object form from text; the payload is a MessagePack string tagged with the
-    /// `str` type fingerprint.
-    pub fn from_text(text: impl AsRef<str>, alloc: A) -> Self
-    where
-        A: Clone,
-    {
-        let text = text.as_ref();
-        let mut data = Vec::with_capacity_in(text.len().saturating_add(5usize), alloc);
-        push_msgpack_str_(&mut data, text);
-        HeaderVal::from_obj(K_TEXT_HEADER_TYPE_ID, data)
-    }
-
-    /// 文本形态的借用；不是文本对象时返回 `None`。
-    ///
-    /// Borrow the textual form; returns `None` for non-text objects and numbers.
-    pub fn as_text(&self) -> Option<&str> {
-        if self.type_id()? != K_TEXT_HEADER_TYPE_ID {
-            return Option::None;
-        }
-        decode_msgpack_str_(self.data()?)
-    }
-
-    /// 尽力按 `u64` 解读：数字形态直接转换；文本形态同时认十进制与 `0x` 十六进制。
-    ///
-    /// Interpret the value as a `u64`: numbers convert directly, text accepts decimal and
-    /// `0x`-prefixed hexadecimal.
-    pub fn as_u64(&self) -> Option<u64> {
-        if let Option::Some(num) = self.as_num() {
-            return Option::Some(u64::from(num));
-        }
-        let text = self.as_text()?.trim();
-        let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
-        match hex {
-            Option::Some(hex) => u64::from_str_radix(hex, 16u32).ok(),
-            Option::None => text.parse::<u64>().ok(),
-        }
-    }
-
+impl<B> HeaderVal<B>
+where
+    B: Borrow<[u8]>,
+{
     /// 数字形态的取值；对象形态返回 `None`。
     ///
     /// The numeric value, or `None` for the object form.
     pub const fn as_num(&self) -> Option<u16> {
-        match &self.0 {
-            U16OrObj::Num(num) => Option::Some(*num),
-            U16OrObj::Obj(_) => Option::None,
+        match self {
+            HeaderVal::Num(num) => Option::Some(*num),
+            HeaderVal::Obj(_) => Option::None,
         }
     }
 
     /// 对象形态的借用；数字形态返回 `None`。
     ///
     /// Borrow the object form, or `None` for a numeric value.
-    pub fn as_obj(&self) -> Option<&ObjEnvelope<Vec<u8, A>>> {
-        match &self.0 {
-            U16OrObj::Num(_) => Option::None,
-            U16OrObj::Obj(obj) => Option::Some(obj),
+    pub fn as_obj(&self) -> Option<&ObjEnvelope<B>> {
+        match self {
+            HeaderVal::Num(_) => Option::None,
+            HeaderVal::Obj(obj) => Option::Some(obj),
         }
     }
 
@@ -315,60 +158,43 @@ impl<A: Allocator> HeaderVal<A> {
     pub fn data(&self) -> Option<&[u8]> {
         self.as_obj().map(ObjEnvelope::data)
     }
-
-    /// 把本值复制到另一个 allocator 上；数字形态不需要分配，对象载荷重新分配。
-    ///
-    /// Copy this value onto another allocator. Numeric values need no allocation; object
-    /// payloads are re-allocated by `alloc`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mptp_wire::HeaderVal;
-    /// use std::alloc::Global;
-    ///
-    /// let value = HeaderVal::<Global>::from_bytes(0x1234, b"payload", Global);
-    /// let copied = value.realloc_in(&Global);
-    /// assert_eq!(copied.type_id(), Some(0x1234));
-    /// assert_eq!(copied.data(), Some(&b"payload"[..]));
-    /// ```
-    pub fn realloc_in<B: Allocator + Clone>(&self, alloc: B) -> HeaderVal<B> {
-        match &self.0 {
-            U16OrObj::Num(num) => HeaderVal::from_num(*num),
-            U16OrObj::Obj(obj) => HeaderVal::from_bytes(obj.type_id(), obj.data(), alloc),
-        }
-    }
 }
 
-impl<A: Allocator> From<StdHeaderVal> for HeaderVal<A> {
+impl<B> From<StdHeaderVal> for HeaderVal<B>
+where
+    B: Borrow<[u8]>,
+{
     fn from(value: StdHeaderVal) -> Self {
-        HeaderVal::from_header_val(value)
+        HeaderVal::from_std_header_val(value)
     }
 }
 
-impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
+impl<B> TrNumOrObj for HeaderVal<B>
+where
+    B: Borrow<[u8]>,
+{
     type NumType = u16;
 
-    type ObjType = ObjEnvelope<Vec<u8, A>>;
+    type ObjType = ObjEnvelope<B>;
 
     fn as_num_or_obj(&self) -> AbsNumOrObj<Self::NumType, &[u8]> {
-        match &self.0 {
-            U16OrObj::Num(num) => AbsNumOrObj::Num(*num),
-            U16OrObj::Obj(obj) => AbsNumOrObj::Obj(obj.as_ref()),
+        match self {
+            HeaderVal::Num(num) => AbsNumOrObj::Num(*num),
+            HeaderVal::Obj(obj) => AbsNumOrObj::Obj(obj.as_ref()),
         }
     }
 
     fn try_match_num(self) -> Result<Self::NumType, Self::ObjType> {
-        match self.0 {
-            U16OrObj::Num(num) => Result::Ok(num),
-            U16OrObj::Obj(obj) => Result::Err(obj),
+        match self {
+            HeaderVal::Num(num) => Result::Ok(num),
+            HeaderVal::Obj(obj) => Result::Err(obj),
         }
     }
 
     fn try_match_obj(self) -> Result<Self::ObjType, Self::NumType> {
-        match self.0 {
-            U16OrObj::Obj(obj) => Result::Ok(obj),
-            U16OrObj::Num(num) => Result::Err(num),
+        match self {
+            HeaderVal::Obj(obj) => Result::Ok(obj),
+            HeaderVal::Num(num) => Result::Err(num),
         }
     }
 }
@@ -384,8 +210,7 @@ impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
 struct BinRef<'b>(&'b [u8]);
 
 impl<'b> TrEncodable for BinRef<'b> {
-    type EncodeAsync<'a, E>
-        = E::EncodeBytesAsync<'a, 'b>
+    type EncodeAsync<'a, E> = E::EncodeBytesAsync<'a, 'b>
     where
         Self: 'a,
         E: TrEncoder + 'a,
@@ -403,9 +228,11 @@ impl<'b> TrEncodable for BinRef<'b> {
     }
 }
 
-impl<A: Allocator> TrEncodable for HeaderVal<A> {
-    type EncodeAsync<'a, E>
-        = EncodeHeaderValAsync<'a, 'a, A, E>
+impl<B> TrEncodable for HeaderVal<B>
+where
+    B: Borrow<[u8]>,
+{
+    type EncodeAsync<'a, E> = EncodeHeaderValAsync<'a, 'a, B, E>
     where
         Self: 'a,
         E: TrEncoder + 'a,
@@ -425,21 +252,21 @@ impl<A: Allocator> TrEncodable for HeaderVal<A> {
 
 /// [`HeaderVal`] 编码的 step 函数：数字写整数，对象写 `[type_id, bin]`。
 #[gen_may_cancel_future(EncodeHeaderVal, pub, new(pub(crate)))]
-async fn encode_header_val_async_<'a, A, E, C>(
-    value: &'a HeaderVal<A>,
+async fn encode_header_val_async_<'a, B, E, C>(
+    value: &'a HeaderVal<B>,
     encoder: E,
     cancel: C,
 ) -> Result<E::Ok, E::Error>
 where
-    A: Allocator + 'a,
+    B: Borrow<[u8]>,
     E: TrEncoder + 'a,
     E::Ok: 'a,
     E::Error: 'a,
     C: TrCancellationToken,
 {
-    match &value.0 {
-        U16OrObj::Num(num) => encoder.encode_u16(*num).may_cancel_with(cancel).await,
-        U16OrObj::Obj(obj) => {
+    match value {
+        HeaderVal::Num(num) => encoder.encode_u16(*num).may_cancel_with(cancel).await,
+        HeaderVal::Obj(obj) => {
             let mut seq = encoder
                 .encode_seq(Option::Some(2usize))
                 .may_cancel_with(cancel.child_token())
@@ -582,7 +409,7 @@ where
         Self::Value: 'a,
         E: DencoError + 'a,
     {
-        let result = u16::try_from(value).map(HeaderVal::from_num).map_err(|_| {
+        let result = u16::try_from(value).map(HeaderVal::from_u16).map_err(|_| {
             <E as DencoError>::invalid_value(
                 Unexpected::Unsigned(value),
                 &"a non-negative integer or a [type_id, bin] array",
@@ -600,7 +427,7 @@ where
         Self::Value: 'a,
         E: DencoError + 'a,
     {
-        let result = u16::try_from(value).map(HeaderVal::from_num).map_err(|_| {
+        let result = u16::try_from(value).map(HeaderVal::from_u16).map_err(|_| {
             <E as DencoError>::invalid_value(
                 Unexpected::Signed(value),
                 &"a non-negative integer or a [type_id, bin] array",
@@ -821,12 +648,15 @@ pub struct Headers<A>
 where
     A: AllocatorClone,
 {
-    map_: Box<BTreeMap<HeaderKey<A>, HeaderVal<A>, A>, A>,
+    map_: BTreeMap<HeaderKey<A>, HeaderVal<A>, A>,
+    alloc_: A,
 }
 
 impl<A: AllocatorClone> fmt::Debug for Headers<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.map_.iter()).finish()
+        f.debug_map()
+            .entries(self.map_.iter())
+            .finish()
     }
 }
 
@@ -844,15 +674,9 @@ impl<A: AllocatorClone> Headers<A> {
     /// Build an empty header map; both the map and the `Arc` are allocated by `alloc`.
     pub fn new_in(alloc: A) -> Self {
         Headers {
-            map_: Box::new_in(BTreeMap::new_in(alloc.clone()), alloc),
+            map_: BTreeMap::new_in(alloc.clone()),
+            alloc_: alloc,
         }
-    }
-
-    /// [`Headers::new_in`] 的别名，保留旧名字。
-    ///
-    /// An alias of [`Headers::new_in`], kept for the old name.
-    pub fn empty(alloc: A) -> Self {
-        Self::new_in(alloc)
     }
 }
 
@@ -880,7 +704,10 @@ impl<A: AllocatorClone> Headers<A> {
     pub fn realloc_in<B: AllocatorClone>(&self, alloc: B) -> Headers<B> {
         let mut out = Headers::new_in(alloc.clone());
         for (key, val) in self.map_.iter() {
-            out.set(key.realloc_in(alloc.clone()), val.realloc_in(alloc.clone()));
+            out.set(
+                key.realloc_in(alloc.clone()),
+                val.realloc_in(alloc.clone()),
+            );
         }
         out
     }
@@ -889,9 +716,13 @@ impl<A: AllocatorClone> Headers<A> {
     ///
     /// Write a textual value; the payload is a MessagePack string tagged with the `str`
     /// type fingerprint.
-    pub fn set_text(&mut self, key: StdHeaderKey, text: impl AsRef<str>) {
-        let alloc = Box::allocator(&self.map_);
-        self.set(key, HeaderVal::from_text(text, alloc.clone()));
+    pub fn set_text(
+        &mut self,
+        key: StdHeaderKey,
+        text: impl AsRef<str>,
+    ) {
+        let alloc = self.alloc_.clone();
+        self.set(key, HeaderVal::from_text(text, alloc));
     }
 
     /// 按**文本键名**写一个文本值；键与值都由本头表自身的 allocator 分配。
@@ -912,8 +743,12 @@ impl<A: AllocatorClone> Headers<A> {
     ///     Some("value")
     /// );
     /// ```
-    pub fn set_text_named(&mut self, name: &str, text: impl AsRef<str>) {
-        let alloc = Box::allocator(&self.map_).clone();
+    pub fn set_text_named(
+        &mut self,
+        name: &str,
+        text: impl AsRef<str>,
+    ) {
+        let alloc = self.alloc_.clone();
         self.set(
             HeaderKey::from_text(name, alloc.clone()),
             HeaderVal::from_text(text, alloc),
@@ -922,7 +757,10 @@ impl<A: AllocatorClone> Headers<A> {
 
     /// 按标准键写一个数字值（覆盖已有值）。
     pub fn set_num(&mut self, key: StdHeaderKey, num: u16) {
-        self.set(HeaderKey::from(key), HeaderVal::from_num(num));
+        self.set(
+            HeaderKey::from(key),
+            HeaderVal::from_u16(num),
+        );
     }
 
     /// 按任意头键写一个值（覆盖已有值）。
@@ -943,7 +781,9 @@ impl<A: AllocatorClone> Headers<A> {
     where
         K: Borrow<HeaderKey<A>>,
     {
-        self.map_.remove_entry(key.borrow()).map(|(_, val)| val)
+        self.map_
+            .remove_entry(key.borrow())
+            .map(|(_, val)| val)
     }
 }
 
@@ -1202,7 +1042,8 @@ where
         values.insert(key, val);
     }
     Result::Ok(Headers {
-        map_: Box::new_in(values, alloc),
+        map_: values,
+        alloc_: alloc,
     })
 }
 
@@ -1288,7 +1129,7 @@ mod tests_ {
         assert_eq!(headers.body_size(), Option::Some(12usize));
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Body_Type),
-            Option::Some(&HeaderVal::from_num(1u16))
+            Option::Some(&HeaderVal::from_u16(1u16))
         );
         assert!(!headers.is_chunked());
     }
@@ -1337,11 +1178,11 @@ mod tests_ {
 
         assert_eq!(
             headers.try_get_val(key),
-            Option::Some(&HeaderVal::from_num(0x1234u16))
+            Option::Some(&HeaderVal::from_u16(0x1234u16))
         );
         assert_eq!(
             headers.remove(key),
-            Option::Some(HeaderVal::from_num(0x1234u16))
+            Option::Some(HeaderVal::from_u16(0x1234u16))
         );
         assert!(headers.is_empty());
     }
@@ -1361,18 +1202,18 @@ mod tests_ {
     fn string_key_roundtrips_() {
         let key = HeaderKey::from_text("x-custom", Global);
         let mut headers = Headers::new_in(Global);
-        headers.set(key.clone(), HeaderVal::from_num(7u16));
+        headers.set(key.clone(), HeaderVal::from_u16(7u16));
 
         assert_eq!(
             headers.try_get(&key),
-            Option::Some(&HeaderVal::from_num(7u16))
+            Option::Some(&HeaderVal::from_u16(7u16))
         );
         assert_eq!(headers.len(), 1usize);
         assert_eq!(headers.iter().count(), 1usize);
         assert_eq!(headers.iter_std().count(), 0usize);
         assert_eq!(
             headers.remove_key(&key),
-            Option::Some(HeaderVal::from_num(7u16))
+            Option::Some(HeaderVal::from_u16(7u16))
         );
         assert!(headers.is_empty());
     }
@@ -1454,7 +1295,7 @@ mod tests_ {
 
         assert_eq!(
             headers.try_get_header(std_key_(StdHeaderKey::Body_Type)),
-            Option::Some(&HeaderVal::from_num(1u16))
+            Option::Some(&HeaderVal::from_u16(1u16))
         );
 
         let all: Vec<&HeaderVal<Global>> = headers.iter().map(|(_, val)| val).collect();
@@ -1489,7 +1330,7 @@ mod tests_ {
         let accept = std_key_(StdHeaderKey::Accept);
 
         let mut headers = Headers::new_in(Global);
-        let added = headers.try_add_header(accept.clone(), |_| HeaderVal::from_num(1));
+        let added = headers.try_add_header(accept.clone(), |_| HeaderVal::from_u16(1));
         assert!(added.is_ok(), "空表上添加应当成功");
 
         let mut empty = Headers::new_in(Global);
@@ -1497,13 +1338,13 @@ mod tests_ {
 
         let mut empty = Headers::new_in(Global);
         assert_eq!(
-            empty.add_or_set_header(accept.clone(), HeaderVal::from_num(2)),
+            empty.add_or_set_header(accept.clone(), HeaderVal::from_u16(2)),
             Option::None
         );
 
         let mut non_empty = Headers::new_in(Global);
         non_empty.set_num(StdHeaderKey::Accept, 1);
-        let duplicate = non_empty.try_add_header(accept.clone(), |_| HeaderVal::from_num(2));
+        let duplicate = non_empty.try_add_header(accept.clone(), |_| HeaderVal::from_u16(2));
         assert!(
             matches!(duplicate, Result::Err(key) if key == accept),
             "已有键上重复添加必须交回冲突键"
