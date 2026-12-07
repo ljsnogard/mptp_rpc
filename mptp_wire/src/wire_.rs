@@ -44,8 +44,8 @@ use crate::{
     error_::MessagingError,
     headers_::{HeaderVal, Headers},
     mp_frame_::{
-        K_MP_NIL, ObjGen, ObjParser, StrGen, StrParser, U8Gen, U8Parser, U16Gen, U16Parser,
-        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_, is_str_tag_,
+        K_MP_NIL, KeyParser, ObjGen, ObjParser, StrGen, StrParser, U8Gen, U8Parser, U16Gen,
+        U16Parser, decode_value_async_, decode_value_with_prefix_async_, encode_value_async_,
         is_uint_tag_, read_map_len_async_, write_all_async_, write_map_header_async_,
     },
     num_or_str_::U16OrStr,
@@ -149,30 +149,11 @@ where
     let count = read_map_len_async_(rx, first, cancel.child_token()).await?;
     let mut headers = Headers::new_in(arena.clone());
     for _ in 0..count {
-        let key_tag = read_byte_async_(rx, cancel.child_token()).await?;
-        let key = if is_str_tag_(key_tag) {
-            U16OrStr::Str(
-                decode_value_with_prefix_async_(
-                    rx,
-                    StrParser::new_(arena.clone()),
-                    Option::Some(key_tag),
-                    cancel.child_token(),
-                )
-                .await?,
-            )
-        } else if is_uint_tag_(key_tag) {
-            U16OrStr::U16(
-                decode_value_with_prefix_async_(
-                    rx,
-                    U16Parser::new_(),
-                    Option::Some(key_tag),
-                    cancel.child_token(),
-                )
-                .await?,
-            )
-        } else {
-            return Result::Err(MessagingError::BadTag { tag: key_tag });
-        };
+        // 头键是无 tag 联合（`uint16 | str`）：denco 的 `NeedValueOneOf` 在 token 层
+        // 按首 tag 收敛，适配层不再预读 / 预喂首字节。非法键形状由 denco 报
+        // `Decode`（不再是 `BadTag`）。
+        let key =
+            decode_value_async_(rx, KeyParser::new_(arena.clone()), cancel.child_token()).await?;
 
         let val_tag = read_byte_async_(rx, cancel.child_token()).await?;
         let val = if val_tag == crate::mp_frame_::K_MP_FIXARRAY2 {
@@ -454,7 +435,7 @@ mod tests_ {
     //! Round-trip, wire order and the "never touch the body" property of the four entry
     //! points.
 
-    use alloc::alloc::Global;
+    use alloc::{alloc::Global, vec::Vec};
 
     use abs_buff::{
         SliceBuffRead, SliceBuffWrite,
@@ -641,6 +622,183 @@ mod tests_ {
             result,
             Result::Err(MessagingError::UnknownMethod { code: 0x7f })
         ));
+    }
+
+    /// 只编码头表，返回写出的字节。
+    fn encode_headers_(headers: Option<&Headers<Global>>) -> Vec<u8> {
+        let mut storage = [0u8; 256usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(super::write_headers_async_(
+            headers,
+            &mut sink,
+            NonCancellableToken::new(),
+        ))
+        .expect("头表编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+        storage[..written].to_vec()
+    }
+
+    /// 验证 `U16OrStr` 的序列化没有变体 tag：整数键就是 MessagePack 整数，
+    /// 字符串键就是 MessagePack 字符串。
+    /// Verify `U16OrStr` serializes without a variant tag: numeric keys are plain
+    /// MessagePack integers and textual keys are plain MessagePack strings.
+    ///
+    /// - 目标 / Goal：头键不写 `[tag, value]` / `{tag: value}` 之类的变体包裹。
+    ///   / Header keys do not get a `[tag, value]` or `{tag: value}` variant
+    ///   wrapper.
+    /// - 手段 / Method：分别用 fixint / uint8 / uint16 数字键与空 / 非空字符串键
+    ///   编码单 entry 头表，逐字节断言（`0x81` 是头表自己的 fixmap 头，
+    ///   紧随其后的就是键本身的 MP tag）。
+    ///   / Encode a one-entry header map with fixint / uint8 / uint16 numeric keys
+    ///   and empty / non-empty textual keys, asserting bytes (the leading `0x81`
+    ///   is the header map's own fixmap header; the next bytes are the key's own
+    ///   MP tag).
+    /// - 判定 / Criteria：字节序列与预期完全一致；若多写一个变体 tag，断言会失败。
+    ///   / The byte sequence matches exactly; an extra variant tag would fail the
+    ///   assertion.
+    #[test]
+    fn u16_or_str_key_serializes_without_tag_() {
+        let numeric_cases: [(u16, &[u8]); 3] = [
+            // fixint 键 + fixint 值
+            (0x05u16, &[0x81, 0x05, 0x07]),
+            // uint8 键（0xA1 = StdHeaderKey::Body_Size）
+            (0xA1u16, &[0x81, 0xcc, 0xA1, 0x07]),
+            // uint16 键
+            (0x1234u16, &[0x81, 0xcd, 0x12, 0x34, 0x07]),
+        ];
+        for (key, expected) in numeric_cases {
+            let mut headers = Headers::<Global>::new_in(Global);
+            headers.set(U16OrStr::U16(key), HeaderVal::from_u16(7u16));
+            assert_eq!(
+                encode_headers_(Option::Some(&headers)),
+                expected,
+                "整数键 {key:#06x} 的序列化不应包含变体 tag"
+            );
+        }
+
+        let text_cases: [(&str, &[u8]); 2] = [
+            // 空字符串键：fixstr(0)
+            ("", &[0x81, 0xa0, 0x07]),
+            // "x-custom"：fixstr(8)
+            (
+                "x-custom",
+                &[
+                    0x81, 0xa8, b'x', b'-', b'c', b'u', b's', b't', b'o', b'm', 0x07,
+                ],
+            ),
+        ];
+        for (text, expected) in text_cases {
+            let mut headers = Headers::<Global>::new_in(Global);
+            headers.set(U16OrStr::from_text(text, Global), HeaderVal::from_u16(7u16));
+            assert_eq!(
+                encode_headers_(Option::Some(&headers)),
+                expected,
+                "字符串键 {text:?} 的序列化不应包含变体 tag"
+            );
+        }
+    }
+
+    /// 解码一段头表字节，返回头表。
+    fn decode_headers_(bytes: &[u8]) -> Option<Headers<Global>> {
+        let mut src = SliceBuffRead::new(bytes);
+        block_on_(super::read_headers_async_(
+            &mut src,
+            &Global,
+            NonCancellableToken::new(),
+        ))
+        .expect("头表解码应当成功")
+    }
+
+    /// 验证无 tag 的 `U16OrStr` 字节能由新的 `NeedValueOneOf` 键 parser 解回。
+    /// Verify tagless `U16OrStr` bytes decode through the new `NeedValueOneOf`
+    /// key parser.
+    ///
+    /// - 目标 / Goal：fixint / uint8 / uint16 数字键与字符串键都能由同一条
+    ///   `NeedValueOneOf { U16 | STRING }` 路径解回，且值不变。
+    ///   / fixint / uint8 / uint16 numeric keys and textual keys all decode
+    ///   through the same `NeedValueOneOf { U16 | STRING }` path with the value
+    ///   preserved.
+    /// - 手段 / Method：直接解码不含变体 tag 的头表字节（与序列化测试共用
+    ///   期望字节），逐项比较键和值。
+    ///   / Decode tagless header-map bytes (same expected bytes as the
+    ///   serialization test) and compare key and value.
+    /// - 判定 / Criteria：键形态、键值与 `HeaderVal::Num(7)` 全部一致。
+    ///   / The key shape, key value and `HeaderVal::Num(7)` all match.
+    #[test]
+    fn u16_or_str_key_decodes_without_tag_() {
+        for (key, bytes) in [
+            (
+                U16OrStr::<abs_str::str_alloc::String<Global>>::U16(0x05u16),
+                &[0x81u8, 0x05, 0x07][..],
+            ),
+            (U16OrStr::U16(0xA1u16), &[0x81, 0xcc, 0xA1, 0x07][..]),
+            (
+                U16OrStr::U16(0x1234u16),
+                &[0x81, 0xcd, 0x12, 0x34, 0x07][..],
+            ),
+        ] {
+            let decoded = decode_headers_(bytes).expect("数字键头表");
+            let (decoded_key, decoded_val) = decoded.iter().next().expect("应有一个头");
+            assert_eq!(decoded_key, &key, "数字键应解回 U16 形态");
+            assert_eq!(decoded_val, &HeaderVal::from_u16(7u16));
+        }
+
+        for (text, bytes) in [
+            ("", &[0x81u8, 0xa0, 0x07][..]),
+            (
+                "x-custom",
+                &[
+                    0x81, 0xa8, b'x', b'-', b'c', b'u', b's', b't', b'o', b'm', 0x07,
+                ][..],
+            ),
+        ] {
+            let decoded = decode_headers_(bytes).expect("字符串键头表");
+            let (decoded_key, decoded_val) = decoded.iter().next().expect("应有一个头");
+            assert_eq!(
+                decoded_key,
+                &U16OrStr::from_text(text, Global),
+                "字符串键应解回 Str 形态"
+            );
+            assert_eq!(decoded_val, &HeaderVal::from_u16(7u16));
+        }
+    }
+
+    /// 验证公开请求前缀入口写出的 `U16OrStr` 头键也没有变体 tag。
+    /// Verify the public request-prefix entry also writes a tagless `U16OrStr`
+    /// header key.
+    ///
+    /// - 目标 / Goal：端到端（`write_request_prefix_async`）写出的自定义数字头键
+    ///   是裸 MP 整数，而不是 `[tag, key]` / `{tag: key}`。
+    ///   / End to end (`write_request_prefix_async`) a custom numeric header key is
+    ///   a bare MP integer, not `[tag, key]` / `{tag: key}`.
+    /// - 手段 / Method：`Call` + `"/x"` + 自定义键 `0x1234`（值 7），断言整个前缀
+    ///   字节为 `40 a2 2f 78 81 cd 12 34 07`。
+    ///   / `Call` + `"/x"` + custom key `0x1234` (value 7) and assert the whole
+    ///   prefix bytes are `40 a2 2f 78 81 cd 12 34 07`.
+    /// - 判定 / Criteria：逐字节相等；多写一个 tag 会让长度和内容都不符。
+    ///   / Byte-for-byte equality; an extra tag would change both length and
+    ///   content.
+    #[test]
+    fn request_prefix_custom_header_key_has_no_tag_() {
+        let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
+        prefix
+            .headers_mut(Global)
+            .set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        let mut storage = [0u8; 32usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(
+            write_request_prefix_async(&prefix, &mut sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("请求前缀编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+        assert_eq!(
+            &storage[..written],
+            &[0x40, 0xa2, 0x2f, 0x78, 0x81, 0xcd, 0x12, 0x34, 0x07],
+            "自定义头键应是裸 MP 整数"
+        );
     }
 
     /// 测试 `StdHeaderVal` 转换出来的数字头与 `HeaderVal` 等价。

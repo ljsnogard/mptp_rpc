@@ -52,8 +52,9 @@ pub enum MessagingError {
 
     /// 线上 tag 不是 MPTP 前缀允许的形状。
     ///
-    /// 例如头键必须是整数或字符串，头值必须是整数或 `[type_id, bin]` 数组；
-    /// 其他 MessagePack 形状直接报错，不猜一个近似的顶上。
+    /// 头值必须是整数或 `[type_id, bin]` 数组，头表的 map 头必须是 map 标记；
+    /// 其他 MessagePack 形状直接报错，不猜一个近似的顶上。头键的整数 / 字符串
+    /// 联合由 denco 的 `NeedValueOneOf` 处理，非法键时报 [`MessagingError::Decode`]。
     #[error("报文前缀出现不允许的 MessagePack 标记：{tag:#04x}")]
     BadTag {
         /// 读到的首个标记字节。

@@ -6,9 +6,10 @@
 //! [`TrHeaders::Key`](abs_mptp::spec::TrHeaders::Key) 仍是 allocator 参数化的。
 //! 对 `abs_str::String<A>` 的实例直接实现 `abs_mptp::spec::TrNumOrStr`。
 //!
-//! 头键的 MessagePack 表示为「数字写整数、字符串写字符串」，不写变体标签；这里的
-//! 线上形状的编解码在 [`crate::wire_`] 的格式适配层里完成：整数与字符串的
-//! MessagePack token 由 `mp_denco` 的产品机读写，本类型只描述「键是这两种之一」。
+//! 头键的 MessagePack 表示为「数字写整数、字符串写字符串」，不写变体标签。
+//! 编码由 [`crate::wire_`] 按变体直接写 MP 整数 / 字符串；解码由
+//! [`crate::mp_frame_`] 的 `KeyParser` 用 denco 的 `NeedValueOneOf` 按首 tag
+//! 收敛。本类型只描述「键是这两种之一」。
 //!
 //! # `num_or_str_`: the u16-specialised numeric-or-string key
 //!

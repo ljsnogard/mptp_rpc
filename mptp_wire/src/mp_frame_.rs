@@ -1,28 +1,29 @@
 //! MPTP 前缀的**格式适配层**：MessagePack 的帧化、动态分派与 `mp_denco` 产品机的驱动。
 //!
 //! MPTP 的前缀不是单条 denco 消息：请求是 `method → location → headers` 三个连续
-//! 顶层值，回复是两个。头表又带一个 denco 复合层**不表达**的未标记联合：
+//! 顶层值，回复是两个。头表带两个未标记联合，但它们的可判定性不同：
 //!
 //! ```text
-//! header-value = uint16 | [type_id(u32), bin]
-//! header-key   = uint16 | str
+//! header-key   = uint16 | str                  → denco `NeedValueOneOf`
+//! header-value = uint16 | [type_id(u32), bin]  → 本适配层
 //! ```
 //!
-//! denco v0.2 的设计文档明确把「无法由字节区分的自由复合（untagged enum 等）」划给
-//! **格式 / 适配层**，而不是用状态机原语表达。本模块就是这一层：
-//!
-//! - 帧化（`nil` / map 头）与 union 判别（首个 tag 字节）由本模块完成；
-//! - 每个叶子值仍交给 `mp_denco` 的产品机（[`MpDecoder`] / [`MpEncoder`]）与
-//!   denco 的 sans-io 驱动读写，本模块不重复实现整数 / 字符串 / bin 的字节编码；
-//! - 头表的「动态分派」用**预喂首字节**实现：判别出形状后，把已经读掉的 tag 字节
-//!   直接喂给对应 parser 的状态机，再交给驱动继续从设备读剩余字节。
+//! - `header-key` 是叶子值的联合：`NeedValueOneOf { U16 | STRING }` 在 token 层按
+//!   首 tag 收敛到具体 kind，不需要预读 / 预喂；
+//! - `header-value` 含数组形状，不是叶子原语能表达的联合（数组不是 leaf），仍由
+//!   本层读首字节判别形状，再把已经读掉的 tag 字节预喂给对应 parser；
+//! - 帧化（`nil` / map 头）由本层完成；每个叶子值仍交给 `mp_denco` 产品机
+//!   （[`MpDecoder`] / [`MpEncoder`]）与 denco 的 sans-io 驱动，本层不重复实现
+//!   整数 / 字符串 / bin 的字节编码。
 //!
 //! # `mp_frame_`: the MPTP prefix format adapter
 //!
-//! MPTP prefixes are several consecutive MessagePack values, and the header map carries
-//! untagged unions (`uint16 | [type_id, bin]`, `uint16 | str`). denco v0.2 assigns such
-//! unions to the format/adapter layer, so this module owns only the framing and dynamic
-//! dispatch; every leaf value is still encoded/decoded by `mp_denco`'s sans-io machines.
+//! MPTP prefixes are several consecutive MessagePack values. The header map has two
+//! untagged unions with different determinability: `header-key = uint16 | str` is a leaf
+//! union handled by denco's `NeedValueOneOf` on the token layer (no peek/pre-feed), while
+//! `header-value = uint16 | [type_id, bin]` contains an array shape and stays in this
+//! adapter, which peeks the first tag and pre-feeds it to the chosen parser. Every leaf
+//! value is still encoded/decoded by `mp_denco`'s sans-io machines.
 
 use alloc::vec::Vec;
 use core::{alloc::Allocator, fmt::Display, future::IntoFuture};
@@ -37,13 +38,16 @@ use abs_denco::{
     en::{EncodeMachineStatus, TrEncodeMachine, TrEncoder},
     message::{
         DecodeAction, ElemKind, EncodeAck, EncodeAction, TagWidth, TokenEvent, TokenKind,
-        TrMessageDecoder, TrMessageEncoder, TrMessageError, ValueRef,
+        TokenKindMask, TrMessageDecoder, TrMessageEncoder, TrMessageError, ValueRef,
     },
 };
 use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
 
 use crate::x_deps::abs_cancel::{TrCancellationToken, TrMayCancel, ok_or::XtOkOr};
-use crate::{error_::MessagingError, limited::read_exact_into_async_, x_deps::abs_buff};
+use crate::{
+    error_::MessagingError, limited::read_exact_into_async_, num_or_str_::U16OrStr,
+    x_deps::abs_buff,
+};
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // MessagePack 帧标记
@@ -61,13 +65,6 @@ pub(crate) const K_MP_MAP16: u8 = 0xde;
 pub(crate) const K_MP_MAP32: u8 = 0xdf;
 /// `[type_id, bin]` 的定长两元素数组：fixarray(2)。
 pub(crate) const K_MP_FIXARRAY2: u8 = 0x92;
-
-/// 该首字节是否开启一个 MessagePack 字符串。
-///
-/// `fixstr`（`0xa0..=0xbf`）、`str8`（`0xd9`）、`str16`（`0xda`）、`str32`（`0xdb`）。
-pub(crate) const fn is_str_tag_(tag: u8) -> bool {
-    matches!(tag, 0xa0..=0xbf | 0xd9 | 0xda | 0xdb)
-}
 
 /// 该首字节是否开启一个 MessagePack 整数。
 ///
@@ -444,6 +441,77 @@ where
                     text,
                     self.alloc_.clone(),
                 ));
+                Result::Ok(DecodeAction::Done)
+            }
+            _ => Result::Err(TrMessageError::WrongType),
+        }
+    }
+
+    fn finish(self) -> Result<Self::Output, Self> {
+        match self.got_ {
+            Option::Some(value) => Result::Ok(value),
+            Option::None => Result::Err(self),
+        }
+    }
+}
+
+/// 头键（`U16OrStr`）的解码状态机：用 denco 的叶子级无 tag 联合原语。
+///
+/// `NeedValueOneOf { U16 | STRING }` 让 token 层按首 tag 收敛到具体 kind：
+/// 整数 tag（positive fixint / `uint8..64`）走 `U16`，str tag 走 `String`。
+/// 调用方不再需要先读首字节、再按 tag 分支、再把同一个字节预喂给解析器。
+///
+/// 整数键的 wire 就是 MessagePack 整数本身，字符串键就是 MessagePack 字符串；
+/// 这里**不写**任何变体 tag（见 `wire_.rs` 的 `u16_or_str_*_has_no_tag_` 测试）。
+#[derive(Debug)]
+pub(crate) struct KeyParser<A: Allocator> {
+    alloc_: A,
+    got_: Option<U16OrStr<abs_str::str_alloc::String<A>>>,
+}
+
+impl<A> KeyParser<A>
+where
+    A: Allocator,
+{
+    pub(crate) const fn new_(alloc: A) -> Self {
+        KeyParser {
+            alloc_: alloc,
+            got_: Option::None,
+        }
+    }
+}
+
+impl<A> TrMessageDecoder for KeyParser<A>
+where
+    A: Allocator + Clone,
+{
+    type Output = U16OrStr<abs_str::str_alloc::String<A>>;
+
+    const TAG_WIDTH: TagWidth = TagWidth::U16;
+
+    fn start(&self) -> DecodeAction {
+        DecodeAction::NeedValueOneOf {
+            kinds: TokenKindMask::U16.union(TokenKindMask::STRING),
+        }
+    }
+
+    fn on_event(&mut self, event: TokenEvent<'_>) -> Result<DecodeAction, TrMessageError> {
+        match event {
+            TokenEvent::Value {
+                kind: TokenKind::U16,
+                value: ValueRef::U16(value),
+            } => {
+                self.got_ = Option::Some(U16OrStr::U16(value));
+                Result::Ok(DecodeAction::Done)
+            }
+            TokenEvent::Value {
+                kind: TokenKind::String,
+                value: ValueRef::String(text),
+            } => {
+                self.got_ = Option::Some(U16OrStr::Str(abs_str::str_alloc::String::from_str_in(
+                    text,
+                    self.alloc_.clone(),
+                )));
                 Result::Ok(DecodeAction::Done)
             }
             _ => Result::Err(TrMessageError::WrongType),
