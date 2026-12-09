@@ -13,6 +13,8 @@ use alloc::string::String;
 
 use abs_mptp::spec::access_method::AccessMethod;
 
+use crate::x_deps::abs_mptp;
+
 /// 一组访问方法。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MethodSet(u8);

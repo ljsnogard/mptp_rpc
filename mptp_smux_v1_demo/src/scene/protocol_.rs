@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use abs_buff::TrBuffRead;
 use abs_cancel::NonCancellableToken;
-use abs_denco::{de::TrDecodableOwned, ser::TrEncodable};
+use abs_denco::message::{TrDecode, TrEncode};
+use denco_macro::{Encode, Decode};
 use mp_denco::{MpDecoder, MpEncoder};
 use mptp_wire::{HeaderKey, Headers};
 
@@ -176,7 +177,7 @@ impl PlanetTheme {
 /// - 服务端 `PlanetParams::default` / [`Self::sanitized_`] 给出缺省值与支持范围；
 /// - 客户端 UI 增加对应控件；
 /// - `mptp_smux` 的传输层完全不需要改。
-#[derive(Clone, Copy, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Copy, Debug, PartialEq, Decode, Encode)]
 pub struct PlanetParams {
     /// 公转速度（弧度 / 秒）。
     pub orbit_speed: f32,
@@ -269,7 +270,7 @@ fn clamp_finite_(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
 }
 
 /// 行星的完整状态：目录项与快照 / 更新事件共用。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub struct PlanetDescriptor {
     /// 行星标识。
     pub id: PlanetId,
@@ -291,7 +292,7 @@ pub struct PlanetDescriptor {
 }
 
 /// 目录：当前所有行星数据流，不建立订阅。
-#[derive(Clone, Debug, Default, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, Default, PartialEq, Decode, Encode)]
 pub struct PlanetDirectory {
     /// 目录版本，加入 / 离开时递增。
     pub directory_version: u64,
@@ -301,7 +302,7 @@ pub struct PlanetDirectory {
 }
 
 /// `Call /scene/join` 的请求体。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub struct JoinRequest {
     /// 期望的显示名；空串表示由服务端生成。
     pub name: String,
@@ -316,14 +317,14 @@ pub struct JoinRequest {
 /// `PlanetParams` 的默认值与 UI，不需要改 `PlanetEvent` / `UpdateRequest` /
 /// `UpdateAck` 的包装结构；但 denco 是结构化编码，旧客户端仍需重新构建才能编码新字段，
 /// 不承诺跨版本的旧请求体兼容。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub struct UpdateRequest {
     /// 新的完整参数。
     pub params: PlanetParams,
 }
 
 /// `Call /scene/update` 的回复体。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub struct UpdateAck {
     /// 被更新的行星。
     pub planet_id: PlanetId,
@@ -336,21 +337,21 @@ pub struct UpdateAck {
 }
 
 /// `Call /scene/unsubscribe` 的请求体。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub struct UnsubscribeRequest {
     /// 要退订的行星。
     pub planet_id: PlanetId,
 }
 
 /// `Call /scene/unsubscribe` 的回复体。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub struct UnsubscribeAck {
     /// 本次移除的订阅数量。
     pub removed: u32,
 }
 
 /// 一条行星数据流上的事件。
-#[derive(Clone, Debug, PartialEq, denco_macro::TrDecodable, denco_macro::TrEncodable)]
+#[derive(Clone, Debug, PartialEq, Decode, Encode)]
 pub enum PlanetEvent {
     /// 订阅起点：当前完整状态。
     Snapshot(PlanetDescriptor),
@@ -399,7 +400,7 @@ const K_ENCODE_CAP_: usize = 64usize * 1024usize;
 /// 编码失败或超出暂存区容量时返回 [`SceneCodecError::Encode`]。
 pub async fn encode_to_vec_async_<T>(value: &T) -> Result<Vec<u8>, SceneCodecError>
 where
-    T: ?Sized + TrEncodable,
+    T: ?Sized + TrEncode,
 {
     let mut storage = vec![0u8; K_ENCODE_CAP_];
     let written = {
@@ -432,7 +433,7 @@ where
 /// 读端结束、字节不合法或值不完整时返回 [`SceneCodecError::Decode`]。
 pub async fn decode_value_async_<T, R>(rx: &mut R) -> Result<T, SceneCodecError>
 where
-    T: TrDecodableOwned,
+    T: TrDecode,
     R: TrBuffRead<u8>,
 {
     T::decode_async(MpDecoder::new(rx))
@@ -448,7 +449,7 @@ where
 /// 字节不合法或值不完整时返回 [`SceneCodecError::Decode`]。
 pub async fn decode_slice_async_<T>(bytes: &[u8]) -> Result<T, SceneCodecError>
 where
-    T: TrDecodableOwned,
+    T: TrDecode,
 {
     let mut slice: &[u8] = bytes;
     decode_value_async_::<T, _>(&mut slice).await

@@ -29,19 +29,22 @@
 //! numeric-or-textual; values are either numbers or a two-element MessagePack array
 //! `[type_id(u32), bin]`. Every string / byte container is allocated by `A: Allocator`.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{alloc::Global, collections::BTreeMap, vec::Vec};
 use core::{
     alloc::{Allocator, AllocatorClone},
     borrow::Borrow,
     fmt,
 };
 
-use abs_denco::de::{TrBorrowingDecodeMachine, TrBorrowingDecoder};
-use abs_mptp::spec::{
-    NumOrObj as AbsNumOrObj, ObjEnvelope, StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut,
-    TrNumOrObj,
+use abs_denco::{
+    de::{TrBorrowingDecodeMachine, TrBorrowingDecoder},
+    en::{EncodeMachineStatus, TrEncodeMachine, TrEncoder},
 };
-use abs_str::str_alloc::String as AllocString;
+use abs_mptp::spec::{
+    StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut, TrNumOrObj, TrTypedEnvelope,
+};
+use abs_str::String;
+use denco_macro::{Decode, Encode};
 
 use super::num_or_str_::U16OrStr;
 
@@ -52,7 +55,7 @@ use super::num_or_str_::U16OrStr;
 ///
 /// A header key: a numeric protocol key or a string allocated by `A`. It is the same type
 /// as [`U16OrStr<abs_str::String<A>>`].
-pub type HeaderKey<A> = U16OrStr<AllocString<A>>;
+pub type HeaderKey<A> = U16OrStr<String<A>>;
 
 /// 文本头值的逻辑类型标识：与 `str` / `String` 的 denco 结构化指纹一致。
 ///
@@ -61,12 +64,15 @@ pub type HeaderKey<A> = U16OrStr<AllocString<A>>;
 /// 字节流」这一条协议形状。
 pub const K_TEXT_HEADER_TYPE_ID: u32 = <str as abs_denco::type_id::TrHasTypeId>::TYPE_ID_32;
 
-pub enum HeaderVal<A: Allocator> {
+pub enum HeaderVal<A = Global>
+where
+    A: Allocator,
+{
     /// 数字形态。
     Num(u16),
 
     /// 对象形态：逻辑类型 + 已由 `A` 分配的 MessagePack 字节流。
-    Obj(ObjEnvelope<Vec<u8, A>>),
+    Obj(ObjEnvelope<A>),
 }
 
 impl<A: Allocator> HeaderVal<A> {
@@ -81,14 +87,14 @@ impl<A: Allocator> HeaderVal<A> {
     ///
     /// Build the numeric form from a bare `u16` without checking its standard meaning.
     pub const fn from_u16(num: u16) -> Self {
-        HeaderVal::Num(num)
+        HeaderVal::<A>::Num(num)
     }
 
     /// [`HeaderVal::from_u16`] 的兼容别名。
     ///
     /// Compatibility alias for [`HeaderVal::from_u16`].
     pub const fn from_num(num: u16) -> Self {
-        HeaderVal::Num(num)
+        HeaderVal::<A>::Num(num)
     }
 
     /// 由 `type_id` 与**已分配**的 MessagePack 字节流构造对象形态。
@@ -115,7 +121,7 @@ impl<A: Allocator> HeaderVal<A> {
     ///
     /// Encode a textual header as a MessagePack string inside the object form.
     pub fn from_text(text: &str, alloc: A) -> Self {
-        let data = crate::mp_frame_::encode_str_in_(text, alloc);
+        let data = encode_mp_str_in_(text, alloc);
         HeaderVal::from_obj(K_TEXT_HEADER_TYPE_ID, data)
     }
 
@@ -125,17 +131,17 @@ impl<A: Allocator> HeaderVal<A> {
     pub const fn as_num(&self) -> Option<u16> {
         match self {
             HeaderVal::Num(num) => Option::Some(*num),
-            HeaderVal::Obj(_) => Option::None,
+            _ => Option::None,
         }
     }
 
     /// 对象形态的借用；数字形态返回 `None`。
     ///
     /// Borrow the object form, or `None` for a numeric value.
-    pub fn as_obj(&self) -> Option<&ObjEnvelope<Vec<u8, A>>> {
+    pub fn as_obj(&self) -> Option<&ObjEnvelope<A>> {
         match self {
-            HeaderVal::Num(_) => Option::None,
             HeaderVal::Obj(obj) => Option::Some(obj),
+            _ => Option::None,
         }
     }
 
@@ -271,13 +277,19 @@ impl<A: Allocator> From<StdHeaderVal> for HeaderVal<A> {
 
 impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
     type NumType = u16;
+    type ObjType = ObjEnvelope<A>;
 
-    type ObjType = ObjEnvelope<Vec<u8, A>>;
-
-    fn as_num_or_obj(&self) -> AbsNumOrObj<Self::NumType, &[u8]> {
+    fn try_as_num(&self) -> Result<&Self::NumType, &Self::ObjType> {
         match self {
-            HeaderVal::Num(num) => AbsNumOrObj::Num(*num),
-            HeaderVal::Obj(obj) => AbsNumOrObj::Obj(obj.as_ref()),
+            HeaderVal::Num(num) => Result::Ok(num),
+            HeaderVal::Obj(obj) => Result::Err(obj),
+        }
+    }
+
+    fn try_as_obj(&self) -> Result<&Self::ObjType, &Self::NumType> {
+        match self {
+            HeaderVal::Obj(obj) => Result::Ok(obj),
+            HeaderVal::Num(num) => Result::Err(num),
         }
     }
 
@@ -297,7 +309,7 @@ impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
 }
 
 /// 头表里的一条：**同时**能借成键与值。
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct HeaderEntry<A: Allocator> {
     /// 头键。
     key_: HeaderKey<A>,
@@ -312,16 +324,6 @@ impl<A: Allocator + Clone> Clone for HeaderEntry<A> {
             key_: self.key_.clone(),
             val_: self.val_.clone(),
         }
-    }
-}
-
-impl<A: Allocator> fmt::Debug for HeaderEntry<A> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("HeaderEntry")
-            .field("key", &self.key_)
-            .field("val", &self.val_)
-            .finish()
     }
 }
 
@@ -405,10 +407,13 @@ where
     A: AllocatorClone,
 {
     map_: BTreeMap<HeaderKey<A>, HeaderVal<A>, A>,
-    alloc_: A,
 }
 
-impl<A: AllocatorClone> fmt::Debug for Headers<A> {
+impl<A> fmt::Debug for Headers<A>
+where
+    A: AllocatorClone,
+    HeaderKey<A>: fmt::Debug,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map().entries(self.map_.iter()).finish()
     }
@@ -428,8 +433,7 @@ impl<A: AllocatorClone> Headers<A> {
     /// Build an empty header map; both the map and the `Arc` are allocated by `alloc`.
     pub fn new_in(alloc: A) -> Self {
         Headers {
-            map_: BTreeMap::new_in(alloc.clone()),
-            alloc_: alloc,
+            map_: BTreeMap::new_in(alloc),
         }
     }
 }
@@ -468,7 +472,7 @@ impl<A: AllocatorClone> Headers<A> {
     /// Write a textual value; the payload is a MessagePack string tagged with the `str`
     /// type fingerprint.
     pub fn set_text(&mut self, key: StdHeaderKey, text: impl AsRef<str>) {
-        let alloc = self.alloc_.clone();
+        let alloc = self.map_.allocator().clone();
         self.set(key, HeaderVal::from_text(text.as_ref(), alloc));
     }
 
@@ -491,7 +495,7 @@ impl<A: AllocatorClone> Headers<A> {
     /// );
     /// ```
     pub fn set_text_named(&mut self, name: &str, text: impl AsRef<str>) {
-        let alloc = self.alloc_.clone();
+        let alloc = self.map_.allocator().clone();
         self.set(
             HeaderKey::from_text(name, alloc.clone()),
             HeaderVal::from_text(text.as_ref(), alloc),
@@ -674,6 +678,117 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
     {
         self.map_.remove_entry(key.borrow())
     }
+}
+
+//== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
+// ObjEnvelope
+//== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
+
+/// 一个带逻辑类型标识的 MessagePack 字节流。
+///
+/// 它是头值 `Num | Obj` 的对象形态载荷，只保存 `type_id` 与已由 `A` 分配的原始
+/// 字节；MessagePack 的解释由拿到它的上层（知道 `type_id` 对应哪个 Rust 类型
+/// 的一方）完成。
+///
+/// # Examples
+///
+/// ```
+/// use mptp_wire::ObjEnvelope;
+/// use std::alloc::Global;
+///
+/// let envelope: ObjEnvelope<Global> = ObjEnvelope::new(9, std::vec::Vec::new());
+/// assert_eq!(envelope.type_id(), 9);
+/// assert!(envelope.data().is_empty());
+/// ```
+///
+/// A MessagePack byte stream tagged with a logical type identifier.
+#[derive(Clone, Debug, Encode, Decode)]
+pub struct ObjEnvelope<A>
+where
+    A: Allocator,
+{
+    /// 逻辑类型的 `u32` 指纹（`abs_denco` 的 `TrHasTypeId` 生成）。
+    type_: u32,
+
+    /// MessagePack 编码后的字节流。
+    data_: Vec<u8, A>,
+}
+
+impl<A> ObjEnvelope<A>
+where
+    A: Allocator,
+{
+    /// 由 `type_id` 与 MessagePack 字节流构造。
+    ///
+    /// Build an envelope from a logical `type_id` and a MessagePack byte stream.
+    pub const fn new(type_id: u32, data: Vec<u8, A>) -> Self {
+        ObjEnvelope {
+            type_: type_id,
+            data_: data,
+        }
+    }
+
+    pub const fn type_id(&self) -> u32 {
+        self.type_
+    }
+
+    pub const fn data(&self) -> &[u8] {
+        self.data_.as_slice()
+    }
+
+    /// 拆出 `type_id` 与字节流存储。
+    ///
+    /// Split the envelope into its logical `type_id` and byte-stream storage.
+    pub fn into_parts(self) -> (u32, Vec<u8, A>) {
+        (self.type_, self.data_)
+    }
+}
+
+impl<A> TrTypedEnvelope for ObjEnvelope<A>
+where
+    A: Allocator,
+{
+    fn type_id(&self) -> u32 {
+        ObjEnvelope::type_id(self)
+    }
+
+    fn data(&self) -> &[u8] {
+        ObjEnvelope::data(self)
+    }
+}
+
+/// 把一段文本编码成 MessagePack `str`，写进一个新的 `A` 分配的 `Vec`。
+///
+/// 长度头最多 5 字节（`str32`），因此一次性按 `text.len() + 5` 预留即可；这里
+/// 直接把 `mp_denco` 的 [`StrEncoder`](mp_denco::en::StrEncoder) 状态机喂满一个
+/// 内存缓冲，不涉及任何 IO。
+fn encode_mp_str_in_<A>(text: &str, alloc: A) -> Vec<u8, A>
+where
+    A: Allocator,
+{
+    let capacity = text.len().saturating_add(5usize);
+    let mut buffer = Vec::with_capacity_in(capacity, alloc);
+    buffer.resize(capacity, 0u8);
+    let mut encoder = mp_denco::en::StrEncoder::new(text);
+    let mut filled = 0usize;
+    let mut machine = encoder.machine();
+    loop {
+        match machine.feed(&mut buffer[filled..]) {
+            Result::Ok(EncodeMachineStatus::Success { written, .. }) => {
+                filled += written;
+                break;
+            }
+            Result::Ok(EncodeMachineStatus::Progress { written, .. }) => {
+                filled += written;
+                if filled >= buffer.len() {
+                    break;
+                }
+            }
+            Result::Err(_) => break,
+        }
+    }
+    buffer.truncate(filled);
+    buffer
 }
 
 #[cfg(test)]

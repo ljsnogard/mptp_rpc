@@ -24,9 +24,9 @@
 //! - 每个叶子值（方法、位置、状态、头键、头值）由 `mp_denco` 的产品机
 //!   （[`mp_denco::message::MpDecoder`] / [`mp_denco::message::MpEncoder`]）与 denco 的
 //!   sans-io 驱动读写，本 crate 不重复实现整数 / 字符串 / bin 的字节编码；
-//! - MPTP 特有的帧化与 `header-value` 的未标记复合由内部格式适配层完成；
-//!   `header-key` 的 `uint16 | str` 直接使用 denco 的 `NeedValueOneOf` 叶子联合
-//!   原语（token 层按首 tag 收敛，无需预读 / 预喂），见 `mp_frame_` 模块文档。
+//! - MPTP 特有的帧化与 `header-value` 的未标记复合由 `wire_` 模块内的格式适配
+//!   层完成；`header-key` 的 `uint16 | str` 直接使用 denco 的 `NeedValueOneOf`
+//!   叶子联合原语（token 层按首 tag 收敛，无需预读 / 预喂）。
 //!
 //! 编解码架在 [`abs_buff`] 的 `TrBuffRead` / `TrBuffWrite` 上：产品机只借需要的段，
 //! 不预读体的第一个字节，也不把整个前缀预攒进 `Vec`。每个 await 点都接受取消令牌。
@@ -50,7 +50,6 @@ extern crate alloc;
 mod error_;
 mod headers_;
 mod io_;
-mod mp_frame_;
 mod num_or_str_;
 mod prefix_;
 mod wire_;
@@ -60,7 +59,7 @@ pub mod limited;
 pub mod read;
 
 pub use error_::MessagingError;
-pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers};
+pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope};
 pub use io_::ReadExactError;
 pub use num_or_str_::U16OrStr;
 pub use prefix_::{RequestPrefix, ResponsePrefix};
@@ -77,7 +76,9 @@ pub use wire_::{
 pub mod x_deps {
     pub use abs_denco;
     pub use abs_mptp;
-    pub use abs_mptp::x_deps::{abs_buff, abs_cancel};
+    pub use abs_mptp::x_deps::{
+        abs_buff, abs_cancel, abs_mm, abs_smux, anylr, funty,
+    };
     pub use abs_str;
     pub use gen_mcf2;
     pub use mp_denco;

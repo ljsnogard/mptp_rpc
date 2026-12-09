@@ -41,10 +41,7 @@ use core::{alloc::AllocatorClone, marker::PhantomData, mem::MaybeUninit};
 
 use abs_cancel::TrMayCancel;
 use abs_mm::res_man::{TrAllocBy, TrUnique};
-use abs_smux::{
-    chan::{RingBuffAlloc, TrPrepareRing},
-    dock::TrDock,
-};
+use abs_smux::{chan::{RingBuffAlloc, TrPrepareRing}, dock::TrDock};
 
 use crate::x_deps::{abs_cancel, abs_mm, abs_smux};
 
@@ -333,7 +330,7 @@ mod tests_ {
     use crate::client::ClientPrepCtx;
     #[cfg(all(feature = "server", not(feature = "client")))]
     use crate::serving::ServingPrepCtx;
-    use crate::x_deps::{abs_mm, abs_smux, mm_ptr};
+    use crate::x_deps::{abs_buff, abs_mm, abs_smux, mm_ptr};
 
     /// 测试用的 mux 配置：只有 dock 与数据类型，没有任何连接行为。
     struct TestMuxCfg;

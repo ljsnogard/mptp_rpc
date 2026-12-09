@@ -36,6 +36,7 @@ use crate::{
     BumpListAlloc,
     messaging::{Headers, RequestPrefix, ResponsePrefix},
     ring_prepare_::TrPrepFactory,
+    x_deps::abs_mptp,
 };
 
 /// 本 crate 的请求前缀。

@@ -26,23 +26,15 @@ pub trait TrConfig: 'static {
     /// 数据元素类型固定为 `u8`：MPTP 的报文前缀与报文体的线上编码都以字节为单位。
     type MuxConn: TrConnection<u8, Config: TrMuxConfig<u8>>;
 
-    type ReqHeaders<'f>: TrHeaders
-    where
-        Self: 'f;
+    type ReqHeaders<'f>: TrHeaders where Self: 'f;
 
-    type RespHeaders<'f>: TrHeadersMut
-    where
-        Self: 'f;
+    type RespHeaders<'f>: TrHeadersMut where Self: 'f;
 
     /// 本服务端**接收**的请求类型。
-    type ReqPrefix<'f>: crate::messaging::TrRequestPrefix
-    where
-        Self: 'f;
+    type ReqPrefix<'f>: crate::messaging::TrRequestPrefix where Self: 'f;
 
     /// 本服务端**发出**的响应类型。
-    type RespPrefix<'f>: crate::messaging::TrResponsePrefix
-    where
-        Self: 'f;
+    type RespPrefix<'f>: crate::messaging::TrResponsePrefix where Self: 'f;
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----

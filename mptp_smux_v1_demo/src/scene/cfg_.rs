@@ -26,7 +26,7 @@ use mptp_smux::{
     serving::{ServingPrepCtx, config as serving_cfg},
     x_deps::abs_smux,
 };
-use smux_v1::{
+use smux_core::{
     connection::{DefaultConnCfg, MuxConnection},
     flow_ctrl::DefaultPolicy,
     metrics::NoMetrics,

@@ -4,6 +4,7 @@ use super::config as client_config;
 use crate::x_deps::abs_cancel::TrMayCancel;
 use crate::{messaging::content::TrMptpContRecv, x_deps::abs_buff};
 
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RoundtripState {
     /// 准备发送请求体。
@@ -21,8 +22,15 @@ pub enum RoundtripState {
     /// 回复存在回复体且会话状态就绪可以接收。
     BodyReady,
 
-    /// 会话存在 Suffix Stream 且就绪可以接收。
-    SuffixReady,
+    /// 会话存在 Suffix Stream 待接收且已就绪可以接收。
+    SuffixRecvReady,
+
+    /// 会话存在 Suffix Stream 待发送且已就绪可以发送
+    SuffixSendReady,
+
+    /// 双向双工 Suffix Stream 模式已就绪，可以双向二进制流收发。
+    /// 此时 MPTP 已退场，下一步只能通过子流关闭来终止（Terminated）
+    SuffixDuplexReady,
 
     /// 会话已结束（可能出错或者没有出错）。
     Terminated,
@@ -43,14 +51,10 @@ where
     Self: 'a,
 {
     /// 回复体的读视图：定长 / 分块二选一。
-    type RespBodyRead<'f>: 'f + TrMptpContRecv
-    where
-        Self: 'f;
+    type RespBodyRead<'f>: 'f + TrMptpContRecv where Self: 'f;
 
     /// 回复后缀流的读视图。
-    type RespSuffixRead<'f>: 'f + TrMptpContRecv
-    where
-        Self: 'f;
+    type RespSuffixRead<'f>: 'f + TrMptpContRecv where Self: 'f;
 
     type Err: core::error::Error;
 
@@ -60,16 +64,21 @@ where
     // 发送请求体 / 后缀流
     // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
-    type SendReqBodyAsync<'f, R>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, Self::Err>>
+    type SendReqBodyAsync<'f, R>: TrMayCancel<'f, MayCancelOutput =
+        Result<RoundtripState, Self::Err>>
     where
         R: 'f + TrBuffRead<u8> + TrConsumerState,
         Self: 'f;
 
-    fn send_req_body_async<'f, R>(&'f mut self, body: &'f mut R) -> Self::SendReqBodyAsync<'f, R>
+    fn send_req_body_async<'f, R>(
+        &'f mut self,
+        body: &'f mut R,
+    ) -> Self::SendReqBodyAsync<'f, R>
     where
         R: TrBuffRead<u8> + TrConsumerState;
 
-    type SendReqSuffixAsync<'f, R>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, Self::Err>>
+    type SendReqSuffixAsync<'f, R>: TrMayCancel<'f, MayCancelOutput =
+        Result<RoundtripState, Self::Err>>
     where
         R: 'f + TrBuffRead<u8> + TrConsumerState,
         Self: 'f;
@@ -89,7 +98,8 @@ where
     ///
     /// 返回的是**响应**前缀（`RespPrefix`）：它与本端发出的请求前缀是两个独立的
     /// 类型——对端可能由另一份代码编译、独立升级。
-    type RecvRespPrefixAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<client_config::RespPrefix<'a, C>, Self::Err>>
+    type RecvRespPrefixAsync<'f>: TrMayCancel<'f, MayCancelOutput =
+        Result<client_config::RespPrefix<'a, C>, Self::Err>>
     where
         Self: 'f,
         'a: 'f;
@@ -99,14 +109,20 @@ where
     where
         'a: 'f;
 
-    type RecvRespBodyAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Self::RespBodyRead<'f>, Self::Err>>
+    type RecvRespBodyAsync<'f>: TrMayCancel<'f, MayCancelOutput =
+        Result<Self::RespBodyRead<'f>, Self::Err>>
     where
         Self: 'f;
 
     /// 读取回复体。调用时并非处于能读取回复体的状态则报错。
     fn recv_resp_body_async<'f>(&'f mut self) -> Self::RecvRespBodyAsync<'f>;
 
-    type RecvSuffixAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Self::RespSuffixRead<'f>, Self::Err>>
+    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+    // 接收后缀流
+    // -- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+
+    type RecvSuffixAsync<'f>: TrMayCancel<'f, MayCancelOutput =
+        Result<Self::RespSuffixRead<'f>, Self::Err>>
     where
         Self: 'f;
 

@@ -43,7 +43,7 @@
 
 use alloc::{alloc::Global, string::ToString};
 use core::{
-    alloc::Allocator,
+    alloc::{Allocator, AllocatorClone},
     future::{Future, Ready, ready},
     pin::Pin,
     task::{Context, Poll},
@@ -58,9 +58,12 @@ use abs_mptp::{
     client::{RoundtripState, TrRoundtripSession},
     messaging::TrMsgPrefix,
 };
+use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
-    RequestPrefix, ResponsePrefix, chunked::ChunkedEncode, limited::LimitedReader,
+    RequestPrefix, ResponsePrefix,
+    chunked::ChunkedEncode,
+    limited::LimitedReader,
     read_response_prefix_in_async,
 };
 
@@ -69,12 +72,11 @@ use super::{
     method_::{RequestBuilder, Response},
 };
 use crate::{
-    BumpListAlloc,
     body_::{BodyError, BodyPlan, BodyRead, BodyState, SuffixRead},
     copy_::{CopyError, copy_all_async_, copy_sized_async_},
     error_::{ClientError, ProtocolError, StateError},
     session_core_::SessionCore,
-    x_deps::{abs_buff, abs_cancel, gen_mcf2},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2},
 };
 
 /// 回复体的读视图。
@@ -89,25 +91,25 @@ pub type RespBodyError<TyErr> = BodyError<TyErr>;
 /// 一次请求 / 回复过程的会话。
 ///
 /// 字段不对外公开：调用者只能通过 [`TrMptpSession`] 的契约驱动它。
-pub struct MptpSession<C, A = Global>
+pub struct MptpSession<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 共享的会话核心：两个半边、请求前缀、体边界与体进度。
-    core_: SessionCore<ChannelTx<C>, ChannelRx<C>, BumpListAlloc<A>>,
+    core_: SessionCore<ChannelTx<C>, ChannelRx<C>, B>,
 
     /// 客户端侧的状态机。
     state_: RoundtripState,
 
     /// 本会话自己的 arena；请求前缀与回复前缀都由它分配。
-    alloc_: BumpListAlloc<A>,
+    bump_: B,
 }
 
-impl<C, A> MptpSession<C, A>
+impl<C, B> MptpSession<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 由「请求前缀 + 该子流的收发半边」构造。
     ///
@@ -116,21 +118,21 @@ where
     /// 初始状态由**前缀里的体声明**决定：带体请求处于 `SendingBody`（体还没发，不能直接读
     /// 响应前缀），没有体的请求处于 `WaitingResp`（请求已经整体发出）。
     pub(crate) fn new_(
-        request: RequestPrefix<BumpListAlloc<A>>,
+        prefix: RequestPrefix<B>,
         tx: ChannelTx<C>,
         rx: ChannelRx<C>,
-        alloc: BumpListAlloc<A>,
+        bump: B,
     ) -> Result<Self, ClientError> {
-        let plan = BodyPlan::from_info_(request.body_info())?;
+        let plan = BodyPlan::from_info_(prefix.body_info())?;
         let state_ = if matches!(plan, BodyPlan::Absent) {
             RoundtripState::WaitingResp
         } else {
             RoundtripState::SendingBody
         };
         Result::Ok(MptpSession {
-            core_: SessionCore::new_(request, plan, tx, rx),
+            core_: SessionCore::new_(prefix, plan, tx, rx),
             state_,
-            alloc_: alloc,
+            bump_: bump,
         })
     }
 
@@ -138,7 +140,7 @@ where
     ///
     /// 它是调用者判断「下一步该发什么」的唯一依据：前缀里的 `body_info` 已经说明体是定长
     /// 还是分块、有没有体。本层不替调用者解释成业务语义。
-    pub fn req_prefix(&self) -> Option<&RequestPrefix<BumpListAlloc<A>>> {
+    pub fn req_prefix(&self) -> Option<&RequestPrefix<B>> {
         self.core_.request_()
     }
 
@@ -163,7 +165,7 @@ where
     ///
     /// 会话状态不是 `PrefixReady` / `BodyReady`（还没读回复前缀）时返回
     /// [`ClientError::State`]；排空回复体失败时返回协议 / 传输错误。
-    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, A>
+    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, B>
     where
         C: 'f,
     {
@@ -191,29 +193,29 @@ where
 /// 再读回复前缀，交出 [`Response`]。
 ///
 /// 本类型只做字节搬运，不依赖 denco / 类型头；typed Push 由 `rpc_core_v1` 在其上实现。
-pub struct RequestSuffixStream<C, A = Global>
+pub struct RequestSuffixStream<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 拥有接收半边与会话状态的会话；发送半边已在本类型里。
-    session_: MptpSession<C, A>,
+    session_: MptpSession<C, B>,
 
     /// 请求后缀发送半边；`finish` / drop 时丢弃即半关闭。
     tx_: ChannelTx<C>,
 }
 
-impl<C, A> RequestSuffixStream<C, A>
+impl<C, B> RequestSuffixStream<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 由已发出请求前缀的会话构造。
     ///
     /// # Errors
     ///
     /// 会话不在 `WaitingResp`（例如请求还有 body 未发）时返回 [`ClientError::State`]。
-    pub fn new(session: MptpSession<C, A>) -> Result<Self, ClientError> {
+    pub fn new(session: MptpSession<C, B>) -> Result<Self, ClientError> {
         let (session_, tx_) = session.take_tx_for_suffix_()?;
         Result::Ok(RequestSuffixStream { session_, tx_ })
     }
@@ -240,7 +242,7 @@ where
     pub fn write_chunk_async<'f>(
         &'f mut self,
         chunk: &'f [u8],
-    ) -> RequestSuffixWriteAsync<'f, 'f, C, A>
+    ) -> RequestSuffixWriteAsync<'f, 'f, C, B>
     where
         C: 'f,
     {
@@ -334,15 +336,15 @@ where
 
 /// [`RequestSuffixStream::write_chunk_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
-#[gen_may_cancel_future(RequestSuffixWrite, pub, new(pub(crate)))]
-async fn request_suffix_write_async_<'f, C, A, K>(
-    stream: &'f mut RequestSuffixStream<C, A>,
+#[gen_may_cancel_future(RequestSuffixWrite, pub, new(pub(super)))]
+async fn request_suffix_write_async_<'f, C, B, K>(
+    stream: &'f mut RequestSuffixStream<C, B>,
     chunk: &'f [u8],
     cancel: K,
 ) -> Result<(), ClientError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
     let size = chunk.len();
@@ -354,14 +356,14 @@ where
 }
 
 /// [`RequestSuffixStream::finish_async`] 的 step 函数。
-#[gen_may_cancel_future(RequestSuffixFinish, pub, new(pub(crate)))]
-async fn request_suffix_finish_async_<'f, C, A, K>(
-    stream: RequestSuffixStream<C, A>,
+#[gen_may_cancel_future(RequestSuffixFinish, pub, new(pub(super)))]
+async fn request_suffix_finish_async_<'f, C, B, K>(
+    stream: RequestSuffixStream<C, B>,
     cancel: K,
-) -> Result<Response<C, A>, ClientError>
+) -> Result<Response<C, B>, ClientError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -377,13 +379,13 @@ where
 
 /// [`MptpSession::into_resp_suffix_async`] 的 step 函数。
 #[gen_may_cancel_future(IntoRespSuffix, pub, new(pub(crate)))]
-async fn into_resp_suffix_async_<'f, C, A, K>(
-    mut session: MptpSession<C, A>,
+async fn into_resp_suffix_async_<'f, C, B, K>(
+    mut session: MptpSession<C, B>,
     cancel: K,
 ) -> Result<ChannelRx<C>, ClientError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -405,28 +407,22 @@ where
             .map_err(ClientError::Protocol)?;
     }
     session.core_.set_body_state_(BodyState::Fresh);
-    session.state_ = RoundtripState::SuffixReady;
+    session.state_ = RoundtripState::SuffixRecvReady;
     let rx = session.core_.take_rx_().ok_or(StateError::ChannelTaken)?;
     Result::Ok(rx)
 }
 
-impl<'a, C, A> TrRoundtripSession<'a, C> for MptpSession<C, A>
+impl<'a, C, B> TrRoundtripSession<'a, C> for MptpSession<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send + 'a,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
 {
     /// 回复体的读视图：一个类型，两种档位（由前缀决定）。
-    type RespBodyRead<'f>
-        = RespBodyRead<'f, C>
-    where
-        Self: 'f;
+    type RespBodyRead<'f> = RespBodyRead<'f, C> where Self: 'f;
 
     /// 响应续流的读视图：裸字节，两种 `try_into_*` 都交出同一个额度用不完的限长视图。
-    type RespSuffixRead<'f>
-        = RespSuffixRead<'f, C>
-    where
-        Self: 'f;
+    type RespSuffixRead<'f> = RespSuffixRead<'f, C> where Self: 'f;
 
     type Err = ClientError;
 
@@ -434,13 +430,15 @@ where
         self.state_
     }
 
-    type SendReqBodyAsync<'f, R>
-        = SendRequestBodyAsync<'f, 'f, C, A, R>
+    type SendReqBodyAsync<'f, R> = SendRequestBodyAsync<'f, 'f, C, A, R>
     where
         R: 'f + TrBuffRead<u8> + TrConsumerState,
         Self: 'f;
 
-    fn send_req_body_async<'f, R>(&'f mut self, body: &'f mut R) -> Self::SendReqBodyAsync<'f, R>
+    fn send_req_body_async<'f, R>(
+        &'f mut self,
+        body: &'f mut R,
+    ) -> Self::SendReqBodyAsync<'f, R>
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
@@ -532,16 +530,16 @@ where
 /// 把请求体按**已写出去的前缀**里声明的传输方式搬进子流的发送半边。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SendRequestBody, pub, new(pub(crate)))]
-async fn session_send_req_body_async_<'f, C, A, R, TyTok>(
-    session: &'f mut MptpSession<C, A>,
+async fn session_send_req_body_async_<'f, C, B, R, K>(
+    session: &'f mut MptpSession<C, B>,
     body: &'f mut R,
-    cancel: TyTok,
+    cancel: K,
 ) -> Result<RoundtripState, ClientError>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrBuffRead<u8> + TrConsumerState,
-    TyTok: TrCancellationToken,
+    K: TrCancellationToken,
 {
     if session.state_ != RoundtripState::SendingBody {
         let actual = session.state_;
@@ -622,14 +620,14 @@ fn suffix_copy_error_(err: CopyError) -> ClientError {
 /// 把请求后缀流原样搬进子流的发送半边。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SendRequestSuffix, pub, new(pub(crate)))]
-async fn session_send_req_suffix_async_<'f, C, A, R, TyTok>(
-    session: &'f mut MptpSession<C, A>,
+async fn session_send_req_suffix_async_<'f, C, B, R, TyTok>(
+    session: &'f mut MptpSession<C, B>,
     suffix: &'f mut R,
     cancel: TyTok,
 ) -> Result<RoundtripState, ClientError>
 where
     C: TrConfig<A>,
-    A: Allocator + Send,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrBuffRead<u8> + TrConsumerState,
     TyTok: TrCancellationToken,
 {
@@ -675,7 +673,7 @@ where
 
     // 解码器需要一个「容器 allocator 能从 arena 取回」的 arena；`BumpListAlloc<A>` 本身
     // 没有这样的实现，因此先解到**借用** arena 的前缀里，再把头表搬进会话自己的句柄。
-    let arena = session.alloc_.clone();
+    let arena = session.bump_.clone();
     let borrowed = {
         let rx = session.core_.rx_mut_()?;
         read_response_prefix_in_async(rx, &arena)
@@ -760,7 +758,7 @@ where
             .map_err(ClientError::Protocol)?;
     }
     session.core_.set_body_state_(BodyState::Fresh);
-    session.state_ = RoundtripState::SuffixReady;
+    session.state_ = RoundtripState::SuffixRecvReady;
 
     let (rx, _) = session.core_.rx_and_body_mut_()?;
     Result::Ok(SuffixRead::new_(rx))
@@ -1107,10 +1105,12 @@ mod tests_ {
 
     use abs_mptp::{
         messaging::BodyInfo,
-        spec::{NumOrStr, access_method::AccessMethod},
+        spec::access_method::AccessMethod,
     };
+    use anylr::EitherOf;
 
     use super::*;
+    use crate::x_deps::anylr;
 
     /// 测试体边界判定把三种传输声明各归各位。
     /// Test that the body-boundary decision maps each transport declaration to its own plan.
@@ -1127,12 +1127,12 @@ mod tests_ {
             BodyPlan::Absent
         );
         assert_eq!(
-            BodyPlan::from_info_(BodyInfo::FixedLength(NumOrStr::Str("12")))
+            BodyPlan::from_info_(BodyInfo::FixedLength(EitherOf::Right("12")))
                 .expect("文本形态的定长 12 应当判成 Sized"),
             BodyPlan::Sized { size_: 12usize }
         );
         assert_eq!(
-            BodyPlan::from_info_(BodyInfo::FixedLength(NumOrStr::Num(12)))
+            BodyPlan::from_info_(BodyInfo::FixedLength(EitherOf::Left(12)))
                 .expect("数字形态的定长 12 应当判成 Sized"),
             BodyPlan::Sized { size_: 12usize }
         );
@@ -1155,8 +1155,8 @@ mod tests_ {
     fn body_plan_rejects_body_on_head_and_drop_() {
         for method in [AccessMethod::Head, AccessMethod::Drop] {
             for info in [
-                BodyInfo::FixedLength(NumOrStr::Str("8")),
-                BodyInfo::FixedLength(NumOrStr::Num(8)),
+                BodyInfo::FixedLength(EitherOf::Right("8")),
+                BodyInfo::FixedLength(EitherOf::Left(8)),
                 BodyInfo::ChunkedData,
             ] {
                 let res = BodyPlan::for_response_(info, Option::Some(method));
@@ -1184,7 +1184,7 @@ mod tests_ {
     fn body_plan_rejects_malformed_size_() {
         for text in ["12x", ""] {
             let res = BodyPlan::for_response_(
-                BodyInfo::FixedLength(NumOrStr::Str(text)),
+                BodyInfo::FixedLength(EitherOf::Right(text)),
                 Option::Some(AccessMethod::View),
             );
             assert!(

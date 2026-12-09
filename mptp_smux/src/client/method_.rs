@@ -20,41 +20,53 @@
 //! transferring the body and the suffix stream is the session's job.
 
 use alloc::alloc::Global;
-use core::alloc::Allocator;
+use core::alloc::{Allocator, AllocatorClone};
 
-use abs_buff::{TrBuffRead, buffer::TrConsumerState};
+use abs_buff::{IntoBuffRead, SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{client::TrRoundtripSession, spec::StdHeaderKey};
+
+use bumplist_alloc::{
+    AllocStrategy, BigPage, BumpListAlloc,
+    MostFullFirst, TrBumpListAlloc,
+};
 use gen_mcf2::gen_may_cancel_future;
-use mptp_wire::{HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix, limited::LimitedReader};
+use mptp_wire::{
+    HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix,
+    limited::LimitedReader,
+};
 
 use super::{
-    client_::MptpClient,
+    client_::{DefaultBump, MptpClient},
     config::{ChannelRx, Dock, TrConfig},
     session::{
         BytesBody, ChunkedBody, IntoRespSuffixAsync, MptpSession, NilBody, NoSuffix, RespBodyRead,
         RespSuffixRead, SendRequestAsync, SizedBody, Suffix, TrBodySend, TrSuffixSend,
     },
 };
-use crate::{BumpListAlloc, error_::ClientError};
+use crate::{
+    error_::ClientError,
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2}
+};
 
 /// 客户端请求 builder。
 ///
 /// `A` 是 client root arena 的底层分配器；本请求的 arena 是
 /// `BumpListAlloc<&'a BumpListAlloc<A>>`。
-pub struct RequestBuilder<'a, C, A = Global, B = NilBody, S = NoSuffix>
-where
+pub struct RequestBuilder<'a,
+    C,
+    B = NilBody,
+    S = NoSuffix,
+    A = DefaultBump,
+> where
     C: TrConfig<A>,
-    A: Allocator + Send,
+    A: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 发起请求的客户端。
     client_: &'a MptpClient<C, A>,
 
-    /// 本次请求自己的 arena；前缀与头表由它分配。
-    alloc_: BumpListAlloc<A>,
-
     /// 请求前缀；它的容器由 `alloc_` 分配。
-    prefix_: RequestPrefix<BumpListAlloc<A>>,
+    prefix_: RequestPrefix<A>,
 
     /// 目标垛口；缺省取配置。
     dock_: Option<Dock<C>>,
@@ -70,9 +82,12 @@ where
 ///
 /// `Body_Size` 的 Num 形态是 `u16`；超过 `u16::MAX` 的体改用分块声明。这样大请求体仍然
 /// 发得出去，而不是被静默截断。
-fn set_sized_header_<Al>(prefix: &mut RequestPrefix<Al>, size: usize, alloc: Al)
-where
-    Al: core::alloc::AllocatorClone,
+fn set_sized_header_<A>(
+    prefix: &mut RequestPrefix<A>,
+    size: usize,
+    alloc: A,
+) where
+    A: AllocatorClone,
 {
     prefix
         .headers_mut(alloc.clone())
@@ -91,9 +106,11 @@ where
 }
 
 /// 把前缀写成分块体声明。
-fn set_chunked_header_<Al>(prefix: &mut RequestPrefix<Al>, alloc: Al)
-where
-    Al: core::alloc::AllocatorClone,
+fn set_chunked_header_<A>(
+    prefix: &mut RequestPrefix<A>,
+    alloc: A,
+) where
+    A: AllocatorClone,
 {
     prefix
         .headers_mut(alloc.clone())
@@ -104,20 +121,18 @@ where
     );
 }
 
-impl<'a, C, A> RequestBuilder<'a, C, A, NilBody, NoSuffix>
+impl<'a, C, A> RequestBuilder<'a, C, NilBody, NoSuffix, A>
 where
     C: TrConfig<A>,
-    A: Allocator + Send,
+    A: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 由「客户端 + 前缀 + per-request arena」构造。
     pub(crate) fn new_(
         client: &'a MptpClient<C, A>,
-        prefix: RequestPrefix<BumpListAlloc<A>>,
-        alloc: BumpListAlloc<A>,
+        prefix: RequestPrefix<A>,
     ) -> Self {
         RequestBuilder {
             client_: client,
-            alloc_: alloc,
             prefix_: prefix,
             dock_: Option::None,
             body_: NilBody,
@@ -126,10 +141,10 @@ where
     }
 }
 
-impl<'a, C, A, B, S> RequestBuilder<'a, C, A, B, S>
+impl<'f, C, B, S, A> RequestBuilder<'f, C, B, S, A>
 where
     C: TrConfig<A>,
-    A: Allocator + Send,
+    A: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 覆盖目标垛口。
     pub fn dock(mut self, dock: Dock<C>) -> Self {
@@ -140,101 +155,109 @@ where
     /// 追加 / 覆盖一个请求头。
     pub fn header(
         mut self,
-        key: impl Into<HeaderKey<BumpListAlloc<A>>>,
-        val: HeaderVal<BumpListAlloc<A>>,
+        key: impl Into<HeaderKey<A>>,
+        val: HeaderVal<A>,
     ) -> Self {
-        self.prefix_.headers_mut(self.alloc_.clone()).set(key, val);
+        let alloc = self.client_.bump().clone();
+        self.prefix_.headers_mut(alloc).set(key, val);
         self
     }
 
     /// 追加 / 覆盖一个文本形态的请求头；值由本请求的 arena 分配。
     pub fn header_text(
         mut self,
-        key: impl Into<HeaderKey<BumpListAlloc<A>>>,
+        key: impl Into<HeaderKey<A>>,
         text: impl AsRef<str>,
     ) -> Self {
-        self.prefix_.headers_mut(self.alloc_.clone()).set(
-            key,
-            HeaderVal::from_text(text.as_ref(), self.alloc_.clone()),
-        );
+        let alloc = self.client_.bump().clone();
+        self.prefix_
+            .headers_mut(alloc.clone())
+            .set(key, HeaderVal::from_text(text.as_ref(), alloc));
         self
     }
 
     /// 追加 / 覆盖一个**按名字**给出的文本请求头（例如 `Authorization`）。
     ///
     /// 键与值都由本请求的 arena 分配；调用者不需要知道 allocator 类型。
-    pub fn header_text_named(mut self, name: &str, text: impl AsRef<str>) -> Self {
-        self.prefix_.headers_mut(self.alloc_.clone()).set(
-            HeaderKey::from_text(name, self.alloc_.clone()),
-            HeaderVal::from_text(text.as_ref(), self.alloc_.clone()),
+    pub fn header_text_named(
+        mut self,
+        name: &str,
+        text: impl AsRef<str>,
+    ) -> Self {
+        let alloc = self.client_.bump().clone();
+        self.prefix_
+            .headers_mut(alloc.clone())
+            .set(
+            HeaderKey::from_text(name, alloc.clone()),
+            HeaderVal::from_text(text.as_ref(), alloc.clone()),
         );
         self
     }
 
     /// 定长请求体：自动写 `Body_Size`。
-    pub fn body_bytes(self, bytes: &'a [u8]) -> RequestBuilder<'a, C, A, BytesBody<'a>, S> {
+    pub fn body_bytes(
+        self,
+        bytes: &'f [u8],
+    ) -> RequestBuilder<'f, C, SizedBody<'f, SliceBuffRead<'_, u8>>, S, A> {
         let size = bytes.len();
-        let mut next = RequestBuilder {
-            client_: self.client_,
-            alloc_: self.alloc_,
-            prefix_: self.prefix_,
-            dock_: self.dock_,
-            body_: BytesBody { bytes_: bytes },
-            suffix_: self.suffix_,
-        };
-        set_sized_header_(&mut next.prefix_, size, next.alloc_.clone());
-        next
+        let buff = bytes.into_buff_read();
+        self.body_sized(bytes, size)
     }
 
     /// 定长请求体：自动写 `Body_Size`。
-    pub fn body_sized<R>(
+    pub fn body_sized<'f, R>(
         self,
-        src: &'a mut R,
+        src: &'f mut R,
         size: usize,
-    ) -> RequestBuilder<'a, C, A, SizedBody<'a, R>, S>
+    ) -> RequestBuilder<'f, C, SizedBody<'f, R>, S, A>
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
+        let alloc = self.client_.bump().clone();
         let mut next = RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
             prefix_: self.prefix_,
             dock_: self.dock_,
             body_: SizedBody {
-                limited_: LimitedReader::new(src, size),
+                limited_: LimitedReader::new(&mut src, size),
                 size_: size,
             },
             suffix_: self.suffix_,
         };
-        set_sized_header_(&mut next.prefix_, size, next.alloc_.clone());
+        set_sized_header_(&mut next.prefix_, size, alloc);
         next
     }
 
     /// 分块请求体：自动写 `Body_Transfer: Chunked`。
-    pub fn body_chunked<R>(self, src: &'a mut R) -> RequestBuilder<'a, C, A, ChunkedBody<'a, R>, S>
+    pub fn body_chunked<R>(
+        self,
+        src: &'f mut R,
+    ) -> RequestBuilder<'f, C, ChunkedBody<'f, R>, S, A>
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
+        let bump = self.client_.bump().clone();
         let mut next = RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
             prefix_: self.prefix_,
             dock_: self.dock_,
             body_: ChunkedBody { src_: src },
             suffix_: self.suffix_,
         };
-        set_chunked_header_(&mut next.prefix_, next.alloc_.clone());
+        set_chunked_header_(&mut next.prefix_, bump);
         next
     }
 
     /// 请求后缀流（`Push` / `Call`）。
-    pub fn suffix<R>(self, src: &'a mut R) -> RequestBuilder<'a, C, A, B, Suffix<'a, R>>
+    pub fn suffix<R>(
+        self,
+        src: &'f mut R,
+    ) -> RequestBuilder<'f, C, B, Suffix<'f, R>, A>
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
         RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
             prefix_: self.prefix_,
             dock_: self.dock_,
             body_: self.body_,
@@ -247,11 +270,11 @@ where
     /// 前缀、方法糖写下的体声明与目标垛口在这里交给客户端实现；建流、写前缀之后，
     /// 本 builder 的 per-request arena 与请求体 / 后缀流源一并交给 [`MptpSession`]，
     /// 由会话按协议顺序驱动——builder 不参与体的搬运。
-    pub fn send_async(self) -> SendRequestAsync<'a, 'a, C, A, B, S>
+    pub fn send_async(self) -> SendRequestAsync<'f, 'f, C, A, B, S>
     where
-        C: 'a,
-        B: TrBodySend<C, A> + 'a,
-        S: TrSuffixSend<C, A> + 'a,
+        C: 'f,
+        B: TrBodySend<C, A> + 'f,
+        S: TrSuffixSend<C, A> + 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         SendRequestAsync::new(self)
@@ -260,7 +283,7 @@ where
     /// 拆出 builder 的全部部件；供会话侧驱动一次请求。
     ///
     /// `alloc_` 是前缀与头表用的 per-request arena，随请求一起交给会话。
-    pub(crate) fn into_parts_(self) -> BuilderParts<'a, C, A, B, S> {
+    pub(crate) fn into_parts_(self) -> BuilderParts<'f, C, A, B, S> {
         BuilderParts {
             client_: self.client_,
             alloc_: self.alloc_,
@@ -424,10 +447,12 @@ mod tests_ {
 
     use abs_mptp::{
         messaging::{BodyInfo, TrMsgPrefix},
-        spec::{NumOrStr, access_method::AccessMethod},
+        spec::access_method::AccessMethod,
     };
+    use anylr::EitherOf;
 
     use super::*;
+    use crate::x_deps::anylr;
 
     /// 测试七种方法默认都不声明请求体。
     /// Test that all seven methods start with no declared request body.
@@ -468,7 +493,7 @@ mod tests_ {
         set_sized_header_(&mut prefix, 12usize, Global);
         assert_eq!(
             prefix.body_info(),
-            BodyInfo::FixedLength(NumOrStr::Num(12usize))
+            BodyInfo::FixedLength(EitherOf::Left(12usize))
         );
     }
 

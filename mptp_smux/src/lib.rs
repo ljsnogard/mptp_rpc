@@ -98,17 +98,15 @@ pub const K_DEFAULT_SERVING_DOCK: u8 = 0x80;
 ///
 /// 这不是稳定的公共 API 面；下游需要时优先使用具体模块。
 pub mod x_deps {
-    pub use abs_buff;
-    pub use abs_buff::x_deps::{abs_cancel, anylr, funty, gen_mcf2};
-    pub use abs_mptp;
-    pub use abs_mptp::x_deps::abs_smux;
-    pub use abs_smux::x_deps::abs_mm;
     pub use bumplist_alloc;
     pub use mm_ptr;
     pub use mptp_wire;
     // 兼容旧的 `mptp_smux::x_deps::{abs_denco, denco_macro, mp_denco}` 路径；
     // 实际依赖由 `mptp_wire` 持有，本 crate 不直接依赖 denco。
-    pub use mptp_wire::x_deps::{abs_denco, mp_denco};
+    pub use mptp_wire::x_deps::{
+        abs_buff, abs_cancel, abs_denco, abs_mm, abs_mptp, abs_smux, abs_str,
+        anylr, gen_mcf2, mp_denco,
+    };
 }
 
 #[cfg(test)]
@@ -116,6 +114,7 @@ mod tests_ {
     use alloc::alloc::Global;
 
     use abs_mptp::spec::access_method::AccessMethod;
+    use crate::x_deps::abs_mptp;
 
     /// 测试 `mptp_smux::messaging` 兼容别名仍导出 `mptp_wire` 的同一批类型。
     /// Test that the `mptp_smux::messaging` compatibility alias still exposes the same

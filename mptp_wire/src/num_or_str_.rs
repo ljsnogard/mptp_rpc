@@ -7,9 +7,9 @@
 //! 对 `abs_str::String<A>` 的实例直接实现 `abs_mptp::spec::TrNumOrStr`。
 //!
 //! 头键的 MessagePack 表示为「数字写整数、字符串写字符串」，不写变体标签。
-//! 编码由 [`crate::wire_`] 按变体直接写 MP 整数 / 字符串；解码由
-//! [`crate::mp_frame_`] 的 `KeyParser` 用 denco 的 `NeedValueOneOf` 按首 tag
-//! 收敛。本类型只描述「键是这两种之一」。
+//! 编码由 map 子机经 [`TrMapKey::key_ref`] 直接写 MP 整数 / 字符串；解码由本
+//! 模块的 `HeaderKeyDecoder` 用 denco 的 `NeedValueOneOf` 按首 tag 收敛。
+//! 本类型只描述「键是这两种之一」。
 //!
 //! # `num_or_str_`: the u16-specialised numeric-or-string key
 //!
@@ -26,8 +26,15 @@ use core::{
     hash::{Hash, Hasher},
 };
 
-use abs_mptp::spec::{NumOrStr as AbsNumOrStr, StdHeaderKey, TrNumOrStr as AbsTrNumOrStr};
-use abs_str::{TrStringView, str_alloc::String as AllocString};
+use abs_denco::{
+    TrDecode, TrDecodeCtx,
+    message::{
+        AllocProvider, DecodeAction, TagWidth, TokenEvent, TokenKind, TokenKindMask, TrMapKey,
+        TrMessageDecoder, TrMessageError, ValueRef,
+    },
+};
+use abs_mptp::spec::{StdHeaderKey, TrNumOrStr};
+use abs_str::{TrStringView, str_alloc::String};
 
 /// 一个头键：要么是协议规定的 `u16` 数字，要么是使用者给出的字符串。
 ///
@@ -49,7 +56,10 @@ use abs_str::{TrStringView, str_alloc::String as AllocString};
 /// ```
 ///
 /// A header key: either the protocol's `u16` number or a string view `S`.
-pub enum U16OrStr<S: TrStringView<str>> {
+pub enum U16OrStr<S>
+where
+    S: TrStringView<str>,
+{
     /// 数字形态。
     U16(u16),
 
@@ -57,9 +67,87 @@ pub enum U16OrStr<S: TrStringView<str>> {
     Str(S),
 }
 
-impl<S: TrStringView<str>> Clone for U16OrStr<S>
+/// 头键解码机：token 层已把 `uint16 | str` 收敛成单个 `Value` 事件。
+///
+/// `U16OrStr<S>` 的 `S` 是泛型字符串载荷，derive 只能按「泛型委托」处理
+/// （要求 `S: TrDecode`，且 enum 退回 tagged 表示）；但头键在 MP 上是**无
+/// tag** 的 `uint16 | str`。因此对头表实际使用的 `String<A>` 手写 tagless key
+/// 子机：`start()` 声明候选 kind，`on_event()` 直接消费一个叶子 `Value`。
+struct HeaderKeyDecoder<A: Allocator> {
+    alloc_: A,
+    got_: Option<U16OrStr<String<A>>>,
+}
+
+impl<A: Allocator + Clone> TrMessageDecoder for HeaderKeyDecoder<A> {
+    type Output = U16OrStr<String<A>>;
+
+    const TAG_WIDTH: TagWidth = TagWidth::U16;
+
+    fn start(&self) -> DecodeAction {
+        DecodeAction::NeedValueOneOf {
+            kinds: TokenKindMask::U16.union(TokenKindMask::STRING),
+        }
+    }
+
+    fn on_event(&mut self, event: TokenEvent<'_>) -> Result<DecodeAction, TrMessageError> {
+        match event {
+            TokenEvent::Value {
+                kind: TokenKind::U16,
+                value: ValueRef::U16(value),
+            } => {
+                self.got_ = Some(U16OrStr::U16(value));
+                Result::Ok(DecodeAction::Done)
+            }
+            TokenEvent::Value {
+                kind: TokenKind::String,
+                value: ValueRef::String(text),
+            } => {
+                self.got_ = Some(U16OrStr::Str(String::from_str_in(
+                    text,
+                    self.alloc_.clone(),
+                )));
+                Result::Ok(DecodeAction::Done)
+            }
+            _ => Result::Err(TrMessageError::WrongType),
+        }
+    }
+
+    fn finish(self) -> Result<Self::Output, Self> {
+        match self.got_ {
+            Option::Some(key) => Result::Ok(key),
+            Option::None => Result::Err(self),
+        }
+    }
+}
+
+impl<A: Allocator + Clone> TrDecode for U16OrStr<String<A>> {
+    type Alloc = A;
+
+    fn decoder_with_ctx<C>(ctx: C) -> impl TrMessageDecoder<Output = Self>
+    where
+        C: TrDecodeCtx<Alloc = Self::Alloc>,
+    {
+        HeaderKeyDecoder {
+            alloc_: ctx.provider().alloc(),
+            got_: Option::None,
+        }
+    }
+}
+
+impl<A: Allocator + Clone> TrMapKey for U16OrStr<String<A>> {
+    const KINDS: TokenKindMask = TokenKindMask::U16.union(TokenKindMask::STRING);
+
+    fn key_ref(&self) -> (TokenKind, ValueRef<'_>) {
+        match self {
+            U16OrStr::U16(num) => (TokenKind::U16, ValueRef::U16(*num)),
+            U16OrStr::Str(text) => (TokenKind::String, ValueRef::String(text)),
+        }
+    }
+}
+
+impl<S> Clone for U16OrStr<S>
 where
-    S: Clone,
+    S: TrStringView<str> + Clone,
 {
     fn clone(&self) -> Self {
         match self {
@@ -69,47 +157,47 @@ where
     }
 }
 
-impl<S: TrStringView<str>> PartialEq for U16OrStr<S>
+impl<S> PartialEq for U16OrStr<S>
 where
-    S: Borrow<str>,
+    S: TrStringView<str> + PartialEq,
 {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (U16OrStr::U16(left), U16OrStr::U16(right)) => left == right,
-            (U16OrStr::Str(left), U16OrStr::Str(right)) => left.borrow() == right.borrow(),
+            (U16OrStr::Str(left), U16OrStr::Str(right)) => left.eq(right),
             _ => false,
         }
     }
 }
 
-impl<S: TrStringView<str>> Eq for U16OrStr<S> where S: Borrow<str> {}
+impl<S> Eq for U16OrStr<S> where S: TrStringView<str> + Eq {}
 
-impl<S: TrStringView<str>> PartialOrd for U16OrStr<S>
+impl<S> PartialOrd for U16OrStr<S>
 where
-    S: Borrow<str>,
+    S: TrStringView<str> + Ord,
 {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Option::Some(Ord::cmp(self, other))
+        Option::Some(self.cmp(other))
     }
 }
 
 impl<S: TrStringView<str>> Ord for U16OrStr<S>
 where
-    S: Borrow<str>,
+    S: TrStringView<str> + Ord,
 {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (U16OrStr::U16(left), U16OrStr::U16(right)) => left.cmp(right),
+            (U16OrStr::Str(left), U16OrStr::Str(right)) => left.cmp(right),
             (U16OrStr::U16(_), U16OrStr::Str(_)) => Ordering::Less,
             (U16OrStr::Str(_), U16OrStr::U16(_)) => Ordering::Greater,
-            (U16OrStr::Str(left), U16OrStr::Str(right)) => left.borrow().cmp(right.borrow()),
         }
     }
 }
 
-impl<S: TrStringView<str>> Hash for U16OrStr<S>
+impl<S> Hash for U16OrStr<S>
 where
-    S: Borrow<str>,
+    S: TrStringView<str> + Hash,
 {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
@@ -119,25 +207,28 @@ where
             }
             U16OrStr::Str(text) => {
                 1u8.hash(state);
-                text.borrow().hash(state);
+                text.hash(state);
             }
         }
     }
 }
 
-impl<S: TrStringView<str>> fmt::Debug for U16OrStr<S>
+impl<S> fmt::Debug for U16OrStr<S>
 where
-    S: Borrow<str>,
+    S: TrStringView<str> + fmt::Debug,
 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            U16OrStr::U16(num) => formatter.debug_tuple("U16").field(num).finish(),
-            U16OrStr::Str(text) => formatter.debug_tuple("Str").field(&text.borrow()).finish(),
+            U16OrStr::U16(num) => f.debug_tuple("U16").field(num).finish(),
+            U16OrStr::Str(text) => f.debug_tuple("Str").field(&text.borrow()).finish(),
         }
     }
 }
 
-impl<S: TrStringView<str>> U16OrStr<S> {
+impl<S: TrStringView<str>> U16OrStr<S>
+where
+    S: TrStringView<str>,
+{
     /// 由裸 `u16` 构造数字形态（不校验它是否是标准键）。
     ///
     /// Build the numeric form from a bare `u16` without checking its standard meaning.
@@ -168,12 +259,12 @@ impl<S: TrStringView<str>> U16OrStr<S> {
     }
 }
 
-impl<A: Allocator + Clone> U16OrStr<AllocString<A>> {
+impl<A: Allocator + Clone> U16OrStr<String<A>> {
     /// 由一段文本与 allocator 构造字符串形态。
     ///
     /// Build the textual form from a string slice and an allocator instance.
     pub fn from_text(text: &str, alloc: A) -> Self {
-        U16OrStr::Str(AllocString::from_str_in(text, alloc))
+        U16OrStr::Str(String::from_str_in(text, alloc))
     }
 
     /// 把本键复制到另一个 allocator 上；数字形态不需要分配，字符串形态重新分配。
@@ -191,7 +282,7 @@ impl<A: Allocator + Clone> U16OrStr<AllocString<A>> {
     /// let same = key.realloc_in(&Global);
     /// assert_eq!(same, U16OrStr::from_text("x-custom", &Global));
     /// ```
-    pub fn realloc_in<B: Allocator + Clone>(&self, alloc: B) -> U16OrStr<AllocString<B>> {
+    pub fn realloc_in<B: Allocator + Clone>(&self, alloc: B) -> U16OrStr<String<B>> {
         match self {
             U16OrStr::U16(num) => U16OrStr::U16(*num),
             U16OrStr::Str(text) => U16OrStr::from_text(text, alloc),
@@ -199,15 +290,21 @@ impl<A: Allocator + Clone> U16OrStr<AllocString<A>> {
     }
 }
 
-impl<A: Allocator> AbsTrNumOrStr for U16OrStr<AllocString<A>> {
+impl<A: Allocator> TrNumOrStr for U16OrStr<String<A>> {
     type NumType = u16;
+    type StrType = String<A>;
 
-    type StrType = AllocString<A>;
-
-    fn into(self) -> AbsNumOrStr<Self::NumType, Self::StrType> {
+    fn try_as_num(&self) -> Result<&Self::NumType, &str> {
         match self {
-            U16OrStr::U16(num) => AbsNumOrStr::Num(num),
-            U16OrStr::Str(text) => AbsNumOrStr::Str(text),
+            U16OrStr::U16(num) => Result::Ok(num),
+            U16OrStr::Str(text) => Result::Err(text.as_str()),
+        }
+    }
+
+    fn try_as_str(&self) -> Result<&str, &Self::NumType> {
+        match self {
+            U16OrStr::Str(text) => Result::Ok(text.as_str()),
+            U16OrStr::U16(num) => Result::Err(num),
         }
     }
 
@@ -226,13 +323,19 @@ impl<A: Allocator> AbsTrNumOrStr for U16OrStr<AllocString<A>> {
     }
 }
 
-impl<S: TrStringView<str>> From<u16> for U16OrStr<S> {
+impl<S> From<u16> for U16OrStr<S>
+where
+    S: TrStringView<str>,
+{
     fn from(value: u16) -> Self {
         U16OrStr::U16(value)
     }
 }
 
-impl<S: TrStringView<str>> From<StdHeaderKey> for U16OrStr<S> {
+impl<S> From<StdHeaderKey> for U16OrStr<S>
+where
+    S: TrStringView<str>,
+{
     fn from(value: StdHeaderKey) -> Self {
         U16OrStr::U16(u16::from(value))
     }
@@ -244,26 +347,6 @@ mod tests_ {
 
     use super::*;
 
-    /// 测试 `U16OrStr` 实现 `abs_mptp` 的 `TrNumOrStr` 契约。
-    /// Test that `U16OrStr` implements `abs_mptp`'s `TrNumOrStr` contract.
-    ///
-    /// - 手段：把 `U16(0xA1)` 与 `Str("x")` 分别转成 `abs_mptp` 的 `NumOrStr` 再匹配。
-    /// - 判断：数字键仍是数字，字符串键仍是字符串。
-    ///
-    /// - Means: convert `U16(0xA1)` and `Str("x")` into `abs_mptp`'s `NumOrStr` and match.
-    /// - Verdict: the numeric key stays numeric and the string key stays textual.
-    #[test]
-    fn bridges_abs_mptp_trait_() {
-        let num: U16OrStr<AllocString<Global>> = U16OrStr::U16(0xA1u16);
-        assert!(matches!(
-            AbsTrNumOrStr::into(num),
-            AbsNumOrStr::Num(0xA1u16)
-        ));
-
-        let text = U16OrStr::from_text("x", Global);
-        assert!(matches!(AbsTrNumOrStr::into(text), AbsNumOrStr::Str(_)));
-    }
-
     /// 测试标准键可以直接转换成 `U16OrStr` 的数字形态。
     /// Test that a standard key converts directly into `U16OrStr`'s numeric form.
     ///
@@ -274,7 +357,7 @@ mod tests_ {
     /// - Verdict: it yields `U16(u16::from(StdHeaderKey::Body_Size))`.
     #[test]
     fn converts_std_key_() {
-        let key = U16OrStr::<AllocString<Global>>::from(StdHeaderKey::Body_Size);
+        let key = U16OrStr::<String<Global>>::from(StdHeaderKey::Body_Size);
         assert_eq!(key, U16OrStr::U16(u16::from(StdHeaderKey::Body_Size)));
     }
 

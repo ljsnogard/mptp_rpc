@@ -18,25 +18,20 @@
 // `MuxCfg` 也在其中：工厂实现者要写 `type Ctx<'a> = ClientPrepCtx<'a, MuxCfg<MyCfg>>`，
 // 拿不到它就写不出那个 GAT。
 use alloc::alloc::Global;
-use core::alloc::Allocator;
+use core::alloc::AllocatorClone;
 
 pub use abs_mptp::client::config::{
     ChannelHandle, ChannelListener, ChannelRx, ChannelTx, Dock, DockBinding, MuxCfg, MuxConn,
     TrConfig as TrMptpClientConfig,
 };
+use bumplist_alloc::BumpListAlloc;
 
 use super::prep_ctx_::ClientPrepCtx;
 use crate::{
-    BumpListAlloc,
-    messaging::{RequestPrefix, ResponsePrefix},
+    messaging::ResponsePrefix,
     ring_prepare_::TrPrepFactory,
+    x_deps::abs_mptp,
 };
-
-/// 本 crate 的请求前缀：location / 头表由 per-request arena 分配。
-///
-/// `A` 是 arena 的底层分配器。前缀类型本身不借用任何生命周期：arena 句柄
-/// （`BumpListAlloc<A>`）由前缀 / 会话按值持有，谁最后一个 drop 谁释放页。
-pub type ReqPrefix<A = Global> = RequestPrefix<BumpListAlloc<A>>;
 
 /// 本 crate 的回复前缀：头表由同一个 per-request arena 分配。
 pub type RespPrefix<A = Global> = ResponsePrefix<BumpListAlloc<A>>;
@@ -52,11 +47,8 @@ pub trait TrConfig<A = Global>
 where
     Self: 'static
         + Sized
-        + for<'a> TrMptpClientConfig<
-            ReqPrefix<'a> = RequestPrefix<BumpListAlloc<A>>,
-            RespPrefix<'a> = ResponsePrefix<BumpListAlloc<A>>,
-        >,
-    A: Allocator + Send,
+        + for<'a> TrMptpClientConfig<RespPrefix<'a> = ResponsePrefix<A>>,
+    A: AllocatorClone + Send,
 {
     /// 默认的 ring 准备**工厂类型**。
     ///

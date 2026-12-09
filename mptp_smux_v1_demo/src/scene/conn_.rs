@@ -13,12 +13,12 @@ use std::{net::SocketAddr, time::Duration};
 use anyhow::{Result, anyhow};
 use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use compio::net::TcpStream;
-use smux_v1::{
+use smux_core::{
     connection::{DefaultConnCfg, MuxConnection},
     flow_ctrl::DefaultPolicy,
     metrics::NoMetrics,
     handshake::{
-        agent::{AcceptAllEntries, HandshakeAgent},
+        agent::{self, AcceptAllEntries, HandshakeAgent},
         opts::BasicOpts,
     },
 };
@@ -94,7 +94,7 @@ pub async fn accept_conn_async_(stream: TcpStream) -> Result<Conn> {
 /// `ScopeHost` 只对**裸名** `Runtime` 实现——工作区 feature 并集把它切到 tokio 时，
 /// `CompioRuntime` 拿不到它。`new_with_rt` 只要求一个 `TrLocalScope`，正好绕开这条
 /// 全局选择。
-fn build_conn_(delivery: smux_v1::handshake::agent::HandshakeDelivery<Tx, Rx>) -> Result<Conn> {
+fn build_conn_(delivery: agent::HandshakeDelivery<Tx, Rx>) -> Result<Conn> {
     let rt = compio_rt_();
     let scope = rt.local_scope();
     let (delivery, config) = DefaultConnCfg::<

@@ -8,9 +8,8 @@ members = [
     "mptp_smux",
     "mptp_wire",
     "rpc_core_v1",
-    "rpc_svc_macro",
-
-    "mptp_smux_v1_demo",
+    # "rpc_svc_macro",
+    # "mptp_smux_v1_demo",
 ]
 
 [workspace.package]
@@ -41,4 +40,3 @@ abs_buff = { path = "../buffex.rs/abs_buff" }
 buffex = { path = "../buffex.rs/buffex" }
 buffex_tokio_adapt = { path = "../buffex.rs/buffex_tokio_adapt" }
 buffex_compio_adapt = { path = "../buffex.rs/buffex_compio_adapt" }
-

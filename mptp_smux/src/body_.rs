@@ -30,8 +30,9 @@ use abs_buff::{
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
 #[cfg(feature = "client")]
 use abs_mptp::spec::access_method::AccessMethod;
-use abs_mptp::{messaging::BodyInfo, spec::NumOrStr};
-use anylr::{SomeOf, some_of::SomeLR};
+
+use abs_mptp::messaging::BodyInfo;
+use anylr::{EitherOf, SomeOf, some_of::SomeLR};
 use mptp_wire::{
     chunked::{ChunkedReadAsync, ChunkedReadError, ChunkedReadFuture, ChunkedReader},
     limited::{
@@ -41,7 +42,7 @@ use mptp_wire::{
 
 use crate::{
     error_::ProtocolError,
-    x_deps::{abs_buff, abs_cancel, anylr},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, anylr},
 };
 
 /// 本条报文体的边界。
@@ -71,8 +72,8 @@ impl BodyPlan {
             BodyInfo::NilBody => Result::Ok(BodyPlan::Absent),
             BodyInfo::FixedLength(size) => {
                 let size_ = match size {
-                    NumOrStr::Num(size) => size,
-                    NumOrStr::Str(text) => text
+                    EitherOf::Left(size) => size,
+                    EitherOf::Right(text) => text
                         .trim()
                         .parse::<usize>()
                         .map_err(|_| ProtocolError::InvalidBodySize { text: text.into() })?,

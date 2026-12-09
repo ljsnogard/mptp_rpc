@@ -25,7 +25,7 @@ MPTP 的**传输无关线上格式**：前缀、头表、限长体与分块体�
 - 前缀是**多个连续的顶层 MessagePack 值**，不是单个 serde value；对整体结构体派生
   serde 会多写容器头；
 - 编解码直接面向 `abs_buff::TrBuffRead` / `TrBuffWrite`，读前缀时不越过体的第一个字节；
-- 每个 await 点都可以接取消令牌；`rmp-serde` 的主 API 是同步 `Read`/`Write`；
+- 每个 await 点都可以接取消令牌；
 - `mp_denco` 是 `no_std`，并支持 `abs_denco` 的 allocator / arena 体系。
 
 `rmp-serde` 只作为 dev-dependency 用于字节互操作 / 黄金测试，不进入运行时依赖；这与

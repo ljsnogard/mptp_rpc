@@ -313,8 +313,9 @@ pub trait TrNumOrStr {
     /// 字符串形态的类型。
     type StrType: Borrow<str>;
 
-    /// 转成两种形态的枚举。
-    fn into(self) -> NumOrStr<Self::NumType, Self::StrType>;
+    fn try_as_num(&self) -> Result<&Self::NumType, &str>;
+
+    fn try_as_str(&self) -> Result<&str, &Self::NumType>;
 
     /// 按数字取用；字符串形态原样返回。
     fn try_match_num(self) -> Result<Self::NumType, Self::StrType>;
@@ -352,7 +353,9 @@ pub trait TrNumOrObj {
     type ObjType: TrTypedEnvelope;
 
     /// 借成 `NumOrObj`；对象形态只借出其字节流，不复制存储。
-    fn as_num_or_obj(&self) -> NumOrObj<Self::NumType, &[u8]>;
+    fn try_as_num(&self) -> Result<&Self::NumType, &Self::ObjType>;
+
+    fn try_as_obj(&self) -> Result<&Self::ObjType, &Self::NumType>;
 
     /// 按数字取用；对象形态原样返回。
     fn try_match_num(self) -> Result<Self::NumType, Self::ObjType>;
@@ -386,22 +389,16 @@ pub trait TrTypedEnvelope {
     fn data(&self) -> &[u8];
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum NumOrStr<N, S>
-where
-    N: funty::Unsigned,
-    S: Borrow<str>,
-{
-    Num(N),
-    Str(S),
-}
-
 impl TrNumOrStr for StdHeaderKey {
     type NumType = u16;
     type StrType = &'static str;
 
-    fn into(self) -> NumOrStr<Self::NumType, Self::StrType> {
-        NumOrStr::Num(self.0)
+    fn try_as_num(&self) -> Result<&Self::NumType, &str> {
+        Result::Ok(&self.0)
+    }
+
+    fn try_as_str(&self) -> Result<&str, &Self::NumType> {
+        Result::Err(&self.0)
     }
 
     fn try_match_num(self) -> Result<Self::NumType, Self::StrType> {
@@ -417,8 +414,12 @@ impl TrNumOrStr for StdHeaderVal {
     type NumType = u16;
     type StrType = &'static str;
 
-    fn into(self) -> NumOrStr<Self::NumType, Self::StrType> {
-        NumOrStr::Num(self.0)
+    fn try_as_num(&self) -> Result<&Self::NumType, &str> {
+        Result::Ok(&self.0)
+    }
+
+    fn try_as_str(&self) -> Result<&str, &Self::NumType> {
+        Result::Err(&self.0)
     }
 
     fn try_match_num(self) -> Result<Self::NumType, Self::StrType> {
@@ -427,264 +428,5 @@ impl TrNumOrStr for StdHeaderVal {
 
     fn try_match_str(self) -> Result<Self::StrType, Self::NumType> {
         Result::Err(self.0)
-    }
-}
-
-impl<N, S> TrNumOrStr for NumOrStr<N, S>
-where
-    N: funty::Unsigned,
-    S: Borrow<str>,
-{
-    type NumType = N;
-    type StrType = S;
-
-    fn into(self) -> NumOrStr<Self::NumType, Self::StrType> {
-        self
-    }
-
-    fn try_match_num(self) -> Result<Self::NumType, Self::StrType> {
-        match self {
-            Self::Num(n) => Result::Ok(n),
-            Self::Str(s) => Result::Err(s),
-        }
-    }
-
-    fn try_match_str(self) -> Result<Self::StrType, Self::NumType> {
-        match self {
-            Self::Str(s) => Result::Ok(s),
-            Self::Num(n) => Result::Err(n),
-        }
-    }
-}
-
-/// 头值的两种形态：数字，或带类型标识的 MessagePack 字节流。
-///
-/// `B` 是字节流的存储形态（`&[u8]` / `Vec<u8>` / 带分配器的容器均可），因此同一枚举既
-/// 能表示借用的解码结果，也能表示拥有的构造结果。
-///
-/// # Examples
-///
-/// ```
-/// use abs_mptp::spec::{NumOrObj, ObjEnvelope};
-///
-/// let numeric: NumOrObj<u16, &[u8]> = NumOrObj::Num(0x20);
-/// let object: NumOrObj<u16, &[u8]> =
-///     NumOrObj::Obj(ObjEnvelope::new(7, &[0xC0][..]));
-///
-/// assert!(matches!(numeric, NumOrObj::Num(0x20)));
-/// assert!(matches!(object, NumOrObj::Obj(_)));
-/// ```
-///
-/// The two header-value forms: a number, or a type-tagged MessagePack byte stream.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum NumOrObj<N, B>
-where
-    N: funty::Unsigned,
-    B: Borrow<[u8]>,
-{
-    /// 数字形态。
-    Num(N),
-
-    /// 对象形态。
-    Obj(ObjEnvelope<B>),
-}
-
-impl<N, B> TrNumOrObj for NumOrObj<N, B>
-where
-    N: funty::Unsigned,
-    B: Borrow<[u8]>,
-{
-    type NumType = N;
-    type ObjType = ObjEnvelope<B>;
-
-    fn as_num_or_obj(&self) -> NumOrObj<Self::NumType, &[u8]> {
-        match self {
-            NumOrObj::Num(n) => NumOrObj::Num(*n),
-            NumOrObj::Obj(o) => NumOrObj::Obj(o.as_ref()),
-        }
-    }
-
-    fn try_match_num(self) -> Result<Self::NumType, Self::ObjType> {
-        match self {
-            NumOrObj::Num(n) => Result::Ok(n),
-            NumOrObj::Obj(e) => Result::Err(e),
-        }
-    }
-
-    fn try_match_obj(self) -> Result<Self::ObjType, Self::NumType> {
-        match self {
-            NumOrObj::Obj(o) => Result::Ok(o),
-            NumOrObj::Num(n) => Result::Err(n),
-        }
-    }
-}
-
-/// 一个带逻辑类型标识的 MessagePack 字节流。
-///
-/// 它是 [`NumOrObj::Obj`] 的载荷，只保存 `type_id` 与原始字节；MessagePack 的解释由拿到
-/// 它的上层（知道 `type_id` 对应哪个 Rust 类型的一方）完成。
-///
-/// # Examples
-///
-/// ```
-/// use abs_mptp::spec::{ObjEnvelope, TrTypedEnvelope};
-///
-/// let envelope = ObjEnvelope::new(9, &[0x01][..]);
-/// let borrowed: ObjEnvelope<&[u8]> = envelope.as_ref();
-/// assert_eq!(borrowed.type_id(), 9);
-/// assert_eq!(borrowed.data(), &[0x01][..]);
-/// ```
-///
-/// A MessagePack byte stream tagged with a logical type identifier.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ObjEnvelope<B>
-where
-    B: Borrow<[u8]>,
-{
-    /// 逻辑类型的 `u32` 指纹（`abs_denco` 的 `TrHasTypeId` 生成）。
-    type_: u32,
-
-    /// MessagePack 编码后的字节流。
-    data_: B,
-}
-
-impl<B> ObjEnvelope<B>
-where
-    B: Borrow<[u8]>,
-{
-    /// 由 `type_id` 与 MessagePack 字节流构造。
-    ///
-    /// Build an envelope from a logical `type_id` and a MessagePack byte stream.
-    pub const fn new(type_id: u32, data: B) -> Self {
-        ObjEnvelope {
-            type_: type_id,
-            data_: data,
-        }
-    }
-
-    /// 借用同一段字节流，产生 [`ObjEnvelope<&[u8]>`]。
-    ///
-    /// Borrow the same byte stream as an [`ObjEnvelope<&[u8]>`].
-    pub fn as_ref(&self) -> ObjEnvelope<&[u8]> {
-        ObjEnvelope {
-            type_: self.type_,
-            data_: self.data_.borrow(),
-        }
-    }
-
-    /// 拆出 `type_id` 与字节流存储。
-    ///
-    /// Split the envelope into its logical `type_id` and byte-stream storage.
-    pub fn into_parts(self) -> (u32, B) {
-        (self.type_, self.data_)
-    }
-
-    /// 逻辑类型的 `u32` 指纹。
-    ///
-    /// The logical `u32` type fingerprint.
-    pub const fn type_id(&self) -> u32 {
-        self.type_
-    }
-
-    /// MessagePack 编码后的字节流。
-    ///
-    /// The MessagePack-encoded byte stream.
-    pub fn data(&self) -> &[u8] {
-        self.data_.borrow()
-    }
-}
-
-impl<B> TrTypedEnvelope for ObjEnvelope<B>
-where
-    B: Borrow<[u8]>,
-{
-    fn type_id(&self) -> u32 {
-        self.type_
-    }
-
-    fn data(&self) -> &[u8] {
-        self.data_.borrow()
-    }
-}
-
-#[cfg(test)]
-mod tests_ {
-    //! 头值「数字或对象」表示的本地单元测试。
-    //!
-    //! Local unit tests for the numeric-or-object header-value representation.
-
-    use super::*;
-
-    /// 测试 `NumOrObj` 的两种形态分别匹配。
-    /// Test that `NumOrObj` matches each of its two forms on its own.
-    ///
-    /// - 手段：分别构造数字形态与对象形态，调用 `try_match_num` / `try_match_obj`。
-    /// - 判断：数字形态的 `try_match_num` 返回 `Ok(0x20)` 且 `try_match_obj` 返回 `Err`；
-    ///   对象形态相反，并保留 `type_id` 与字节流。
-    ///
-    /// - Means: build one numeric and one object value, then call `try_match_num` /
-    ///   `try_match_obj`.
-    /// - Verdict: the numeric form yields `Ok(0x20)` from `try_match_num` and `Err` from
-    ///   `try_match_obj`; the object form does the opposite and keeps its `type_id` and
-    ///   bytes.
-    #[test]
-    fn num_or_obj_matches_each_form_() {
-        let num: NumOrObj<u16, &[u8]> = NumOrObj::Num(0x20);
-        assert_eq!(num.try_match_num().ok(), Option::Some(0x20));
-        assert!(num.try_match_obj().is_err());
-
-        let obj: NumOrObj<u16, &[u8]> = NumOrObj::Obj(ObjEnvelope::new(7, &[0xC0]));
-        let envelope = obj
-            .try_match_obj()
-            .expect("对象形态应当匹配到 ObjEnvelope");
-        assert_eq!(envelope.type_id(), 7);
-        assert_eq!(envelope.data(), &[0xC0]);
-        assert!(obj.try_match_num().is_err());
-    }
-
-    /// 测试 `as_num_or_obj` 借出对象字节流而不是复制。
-    /// Test that `as_num_or_obj` lends the object bytes instead of copying them.
-    ///
-    /// - 手段：用栈上数组构造对象形态，调用 `as_num_or_obj` 并解构。
-    /// - 判断：借出的 `type_id` 与 `data` 与构造时一致，`data` 指向同一段字节。
-    ///
-    /// - Means: build the object form from a stack array and destructure the result of
-    ///   `as_num_or_obj`.
-    /// - Verdict: the borrowed `type_id` and `data` match the constructor inputs, and `data`
-    ///   points at the same byte sequence.
-    #[test]
-    fn as_num_or_obj_borrows_obj_data_() {
-        let bytes = [0x81, 0xA1, 0x78, 0x01];
-        let obj: NumOrObj<u16, &[u8]> = NumOrObj::Obj(ObjEnvelope::new(42, &bytes[..]));
-        match obj.as_num_or_obj() {
-            NumOrObj::Obj(envelope) => {
-                assert_eq!(envelope.type_id(), 42);
-                assert_eq!(envelope.data(), &bytes[..]);
-            }
-            NumOrObj::Num(_) => panic!("对象形态不应借成数字"),
-        }
-    }
-
-    /// 测试 `ObjEnvelope` 的构造、借用视图与拆分。
-    /// Test `ObjEnvelope` construction, borrowed view and splitting.
-    ///
-    /// - 手段：构造后先取 `as_ref`，再把原值 `into_parts`。
-    /// - 判断：借用视图与原值的 `type_id` / `data` 一致；拆分得到同一个 `type_id` 与
-    ///   字节流。
-    ///
-    /// - Means: construct an envelope, take `as_ref`, then consume the original with
-    ///   `into_parts`.
-    /// - Verdict: the borrowed view reports the same `type_id` / `data`; splitting yields
-    ///   the same `type_id` and byte stream.
-    #[test]
-    fn obj_envelope_borrows_and_splits_() {
-        let envelope = ObjEnvelope::new(5, &[1, 2][..]);
-        let borrowed = envelope.as_ref();
-        assert_eq!(borrowed.type_id(), 5);
-        assert_eq!(borrowed.data(), &[1, 2][..]);
-
-        let (type_id, data) = envelope.into_parts();
-        assert_eq!(type_id, 5);
-        assert_eq!(data, &[1, 2][..]);
     }
 }

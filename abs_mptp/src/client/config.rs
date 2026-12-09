@@ -18,16 +18,7 @@ pub trait TrConfig: 'static {
 
     type SharedConn: TrStrongShared<Item = Self::MuxConn>;
 
-    /// 本客户端发送的请求类型。
-    ///
-    /// 带生命周期：前缀里的 location / 头表可以借用 per-request arena。
-    type ReqPrefix<'f>: crate::messaging::TrRequestPrefix
-    where
-        Self: 'f;
-
-    type RespPrefix<'f>: crate::messaging::TrResponsePrefix
-    where
-        Self: 'f;
+    type RespPrefix<'f>: crate::messaging::TrResponsePrefix where Self: 'f;
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
@@ -60,5 +51,4 @@ pub type ChannelRx<TyClientCfg> =
 pub type ChannelListener<TyClientCfg> =
     <DockBinding<TyClientCfg> as TrDockBinding<MuxCfg<TyClientCfg>, u8>>::Listener;
 
-pub type ReqPrefix<'a, C> = <C as self::TrConfig>::ReqPrefix<'a>;
 pub type RespPrefix<'a, C> = <C as self::TrConfig>::RespPrefix<'a>;

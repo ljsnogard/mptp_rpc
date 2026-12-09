@@ -1,7 +1,7 @@
 use abs_cancel::TrMayCancel;
 
+use crate::{messaging::TrRequestPrefix, x_deps::abs_cancel};
 use super::{config as client_config, roundtrip_::TrRoundtripSession};
-use crate::x_deps::abs_cancel;
 
 /// MPTP 客户端。和 RPC 客户端不同，MPTP 客户端不对具体业务类型负责，只
 /// 负责完成 MPTP 协议层面的数据收发和消息解析，不参与任何 RPC 业务。
@@ -13,20 +13,23 @@ pub trait TrMptpClient {
     type Config: client_config::TrConfig;
 
     /// 一次请求对应的会话对象。
-    type Roundtrip<'f>: TrRoundtripSession<'f, Self::Config>
-    where
-        Self: 'f;
+    type Roundtrip<'f>: TrRoundtripSession<'f, Self::Config> where Self: 'f;
 
-    type ReqErr: core::error::Error;
+    type Err: core::error::Error;
 
     /// 建流并交出请求前缀的异步类型。
-    type RequestAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Self::Roundtrip<'f>, Self::ReqErr>>
+    type RequestAsync<'f, P>: TrMayCancel<'f, MayCancelOutput =
+        Result<Self::Roundtrip<'f>, Self::Err>>
     where
+        P: 'f + TrRequestPrefix,
         Self: 'f;
 
     /// 开一个 channel 然后向对端发送一个请求；成功时返回围绕该请求的会话对象。
-    fn request_roundtrip_async<'f>(
+    /// 此类会话通常最多只有一端保持长期发送数据，或者请求结束后就关闭子流。
+    fn request_roundtrip_async<'f, P>(
         &'f self,
-        prefix: client_config::ReqPrefix<'f, Self::Config>,
-    ) -> Self::RequestAsync<'f>;
+        prefix: P,
+    ) -> Self::RequestAsync<'f, P>
+    where
+        P: 'f + TrRequestPrefix;
 }

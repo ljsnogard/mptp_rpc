@@ -8,15 +8,16 @@
 //! The "prefix" is everything before the body: method/location (requests) or status
 //! (responses), plus the header map. This module only fixes the shape; the concrete types
 //! come from the user's `client` / `serving` configuration.
-
+use abs_smux::x_deps::anylr;
+use anylr::EitherOf;
 use funty::Fundamental as _;
 
 use crate::{
     spec::{
-        self, NumOrObj, NumOrStr, StdHeaderKey, StdHeaderVal, TrHeaders, TrNumOrObj,
+        self, StdHeaderKey, StdHeaderVal, TrHeaders, TrNumOrObj,
         access_method::AccessMethod,
     },
-    x_deps::funty,
+    x_deps::{abs_smux, funty},
 };
 
 /// 报文体按哪种方式传输。
@@ -26,7 +27,7 @@ use crate::{
 ///
 /// How a message body is transferred. The decision must be uniquely derivable from the
 /// message headers, so the receiver knows how to read the body before touching it.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug)]
 pub enum BodyInfo<'a> {
     /// 定长：体的总长已经写在头里（`Body_Size`），恰好这么多字节。
     ///
@@ -38,7 +39,7 @@ pub enum BodyInfo<'a> {
     /// [`TrMsgPrefix::body_info`] takes the numeric `Body_Size` and returns
     /// [`NumOrStr::Num`]; an implementation that overrides `body_info` and keeps the
     /// original text may return [`NumOrStr::Str`], so callers should accept both forms.
-    FixedLength(NumOrStr<usize, &'a str>),
+    FixedLength(EitherOf<usize, &'a str>),
 
     /// 分块：总长不写在头里，由「2 字节长度前缀 + 内容」的块序列给出。
     ///
@@ -51,6 +52,20 @@ pub enum BodyInfo<'a> {
     /// No body at all: not a single byte is sent or received.
     NilBody,
 }
+
+impl<'a> PartialEq for BodyInfo<'a> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::ChunkedData, Self::ChunkedData) => true,
+            (Self::NilBody, Self::NilBody) => true,
+            (Self::FixedLength(EitherOf::Left(lhs)), Self::FixedLength(EitherOf::Left(rhs))) => lhs.eq(rhs),
+            (Self::FixedLength(EitherOf::Right(lhs)), Self::FixedLength(EitherOf::Right(rhs))) => lhs.eq(rhs),
+            _ => false,
+        }
+    }
+}
+
+impl<'a> Eq for BodyInfo<'a> {}
 
 /// 请求与回复共有的前缀。
 ///
@@ -92,24 +107,24 @@ pub trait TrMsgPrefix {
         };
 
         if let Option::Some(value) = headers.try_get_std_header(StdHeaderKey::Body_Size) {
-            let size = match value.as_num_or_obj() {
-                NumOrObj::Num(num) => num.as_usize(),
-                NumOrObj::Obj(_) => return BodyInfo::NilBody,
+            let size = match value.try_as_num() {
+                Result::Ok(num) => num.as_usize(),
+                Result::Err(_) => return BodyInfo::NilBody,
             };
             return if size == 0 {
                 BodyInfo::NilBody
             } else {
-                BodyInfo::FixedLength(NumOrStr::Num(size))
+                BodyInfo::FixedLength(EitherOf::Left(size))
             };
         }
 
         if let Option::Some(value) = headers.try_get_std_header(StdHeaderKey::Body_Transfer) {
-            let chunked = match value.as_num_or_obj() {
-                NumOrObj::Num(num) => {
-                    let code: StdHeaderVal = num.into();
+            let chunked = match value.try_as_num() {
+                Result::Ok(num) => {
+                    let code: StdHeaderVal = (*num).into();
                     code == StdHeaderVal::Body_Transfer_Chunked
                 }
-                NumOrObj::Obj(_) => false,
+                Result::Err(_) => false,
             };
             if chunked {
                 return BodyInfo::ChunkedData;
