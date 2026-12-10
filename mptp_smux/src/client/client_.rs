@@ -146,14 +146,13 @@ where
         self.bump_.page_size()
     }
 
-    /// 克隆一个本客户端 bump 句柄。
+    /// 本客户端 bump 的借用句柄。
     ///
-    /// 返回**拥有**所有权的新句柄（只增加引用计数，不申请 Page）：请求前缀与
-    /// [`MptpSession`] 各持一份，谁最后一个 drop 谁释放页。返回克隆而不是引用，
-    /// 是因为请求前缀 / 头表把 allocator 作为类型参数带在身上，不能借 `&self`
-    /// 的生命周期。
-    pub fn bump(&self) -> B {
-        self.bump_.clone()
+    /// `&B` 实现 `AllocatorClone`（`Allocator` 的共享借用实现），因此可以直接拿它
+    /// 作为前缀 / 头表的 allocator，生命周期跟随客户端；需要一份拥有所有权的句柄时
+    /// 由调用者自行 `clone()`（只增加引用计数，不申请 Page）。
+    pub fn bump(&self) -> &B {
+        &self.bump_
     }
 
     /// 统一入口：显式方法 + 位置。
@@ -162,7 +161,9 @@ where
         method: AccessMethod,
         location: &str,
     ) -> RequestBuilder<'a, C, NilBody, NoSuffix, B> {
-        let alloc = self.bump();
+        // builder / session 需要拥有自己的句柄，因此这里显式克隆一份；公开的
+        // `bump()` 仍然只借出 `&B`。
+        let alloc = self.bump_.clone();
         let prefix = messaging::RequestPrefix::new_in(method, location, alloc.clone());
         RequestBuilder::new_(self, prefix, alloc)
     }
@@ -235,7 +236,7 @@ where
         &'a self,
         prefix: messaging::RequestPrefix<B>,
     ) -> RequestBuilder<'a, C, NilBody, NoSuffix, B> {
-        let alloc = self.bump();
+        let alloc = self.bump_.clone();
         RequestBuilder::new_(self, prefix, alloc)
     }
 
@@ -252,7 +253,7 @@ where
         dock: Dock<C>,
         prefix: R,
         alloc: B,
-    ) -> ClientRequestToDockAsync<'f, 'f, C, B, R>
+    ) -> ClientRequestToDockAsync<'f, 'f, C, R, B>
     where
         C: 'f,
         R: TrRequestPrefix,
@@ -271,7 +272,7 @@ where
         prefix: R,
         alloc: B,
         prepare: P,
-    ) -> ClientRequestToDockWithPrepAsync<'f, 'f, C, B, R, P, TyBuff>
+    ) -> ClientRequestToDockWithPrepAsync<'f, 'f, C, R, P, TyBuff, B>
     where
         C: 'f,
         R: TrRequestPrefix,
@@ -292,14 +293,14 @@ where
 {
     type Config = C;
 
-    type Roundtrip<'f, R> = MptpSession<C, A, R>
+    type Roundtrip<'f, R> = MptpSession<C, R, A>
     where
         R: 'f + TrRequestPrefix,
         Self: 'f;
 
     type Err = ClientError;
 
-    type RequestAsync<'f, P> = SendClientRequestAsync<'f, 'f, C, A, P>
+    type RequestAsync<'f, P> = SendClientRequestAsync<'f, 'f, C, P, A>
     where
         P: 'f + TrRequestPrefix,
         Self: 'f;
@@ -374,13 +375,13 @@ where
 /// 建流的后两步：最终裁决（交出准备器）→ 写出请求前缀 → 包成 [`Session`]。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(AcceptSend, pub(crate), new(pub(super)))]
-async fn accept_send_async_<'h, C, R, A, P, B, K>(
+async fn accept_send_async_<'h, C, R, P, B, A, K>(
     handle: &'h mut ChannelHandle<C>,
     req_prefix: R,
     alloc: A,
     prepare: P,
     cancel: K,
-) -> Result<MptpSession<C, A, R>, ClientError>
+) -> Result<MptpSession<C, R, A>, ClientError>
 where
     C: 'h + TrConfig<A>,
     R: 'h + TrRequestPrefix,
@@ -422,11 +423,11 @@ where
 /// 缺省路径的 step 函数：目标垛口取配置声明的默认服务垛口。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SendClientRequest, pub, new(pub(crate)))]
-async fn client_request_async_<'f, C, A, P, K>(
+async fn client_request_async_<'f, C, P, A, K>(
     client: &'f MptpClient<C, A>,
     prefix: P,
     cancel: K,
-) -> Result<MptpSession<C, A, P>, ClientError>
+) -> Result<MptpSession<C, P, A>, ClientError>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -434,20 +435,20 @@ where
     K: TrCancellationToken,
 {
     let dock = C::default_serving_dock();
-    let alloc = client.bump();
+    let alloc = client.bump_.clone();
     client_request_to_dock_async_(client, dock, prefix, alloc, cancel).await
 }
 
 /// 指定垛口路径的 step 函数：ring 内存由配置声明的默认工厂按环境生产。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ClientRequestToDock, pub, new(pub(crate)))]
-async fn client_request_to_dock_async_<'f, C, A, P, K>(
+async fn client_request_to_dock_async_<'f, C, P, A, K>(
     client: &'f MptpClient<C, A>,
     dock: Dock<C>,
     prefix: P,
     alloc: A,
     cancel: K,
-) -> Result<MptpSession<C, A, P>, ClientError>
+) -> Result<MptpSession<C, P, A>, ClientError>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -479,14 +480,14 @@ where
 /// 覆盖路径的 step 函数：ring 内存由调用者当场交出，因此这里不构造环境、也不碰工厂。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ClientRequestToDockWithPrep, pub, new(pub(crate)))]
-async fn client_request_to_dock_with_prep_async_<'f, C, A, R, P, B, K>(
+async fn client_request_to_dock_with_prep_async_<'f, C, R, P, B, A, K>(
     client: &'f MptpClient<C, A>,
     dock: Dock<C>,
     prefix: R,
     alloc: A,
     prepare: P,
     cancel: K,
-) -> Result<MptpSession<C, A, R>, ClientError>
+) -> Result<MptpSession<C, R, A>, ClientError>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,

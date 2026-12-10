@@ -425,7 +425,7 @@ where
     }
 
     /// 定长回复体：自动写 `Body_Size`。
-    pub fn sized_async<R>(self, body: &'b mut R, size: usize) -> ResponseSizedAsync<'b, 'b, C, B, R>
+    pub fn sized_async<R>(self, body: &'b mut R, size: usize) -> ResponseSizedAsync<'b, 'b, C, R, B>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -434,7 +434,7 @@ where
     }
 
     /// 分块回复体：自动写 `Body_Transfer: Chunked`。
-    pub fn chunked_async<R>(self, body: &'b mut R) -> ResponseChunkedAsync<'b, 'b, C, B, R>
+    pub fn chunked_async<R>(self, body: &'b mut R) -> ResponseChunkedAsync<'b, 'b, C, R, B>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -443,7 +443,7 @@ where
     }
 
     /// 回复前缀之后的裸后缀流。
-    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseSuffixAsync<'b, 'b, C, B, R>
+    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseSuffixAsync<'b, 'b, C, R, B>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -496,7 +496,7 @@ where
     /// 在已经写出的回复体之后追加裸后缀流。
     ///
     /// `Head` / `Drop` 会被拒绝：这两个方法按协议没有后缀流。
-    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseWriterSuffixAsync<'b, 'b, C, B, R>
+    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseWriterSuffixAsync<'b, 'b, C, R, B>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -508,7 +508,7 @@ where
 /// [`ResponseBodyWriter::suffix_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseWriterSuffix, pub, new(pub(crate)))]
-async fn response_writer_suffix_async_<'f, C, B, R, K>(
+async fn response_writer_suffix_async_<'f, C, R, B, K>(
     writer: ResponseBodyWriter<'f, C, B>,
     suffix: &'f mut R,
     cancel: K,
@@ -598,7 +598,7 @@ where
 /// 定长回复体的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSized, pub, new(pub(crate)))]
-async fn response_sized_async_<'f, C, B, R, K>(
+async fn response_sized_async_<'f, C, R, B, K>(
     builder: ResponseBuilder<'f, C, B>,
     body: &'f mut R,
     size: usize,
@@ -644,7 +644,7 @@ where
 /// 分块回复体的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseChunked, pub, new(pub(crate)))]
-async fn response_chunked_async_<'f, C, B, R, K>(
+async fn response_chunked_async_<'f, C, R, B, K>(
     builder: ResponseBuilder<'f, C, B>,
     body: &'f mut R,
     cancel: K,
@@ -692,7 +692,7 @@ where
 /// 回复后缀流的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSuffix, pub, new(pub(crate)))]
-async fn response_suffix_async_<'f, C, B, R, K>(
+async fn response_suffix_async_<'f, C, R, B, K>(
     builder: ResponseBuilder<'f, C, B>,
     suffix: &'f mut R,
     cancel: K,
@@ -790,7 +790,7 @@ where
     pub fn write_chunks_async<'f, R>(
         &'f mut self,
         src: &'f mut R,
-    ) -> SuffixWriteChunksAsync<'f, 'b, 'f, C, B, R>
+    ) -> SuffixWriteChunksAsync<'f, 'b, 'f, C, R, B>
     where
         'b: 'f,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -975,7 +975,7 @@ where
 /// [`SuffixStream::write_chunks_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SuffixWriteChunks, pub, new(pub(crate)))]
-async fn suffix_write_chunks_async_<'f, 'b, C, B, R, K>(
+async fn suffix_write_chunks_async_<'f, 'b, C, R, B, K>(
     stream: &'f mut SuffixStream<'b, C, B>,
     src: &'f mut R,
     cancel: K,

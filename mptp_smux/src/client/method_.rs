@@ -286,11 +286,11 @@ where
     /// 前缀、方法糖写下的体声明与目标垛口在这里交给客户端实现；建流、写前缀之后，
     /// 本 builder 的 per-request arena 与请求体 / 后缀流源一并交给 [`MptpSession`]，
     /// 由会话按协议顺序驱动——builder 不参与体的搬运。
-    pub fn send_async(self) -> SendRequestAsync<'f, 'f, C, A, B, S>
+    pub fn send_async(self) -> SendRequestAsync<'f, 'f, C, B, S, A>
     where
         C: 'f,
-        B: TrBodySend<C, A, RequestPrefix<A>> + 'f,
-        S: TrSuffixSend<C, A, RequestPrefix<A>> + 'f,
+        B: TrBodySend<C, RequestPrefix<A>, A> + 'f,
+        S: TrSuffixSend<C, RequestPrefix<A>, A> + 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         SendRequestAsync::new(self)
@@ -299,7 +299,7 @@ where
     /// 拆出 builder 的全部部件；供会话侧驱动一次请求。
     ///
     /// `alloc_` 是前缀与头表用的 per-request arena，随请求一起交给会话。
-    pub(crate) fn into_parts_(self) -> BuilderParts<'f, C, A, B, S> {
+    pub(crate) fn into_parts_(self) -> BuilderParts<'f, C, B, S, A> {
         BuilderParts {
             client_: self.client_,
             alloc_: self.alloc_,
@@ -314,7 +314,7 @@ where
 /// [`RequestBuilder::into_parts_`] 交出的全部部件。
 ///
 /// 会话侧拿它完成「写前缀 → 发体 → 发后缀 → 读回复前缀」；`alloc_` 随请求进入会话。
-pub(crate) struct BuilderParts<'a, C, A, B, S>
+pub(crate) struct BuilderParts<'a, C, B, S, A>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -339,20 +339,20 @@ where
 }
 
 /// 一次请求的回复。
-pub struct Response<C, B = DefaultBump, P = RequestPrefix<B>>
+pub struct Response<C, P = RequestPrefix<DefaultBump>, B = DefaultBump>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     P: abs_mptp::messaging::TrRequestPrefix,
 {
     /// 会话；回复体 / 后缀流从它读。
-    session_: MptpSession<C, B, P>,
+    session_: MptpSession<C, P, B>,
 
     /// 回复前缀。
     prefix_: ResponsePrefix<B>,
 }
 
-impl<C, B, P> Response<C, B, P>
+impl<C, P, B> Response<C, P, B>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -374,7 +374,7 @@ where
     }
 
     /// 取回复体的读视图。
-    pub fn body_async<'f>(&'f mut self) -> ResponseBodyAsync<'f, 'f, C, B, P>
+    pub fn body_async<'f>(&'f mut self) -> ResponseBodyAsync<'f, 'f, C, P, B>
     where
         C: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -383,7 +383,7 @@ where
     }
 
     /// 取回复后缀流的读视图。
-    pub fn suffix_async<'f>(&'f mut self) -> ResponseSuffixAsync<'f, 'f, C, B, P>
+    pub fn suffix_async<'f>(&'f mut self) -> ResponseSuffixAsync<'f, 'f, C, P, B>
     where
         C: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -392,7 +392,7 @@ where
     }
 
     /// 拿回会话，自己按旧原语驱动。
-    pub fn into_session(self) -> MptpSession<C, B, P> {
+    pub fn into_session(self) -> MptpSession<C, P, B> {
         self.session_
     }
 
@@ -400,7 +400,7 @@ where
     ///
     /// 这是 typed Pull 的入口：消费 `Response` 后返回的 reader 不再借用会话，
     /// 因此可以直接被 `rpc_core_v1` 的类型化 flux 拥有。
-    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, B, P>
+    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, P, B>
     where
         C: 'f,
     {
@@ -409,7 +409,7 @@ where
 
     /// 由两半构造回复；供 crate 内的后缀写端在 `finish` 后组装。
     pub(crate) const fn from_parts_(
-        session: MptpSession<C, B, P>,
+        session: MptpSession<C, P, B>,
         prefix: ResponsePrefix<B>,
     ) -> Self {
         Response {
@@ -422,8 +422,8 @@ where
 /// [`Response::body_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseBody, pub, new(pub(crate)))]
-async fn response_body_async_<'f, C, B, P, K>(
-    response: &'f mut Response<C, B, P>,
+async fn response_body_async_<'f, C, P, B, K>(
+    response: &'f mut Response<C, P, B>,
     cancel: K,
 ) -> Result<RespBodyRead<'f, C>, ClientError>
 where
@@ -443,8 +443,8 @@ where
 /// [`Response::suffix_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSuffix, pub, new(pub(crate)))]
-async fn response_suffix_async_<'f, C, B, P, K>(
-    response: &'f mut Response<C, B, P>,
+async fn response_suffix_async_<'f, C, P, B, K>(
+    response: &'f mut Response<C, P, B>,
     cancel: K,
 ) -> Result<RespSuffixRead<'f, C>, ClientError>
 where
