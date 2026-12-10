@@ -120,10 +120,7 @@ where
     ///
     /// Build a header-less request prefix from an already allocated location. This
     /// constructor does not allocate.
-    pub const fn new(
-        method: AccessMethod,
-        location: String<A>,
-    ) -> Self {
+    pub const fn new(method: AccessMethod, location: String<A>) -> Self {
         RequestPrefix {
             method_: method,
             location_: location,
@@ -137,11 +134,7 @@ where
     /// 由调用者显式给出，而不是由前缀保存。
     ///
     /// Build a header-less request prefix, allocating the location with `alloc`.
-    pub fn new_in(
-        method: AccessMethod,
-        location: &str,
-        alloc: A,
-    ) -> Self {
+    pub fn new_in(method: AccessMethod, location: &str, alloc: A) -> Self {
         Self::new(method, String::from_str_in(location, alloc))
     }
 

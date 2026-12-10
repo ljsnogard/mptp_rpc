@@ -39,6 +39,7 @@ use alloc::alloc::Global;
 use core::{
     alloc::{Allocator, AllocatorClone},
     fmt::Display,
+    future::Future,
 };
 
 use abs_buff::{IncompleteError, TrBuffRead, TrBuffWrite};
@@ -52,14 +53,19 @@ use abs_denco::{
     },
     message::{DecodeCtx, TrMessageDecoder},
 };
-use abs_mptp::spec::{Status, access_method::AccessMethod};
+use abs_mptp::{
+    messaging::{TrRequestPrefix, TrResponsePrefix},
+    spec::{
+        Status, StdHeaderKey, StdHeaderVal, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
+        access_method::AccessMethod,
+    },
+};
 use gen_mcf2::gen_may_cancel_future;
 use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
 
 use crate::{
     error_::MessagingError,
-    headers_::{HeaderKey, HeaderVal, Headers, ObjEnvelope},
-    num_or_str_::U16OrStr,
+    headers_::{HeaderKey, HeaderVal, Headers, ObjEnvelope, TrHeadersIter},
     prefix_::{RequestPrefix, ResponsePrefix},
     x_deps::{abs_buff, abs_cancel},
 };
@@ -159,11 +165,7 @@ where
 /// 全量写的主体由 [`TrBuffWrite::write_all_async`] 承担；这里只把它的
 /// [`IncompleteError`] 适配成前缀错误：取消与设备错误分开，设备未报错却写不动
 /// 属于驱动契约违规。
-async fn write_all_async_<W, K>(
-    tx: &mut W,
-    buf: &[u8],
-    cancel: K,
-) -> Result<(), MessagingError>
+async fn write_all_async_<W, K>(tx: &mut W, buf: &[u8], cancel: K) -> Result<(), MessagingError>
 where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
@@ -322,44 +324,165 @@ where
 // 头表
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
-/// 写一张头表：没有头时写 `nil`，否则写裸 `map<key, value>`。
+/// 写出一张非空头表的 map 帧与全部条目。
 ///
-/// 头键是无 tag 的 `uint16 | str`，头值是裸 `uint16` 或 `[type_id(u32), bin]`；
-/// 头表本身不再额外包一层 struct。
-async fn write_headers_async_<A, W, K>(
-    headers: Option<&Headers<A>>,
+/// `nil` 帧化由前缀写侧决定。键 / 值完全通过 [`TrHeadersIter`] 与 `abs_mptp` 的
+/// `TrNumOrStr` / `TrNumOrObj` 契约取出，因此本函数不依赖 [`Headers`] 这一具体实现：
+/// 头键写裸整数或字符串，头值写裸整数或 `[type_id(u32), bin]`，都不写变体 tag。
+async fn write_headers_async_<H, W, K>(
+    headers: &H,
     tx: &mut W,
     cancel: K,
 ) -> Result<(), MessagingError>
 where
-    A: AllocatorClone,
+    H: TrHeadersIter,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    let Option::Some(headers) = headers else {
-        return write_all_async_(tx, &[K_MP_NIL], cancel).await;
-    };
     write_map_header_async_(tx, headers.len(), cancel.child_token()).await?;
     for (key, val) in headers.iter() {
-        match key {
-            U16OrStr::U16(code) => {
-                encode_value_async_(tx, code, cancel.child_token()).await?;
+        match key.try_as_num() {
+            Result::Ok(code) => {
+                let code: u16 = u16::from(Into::<StdHeaderKey>::into(*code));
+                encode_value_async_(tx, &code, cancel.child_token()).await?;
             }
-            U16OrStr::Str(text) => {
-                encode_value_async_(tx, text, cancel.child_token()).await?;
+            Result::Err(text) => {
+                encode_value_async_(tx, &text, cancel.child_token()).await?;
             }
         }
-        match val {
-            HeaderVal::Num(num) => {
-                encode_value_async_(tx, num, cancel.child_token()).await?;
+        match val.try_as_num() {
+            Result::Ok(num) => {
+                let code = Into::<StdHeaderVal>::into(*num).into_inner();
+                encode_value_async_(tx, &code, cancel.child_token()).await?;
             }
-            HeaderVal::Obj(obj) => {
-                encode_value_async_(tx, obj, cancel.child_token()).await?;
+            Result::Err(obj) => {
+                write_all_async_(tx, &[K_MP_FIXARRAY2], cancel.child_token()).await?;
+                let type_id = obj.type_id();
+                encode_value_async_(tx, &type_id, cancel.child_token()).await?;
+                let data = obj.data();
+                encode_value_async_(tx, &data, cancel.child_token()).await?;
             }
         }
     }
     Result::Ok(())
 }
+
+//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+// 写侧扩展 trait
+//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
+
+/// 请求前缀的写侧扩展：任何 [`TrRequestPrefix`] 只要头表实现 [`TrHeadersIter`]，
+/// 就能按 MPTP 线格式写出。
+///
+/// 这是「扩展方法」风格的 trait：调用方无需把前缀转成本 crate 的 [`RequestPrefix`]。
+/// 解码侧仍是本 crate 的两个具体类型（前缀的读入需要 arena 与具体 allocator，
+/// 由 [`read_request_prefix_in_async`] / [`read_request_prefix_with_async`] 承担）。
+///
+/// # Examples
+///
+/// ```
+/// use std::alloc::Global;
+///
+/// use mptp_wire::x_deps::{
+///     abs_buff::TrBuffWrite,
+///     abs_cancel::NonCancellableToken,
+///     abs_mptp::spec::access_method::AccessMethod,
+/// };
+/// use mptp_wire::{RequestPrefix, TrRequestPrefixWrite};
+///
+/// async fn demo(tx: &mut impl TrBuffWrite<u8>) {
+///     let prefix = RequestPrefix::new_in(AccessMethod::View, "/x", Global);
+///     prefix
+///         .write_prefix_async(tx, NonCancellableToken::new())
+///         .await
+///         .expect("请求前缀应当写出");
+/// }
+/// ```
+///
+/// A request-prefix write extension: any [`TrRequestPrefix`] whose header map implements
+/// [`TrHeadersIter`] can be written in MPTP wire order.
+pub trait TrRequestPrefixWrite: TrRequestPrefix {
+    /// 按 `access_method → location → headers` 写出本前缀。
+    ///
+    /// 三个部分各是一个独立的顶层 MessagePack 值；`headers()` 为 `None` 时写
+    /// MessagePack `nil`，而不是空 map。
+    ///
+    /// # Errors
+    ///
+    /// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError`]。
+    fn write_prefix_async<'f, W, K>(
+        &'f self,
+        tx: &'f mut W,
+        cancel: K,
+    ) -> impl Future<Output = Result<(), MessagingError>>
+    where
+        W: TrBuffWrite<u8>,
+        K: TrCancellationToken,
+        Self::Headers<'f>: TrHeadersIter,
+    {
+        async move {
+            let method_code = self.method() as u8;
+            let location = self.location();
+            encode_value_async_(tx, &method_code, cancel.child_token()).await?;
+            encode_value_async_(tx, &location, cancel.child_token()).await?;
+            match self.headers() {
+                Option::Some(headers) => {
+                    write_headers_async_(headers, tx, cancel).await?;
+                }
+                Option::None => {
+                    write_all_async_(tx, &[K_MP_NIL], cancel).await?;
+                }
+            }
+            Result::Ok(())
+        }
+    }
+}
+
+impl<P> TrRequestPrefixWrite for P where P: TrRequestPrefix {}
+
+/// 回复前缀的写侧扩展：任何 [`TrResponsePrefix`] 只要头表实现 [`TrHeadersIter`]，
+/// 就能按 MPTP 线格式写出。
+///
+/// 解码侧仍是本 crate 的具体 [`ResponsePrefix`]，理由同 [`TrRequestPrefixWrite`]。
+///
+/// A response-prefix write extension: any [`TrResponsePrefix`] whose header map implements
+/// [`TrHeadersIter`] can be written in MPTP wire order.
+pub trait TrResponsePrefixWrite: TrResponsePrefix {
+    /// 按 `status → headers` 写出本前缀。
+    ///
+    /// 两个部分各是一个独立的顶层 MessagePack 值；`headers()` 为 `None` 时写
+    /// MessagePack `nil`，而不是空 map。
+    ///
+    /// # Errors
+    ///
+    /// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError`]。
+    fn write_prefix_async<'f, W, K>(
+        &'f self,
+        tx: &'f mut W,
+        cancel: K,
+    ) -> impl Future<Output = Result<(), MessagingError>>
+    where
+        W: TrBuffWrite<u8>,
+        K: TrCancellationToken,
+        Self::Headers<'f>: TrHeadersIter,
+    {
+        async move {
+            let status_code = self.status().inner();
+            encode_value_async_(tx, &status_code, cancel.child_token()).await?;
+            match self.headers() {
+                Option::Some(headers) => {
+                    write_headers_async_(headers, tx, cancel).await?;
+                }
+                Option::None => {
+                    write_all_async_(tx, &[K_MP_NIL], cancel).await?;
+                }
+            }
+            Result::Ok(())
+        }
+    }
+}
+
+impl<P> TrResponsePrefixWrite for P where P: TrResponsePrefix {}
 
 /// 读一张头表；线上是 `nil` 时返回 `None`。
 async fn read_headers_async_<A, R, K>(
@@ -460,12 +583,7 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    let method_code = prefix.method_ as u8;
-    let location = prefix.location();
-    encode_value_async_(tx, &method_code, cancel.child_token()).await?;
-    encode_value_async_(tx, &location, cancel.child_token()).await?;
-    write_headers_async_(prefix.headers_.as_ref(), tx, cancel).await?;
-    Result::Ok(())
+    <RequestPrefix<A> as TrRequestPrefixWrite>::write_prefix_async(prefix, tx, cancel).await
 }
 
 /// 从接收半边解出一个请求前缀，所有堆内存都由 `arena` 分配。
@@ -607,10 +725,7 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    let status_code = prefix.status_.inner();
-    encode_value_async_(tx, &status_code, cancel.child_token()).await?;
-    write_headers_async_(prefix.headers_.as_ref(), tx, cancel).await?;
-    Result::Ok(())
+    <ResponsePrefix<A> as TrResponsePrefixWrite>::write_prefix_async(prefix, tx, cancel).await
 }
 
 /// 从接收半边解出一个回复前缀，所有堆内存都由 `arena` 分配。
@@ -703,17 +818,18 @@ mod tests_ {
     //! Round-trip, wire order and the "never touch the body" property of the four entry
     //! points.
 
-    use alloc::{alloc::Global, vec::Vec};
+    use alloc::{alloc::Global, string::String, vec::Vec};
 
     use abs_buff::{
         SliceBuffRead, SliceBuffWrite,
         buffer::{TrConsumerState, TrProducerState},
     };
     use abs_cancel::{NonCancellableToken, TrMayCancel};
+    use abs_mptp::messaging::{TrMsgPrefix, TrRequestPrefix, TrResponsePrefix};
     use abs_mptp::spec::{StdHeaderKey, StdHeaderVal};
 
     use super::*;
-    use crate::{HeaderKey, headers_::HeaderVal};
+    use crate::{HeaderKey, U16OrStr, headers_::HeaderVal};
 
     /// 立即完成的测试执行器：所有操作都是纯内存的，会一直 `Ready`。
     fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
@@ -893,7 +1009,7 @@ mod tests_ {
     }
 
     /// 只编码头表，返回写出的字节。
-    fn encode_headers_(headers: Option<&Headers<Global>>) -> Vec<u8> {
+    fn encode_headers_(headers: &Headers<Global>) -> Vec<u8> {
         let mut storage = [0u8; 256usize];
         let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(super::write_headers_async_(
@@ -939,7 +1055,7 @@ mod tests_ {
             let mut headers = Headers::<Global>::new_in(Global);
             headers.set(U16OrStr::U16(key), HeaderVal::from_u16(7u16));
             assert_eq!(
-                encode_headers_(Option::Some(&headers)),
+                encode_headers_(&headers),
                 expected,
                 "整数键 {key:#06x} 的序列化不应包含变体 tag"
             );
@@ -960,7 +1076,7 @@ mod tests_ {
             let mut headers = Headers::<Global>::new_in(Global);
             headers.set(U16OrStr::from_text(text, Global), HeaderVal::from_u16(7u16));
             assert_eq!(
-                encode_headers_(Option::Some(&headers)),
+                encode_headers_(&headers),
                 expected,
                 "字符串键 {text:?} 的序列化不应包含变体 tag"
             );
@@ -1133,5 +1249,134 @@ mod tests_ {
             NonCancellableToken::new(),
         ));
         assert!(matches!(result, Result::Err(MessagingError::Decode(_))));
+    }
+
+    /// 自定义请求前缀：只实现 `TrMsgPrefix` / `TrRequestPrefix`，用于验证写侧扩展。
+    /// A custom request prefix implementing only `TrMsgPrefix` / `TrRequestPrefix`.
+    struct CustomRequestPrefix {
+        method_: AccessMethod,
+        location_: String,
+        headers_: Option<Headers<Global>>,
+    }
+
+    impl TrMsgPrefix for CustomRequestPrefix {
+        type Headers<'f> = Headers<Global>;
+
+        fn headers(&self) -> Option<&Self::Headers<'_>> {
+            self.headers_.as_ref()
+        }
+    }
+
+    impl TrRequestPrefix for CustomRequestPrefix {
+        fn method(&self) -> AccessMethod {
+            self.method_
+        }
+
+        fn location(&self) -> &str {
+            self.location_.as_str()
+        }
+    }
+
+    /// 自定义回复前缀。
+    /// A custom response prefix.
+    struct CustomResponsePrefix {
+        status_: Status,
+        headers_: Option<Headers<Global>>,
+    }
+
+    impl TrMsgPrefix for CustomResponsePrefix {
+        type Headers<'f> = Headers<Global>;
+
+        fn headers(&self) -> Option<&Self::Headers<'_>> {
+            self.headers_.as_ref()
+        }
+    }
+
+    impl TrResponsePrefix for CustomResponsePrefix {
+        fn status(&self) -> Status {
+            self.status_
+        }
+    }
+
+    /// 验证写侧扩展 trait 对任意 `TrRequestPrefix` 生效，且字节与本 crate 的具体类型一致。
+    /// Test that the write extension works for any `TrRequestPrefix` and emits the same
+    /// bytes as the concrete type.
+    ///
+    /// - 手段 / Means：构造字段相同的 `RequestPrefix` 与自定义前缀（含数字头），分别写出。
+    /// - 判断 / Verdict：两者的字节序列完全一致。
+    #[test]
+    fn write_extension_writes_custom_request_prefix_() {
+        let mut concrete = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
+        concrete
+            .headers_mut(Global)
+            .set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        let mut headers = Headers::<Global>::new_in(Global);
+        headers.set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        let custom = CustomRequestPrefix {
+            method_: AccessMethod::Call,
+            location_: String::from("/x"),
+            headers_: Option::Some(headers),
+        };
+
+        let mut concrete_bytes = [0u8; 64usize];
+        let mut concrete_sink = SliceBuffWrite::new(concrete_bytes.as_mut_slice());
+        block_on_(
+            write_request_prefix_async(&concrete, &mut concrete_sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("具体请求前缀编码应当成功");
+        let left = concrete_sink.producer_state().expect("切片设备恒有状态").0;
+        let written = concrete_bytes.len() - left;
+
+        let mut custom_bytes = [0u8; 64usize];
+        let mut custom_sink = SliceBuffWrite::new(custom_bytes.as_mut_slice());
+        block_on_(custom.write_prefix_async(&mut custom_sink, NonCancellableToken::new()))
+            .expect("自定义请求前缀编码应当成功");
+        let left = custom_sink.producer_state().expect("切片设备恒有状态").0;
+        let written_custom = custom_bytes.len() - left;
+
+        assert_eq!(
+            &concrete_bytes[..written],
+            &custom_bytes[..written_custom],
+            "扩展 trait 与具体类型的字节必须一致"
+        );
+    }
+
+    /// 验证写侧扩展 trait 对任意 `TrResponsePrefix` 生效（含无头 `nil` 分支）。
+    /// Test that the write extension works for any `TrResponsePrefix`, including the
+    /// header-less `nil` branch.
+    ///
+    /// - 手段 / Means：构造字段相同的 `ResponsePrefix` 与自定义前缀（都无头），分别写出。
+    /// - 判断 / Verdict：两者的字节序列完全一致。
+    #[test]
+    fn write_extension_writes_custom_response_prefix_() {
+        let concrete: ResponsePrefix<Global> = ResponsePrefix::new(Status::Ok);
+        let custom = CustomResponsePrefix {
+            status_: Status::Ok,
+            headers_: Option::None,
+        };
+
+        let mut concrete_bytes = [0u8; 16usize];
+        let mut concrete_sink = SliceBuffWrite::new(concrete_bytes.as_mut_slice());
+        block_on_(
+            write_response_prefix_async(&concrete, &mut concrete_sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("具体回复前缀编码应当成功");
+        let left = concrete_sink.producer_state().expect("切片设备恒有状态").0;
+        let written = concrete_bytes.len() - left;
+
+        let mut custom_bytes = [0u8; 16usize];
+        let mut custom_sink = SliceBuffWrite::new(custom_bytes.as_mut_slice());
+        block_on_(custom.write_prefix_async(&mut custom_sink, NonCancellableToken::new()))
+            .expect("自定义回复前缀编码应当成功");
+        let left = custom_sink.producer_state().expect("切片设备恒有状态").0;
+        let written_custom = custom_bytes.len() - left;
+
+        assert_eq!(
+            &concrete_bytes[..written],
+            &custom_bytes[..written_custom],
+            "扩展 trait 与具体类型的字节必须一致"
+        );
     }
 }

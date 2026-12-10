@@ -41,7 +41,7 @@ use abs_denco::{
     en::{EncodeMachineStatus, TrEncodeMachine, TrEncoder},
 };
 use abs_mptp::spec::{
-    StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut, TrNumOrObj, TrTypedEnvelope,
+    StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
 };
 use abs_str::String;
 use denco_macro::{Decode, Encode};
@@ -640,6 +640,48 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
         K: Borrow<Self::Key>,
     {
         self.map_.get(key.borrow())
+    }
+}
+
+/// 可按条目遍历的 MPTP 头表。
+///
+/// [`TrHeaders`] 只提供按键查询；前缀写侧需要按表顺序写出每个键值，因此在这里补出
+/// 条目数与遍历入口。本 crate 已为 [`Headers`] 实现本 trait；自定义头表只要实现
+/// `len` / `iter`，就能通过 [`TrRequestPrefixWrite`](crate::TrRequestPrefixWrite) /
+/// [`TrResponsePrefixWrite`](crate::TrResponsePrefixWrite) 写出其前缀。
+///
+/// A header map whose entries can be iterated. [`TrHeaders`] only supports lookup by key;
+/// the prefix writer needs to emit every entry in wire order, hence `len` / `iter`.
+pub trait TrHeadersIter: TrHeaders
+where
+    Self::Key: TrNumOrStr<NumType: Copy>,
+    Self::Val: TrNumOrObj<NumType: Copy>,
+{
+    /// 条目数（线上 map 头的 entry 数）。
+    ///
+    /// The number of entries (the wire map header's entry count).
+    fn len(&self) -> usize;
+
+    /// 按条目借出键与值。
+    ///
+    /// Borrow every key/value pair in iteration order.
+    fn iter(&self) -> impl Iterator<Item = (&Self::Key, &Self::Val)>;
+
+    /// 头表是否为空（默认按 `len` 判断）。
+    ///
+    /// Whether the header map is empty (defaults to `len == 0`).
+    fn is_empty(&self) -> bool {
+        self.len() == 0usize
+    }
+}
+
+impl<A: AllocatorClone> TrHeadersIter for Headers<A> {
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&Self::Key, &Self::Val)> {
+        self.iter()
     }
 }
 

@@ -787,12 +787,12 @@ where
         .await
     {
         Result::Ok(_) => Result::Ok(()),
-        Result::Err(IncompleteError::Unsatisfied { done, .. }) => Result::Err(
-            ReadExactError::Stalled {
+        Result::Err(IncompleteError::Unsatisfied { done, .. }) => {
+            Result::Err(ReadExactError::Stalled {
                 expected,
                 filled: done,
-            },
-        ),
+            })
+        }
         Result::Err(IncompleteError::Io { done, err }) => {
             if tok.is_cancelled() {
                 Result::Err(ReadExactError::Cancelled {
