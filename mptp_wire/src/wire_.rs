@@ -13,11 +13,13 @@
 //!
 //! # 编解码分工
 //!
-//! - 每个叶子值的字节由 `mp_denco` 的产品机（[`MpDecoder`] / [`MpEncoder`]）与其
-//!   sans-io 状态机负责；
+//! - 每个叶子值的字节由 `mp_denco` 的产品机（[`MpDecoder`] / [`MpEncoder`]）与
+//!   `abs_denco` 内置的叶子 `TrEncode` / `TrDecode` 状态机负责；本模块不再手写
+//!   `u8` / `u16` / `str` 的 Gen / Parser（denco issue #26 方案 A + B）；
 //! - MPTP 特有的部分——三个 / 两个连续值、`nil` 与 map 头的帧化、头表键值的
 //!   **未标记联合**——由本模块的格式适配层负责。denco v0.2 明确把 untagged
-//!   复合划给格式 / 适配层，而不是消息层原语。
+//!   复合划给格式 / 适配层，而不是消息层原语；头键的 `uint16 | str` 叶子联合由
+//!   `num_or_str_` 的 `NeedValueOneOf` 子机承担。
 //!
 //! # 两个解码入口族
 //!
@@ -33,6 +35,7 @@
 //! Requests are `method → location → headers`; responses are `status → headers`, each as a
 //! **separate** MessagePack value. Every decode entry takes a caller-supplied arena.
 
+use alloc::alloc::Global;
 use core::{
     alloc::{Allocator, AllocatorClone},
     fmt::Display,
@@ -48,10 +51,7 @@ use abs_denco::{
         DriverError,
         buffex::{TrMayCancel, XtBuffReadDecode, XtBuffWriteEncode},
     },
-    message::{
-        DecodeAction, DecodeCtx, EncodeAck, EncodeAction, TagWidth, TokenEvent, TokenKind,
-        TrMessageDecoder, TrMessageEncoder, TrMessageError, ValueRef,
-    },
+    message::{DecodeCtx, TrMessageDecoder},
 };
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use gen_mcf2::gen_may_cancel_future;
@@ -245,22 +245,26 @@ where
     }
 }
 
-/// 把一个值以 MessagePack 格式编码进 `tx`，返回累计写出的字节数。
+/// 用 `T` 自己的 [`TrEncode`] 机器把一个值以 MessagePack 格式编码进 `tx`，返回累计
+/// 写出的字节数。
 ///
-/// `TrEncoder<T>` 的 `T` 在消息层是纯 phantom（`MpEncoder<G>` 对任意 `T` 都能
-/// 编码，生成器本身不携带源值类型），调用方不需要也推不出它；这里固定为 `()`
-/// 并隐藏掉，保持入口只关心「生成器 + 设备」。
-async fn encode_message_async_<'v, W, K>(
+/// 源值类型由实参唯一决定，生成器由 [`TrEncode::encoder_with_ctx`] 提供；产品机
+/// [`MpEncoder`] 只实现 `TrEncoder<G::Value>`，因此这里既不需要 turbofish，也无法把
+/// 生成器和源值类型写错。内置叶子（`u8` / `u16` / `&str` / `abs_str::String<A>` …）
+/// 与 `#[derive(Encode)]` 类型走同一条入口。
+async fn encode_value_async_<'v, T, W, K>(
     tx: &mut W,
-    generator: impl TrMessageEncoder<'v>,
+    value: &'v T,
     cancel: K,
 ) -> Result<usize, MessagingError>
 where
+    T: TrEncode + 'v,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
+    let generator = value.encoder_with_ctx(format_config_().message);
     let mut encoder = MpEncoder::new(generator, format_config_());
-    tx.encode_async::<_, ()>(&mut encoder)
+    tx.encode_async(&mut encoder)
         .may_cancel_with(cancel)
         .await
         .map_err(map_encode_err_)
@@ -314,251 +318,6 @@ where
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-// 叶子类型状态机（方法 / 状态 / 位置 / 数字头）
-//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-
-/// `u8` 的解码状态机（访问方法位）。
-struct U8Parser {
-    got_: Option<u8>,
-}
-
-impl U8Parser {
-    const fn new_() -> Self {
-        U8Parser { got_: Option::None }
-    }
-}
-
-impl TrMessageDecoder for U8Parser {
-    type Output = u8;
-
-    const TAG_WIDTH: TagWidth = TagWidth::U16;
-
-    fn start(&self) -> DecodeAction {
-        DecodeAction::NeedValue {
-            kind: TokenKind::U8,
-        }
-    }
-
-    fn on_event(&mut self, event: TokenEvent<'_>) -> Result<DecodeAction, TrMessageError> {
-        match event {
-            TokenEvent::Value {
-                kind: TokenKind::U8,
-                value: ValueRef::U8(value),
-            } => {
-                self.got_ = Option::Some(value);
-                Result::Ok(DecodeAction::Done)
-            }
-            _ => Result::Err(TrMessageError::WrongType),
-        }
-    }
-
-    fn finish(self) -> Result<Self::Output, Self> {
-        match self.got_ {
-            Option::Some(value) => Result::Ok(value),
-            Option::None => Result::Err(self),
-        }
-    }
-}
-
-/// `u16` 的解码状态机（状态码、数字头键、数字头值）。
-struct U16Parser {
-    got_: Option<u16>,
-}
-
-impl U16Parser {
-    const fn new_() -> Self {
-        U16Parser { got_: Option::None }
-    }
-}
-
-impl TrMessageDecoder for U16Parser {
-    type Output = u16;
-
-    const TAG_WIDTH: TagWidth = TagWidth::U16;
-
-    fn start(&self) -> DecodeAction {
-        DecodeAction::NeedValue {
-            kind: TokenKind::U16,
-        }
-    }
-
-    fn on_event(&mut self, event: TokenEvent<'_>) -> Result<DecodeAction, TrMessageError> {
-        match event {
-            TokenEvent::Value {
-                kind: TokenKind::U16,
-                value: ValueRef::U16(value),
-            } => {
-                self.got_ = Option::Some(value);
-                Result::Ok(DecodeAction::Done)
-            }
-            _ => Result::Err(TrMessageError::WrongType),
-        }
-    }
-
-    fn finish(self) -> Result<Self::Output, Self> {
-        match self.got_ {
-            Option::Some(value) => Result::Ok(value),
-            Option::None => Result::Err(self),
-        }
-    }
-}
-
-/// MessagePack `str` 的解码状态机，输出由 `A` 分配的 [`abs_str::String`]。
-struct StrParser<A: Allocator> {
-    alloc_: A,
-    got_: Option<abs_str::String<A>>,
-}
-
-impl<A: Allocator> StrParser<A> {
-    const fn new_(alloc: A) -> Self {
-        StrParser {
-            alloc_: alloc,
-            got_: Option::None,
-        }
-    }
-}
-
-impl<A: Allocator + Clone> TrMessageDecoder for StrParser<A> {
-    type Output = abs_str::String<A>;
-
-    const TAG_WIDTH: TagWidth = TagWidth::U16;
-
-    fn start(&self) -> DecodeAction {
-        DecodeAction::NeedValue {
-            kind: TokenKind::String,
-        }
-    }
-
-    fn on_event(&mut self, event: TokenEvent<'_>) -> Result<DecodeAction, TrMessageError> {
-        match event {
-            TokenEvent::Value {
-                kind: TokenKind::String,
-                value: ValueRef::String(text),
-            } => {
-                self.got_ = Option::Some(abs_str::String::from_str_in(text, self.alloc_.clone()));
-                Result::Ok(DecodeAction::Done)
-            }
-            _ => Result::Err(TrMessageError::WrongType),
-        }
-    }
-
-    fn finish(self) -> Result<Self::Output, Self> {
-        match self.got_ {
-            Option::Some(value) => Result::Ok(value),
-            Option::None => Result::Err(self),
-        }
-    }
-}
-
-/// `u8` 的编码状态机。
-struct U8Gen {
-    value_: u8,
-    done_: bool,
-}
-
-impl U8Gen {
-    const fn new_(value: u8) -> Self {
-        U8Gen {
-            value_: value,
-            done_: false,
-        }
-    }
-}
-
-impl<'v> TrMessageEncoder<'v> for U8Gen {
-    const TAG_WIDTH: TagWidth = TagWidth::U16;
-
-    fn next(&mut self) -> EncodeAction<'v> {
-        if self.done_ {
-            EncodeAction::Done
-        } else {
-            EncodeAction::WriteValue {
-                kind: TokenKind::U8,
-                value: ValueRef::U8(self.value_),
-            }
-        }
-    }
-
-    fn ack(&mut self, ack: EncodeAck) {
-        if ack == EncodeAck::Value {
-            self.done_ = true;
-        }
-    }
-}
-
-/// `u16` 的编码状态机。
-struct U16Gen {
-    value_: u16,
-    done_: bool,
-}
-
-impl U16Gen {
-    const fn new_(value: u16) -> Self {
-        U16Gen {
-            value_: value,
-            done_: false,
-        }
-    }
-}
-
-impl<'v> TrMessageEncoder<'v> for U16Gen {
-    const TAG_WIDTH: TagWidth = TagWidth::U16;
-
-    fn next(&mut self) -> EncodeAction<'v> {
-        if self.done_ {
-            EncodeAction::Done
-        } else {
-            EncodeAction::WriteValue {
-                kind: TokenKind::U16,
-                value: ValueRef::U16(self.value_),
-            }
-        }
-    }
-
-    fn ack(&mut self, ack: EncodeAck) {
-        if ack == EncodeAck::Value {
-            self.done_ = true;
-        }
-    }
-}
-
-/// `str` 的编码状态机。
-struct StrGen<'v> {
-    text_: &'v str,
-    done_: bool,
-}
-
-impl<'v> StrGen<'v> {
-    const fn new_(text: &'v str) -> Self {
-        StrGen {
-            text_: text,
-            done_: false,
-        }
-    }
-}
-
-impl<'v> TrMessageEncoder<'v> for StrGen<'v> {
-    const TAG_WIDTH: TagWidth = TagWidth::U16;
-
-    fn next(&mut self) -> EncodeAction<'v> {
-        if self.done_ {
-            EncodeAction::Done
-        } else {
-            EncodeAction::WriteValue {
-                kind: TokenKind::String,
-                value: ValueRef::String(self.text_),
-            }
-        }
-    }
-
-    fn ack(&mut self, ack: EncodeAck) {
-        if ack == EncodeAck::Value {
-            self.done_ = true;
-        }
-    }
-}
-
-//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 头表
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
@@ -583,23 +342,18 @@ where
     for (key, val) in headers.iter() {
         match key {
             U16OrStr::U16(code) => {
-                encode_message_async_(tx, U16Gen::new_(*code), cancel.child_token()).await?;
+                encode_value_async_(tx, code, cancel.child_token()).await?;
             }
             U16OrStr::Str(text) => {
-                encode_message_async_(tx, StrGen::new_(text), cancel.child_token()).await?;
+                encode_value_async_(tx, text, cancel.child_token()).await?;
             }
         }
         match val {
             HeaderVal::Num(num) => {
-                encode_message_async_(tx, U16Gen::new_(*num), cancel.child_token()).await?;
+                encode_value_async_(tx, num, cancel.child_token()).await?;
             }
             HeaderVal::Obj(obj) => {
-                encode_message_async_(
-                    tx,
-                    TrEncode::encoder_with_ctx(obj, format_config_().message),
-                    cancel.child_token(),
-                )
-                .await?;
+                encode_value_async_(tx, obj, cancel.child_token()).await?;
             }
         }
     }
@@ -653,7 +407,10 @@ where
             HeaderVal::from_u16(
                 decode_value_with_prefix_async_(
                     rx,
-                    U16Parser::new_(),
+                    <u16 as TrDecode>::decoder_with_ctx(DecodeCtx::value(
+                        format_config_().message,
+                        Global,
+                    )),
                     Option::Some(tag),
                     cancel.child_token(),
                 )
@@ -702,8 +459,10 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    encode_message_async_(tx, U8Gen::new_(prefix.method_ as u8), cancel.child_token()).await?;
-    encode_message_async_(tx, StrGen::new_(prefix.location()), cancel.child_token()).await?;
+    let method_code = prefix.method_ as u8;
+    let location = prefix.location();
+    encode_value_async_(tx, &method_code, cancel.child_token()).await?;
+    encode_value_async_(tx, &location, cancel.child_token()).await?;
     write_headers_async_(prefix.headers_.as_ref(), tx, cancel).await?;
     Result::Ok(())
 }
@@ -741,7 +500,15 @@ where
     K: TrCancellationToken,
 {
     let method_ = read_method_async_(rx, cancel.child_token()).await?;
-    let location_ = decode_value_async_(rx, StrParser::new_(arena), cancel.child_token()).await?;
+    let location_ = decode_value_async_(
+        rx,
+        <abs_str::String<&'alloc A> as TrDecode>::decoder_with_ctx(DecodeCtx::value(
+            format_config_().message,
+            arena,
+        )),
+        cancel.child_token(),
+    )
+    .await?;
     let headers_ = read_headers_async_(rx, &arena, cancel).await?;
     Result::Ok(RequestPrefix::from_parts_(method_, location_, headers_))
 }
@@ -778,8 +545,15 @@ where
     K: TrCancellationToken,
 {
     let method_ = read_method_async_(rx, cancel.child_token()).await?;
-    let location_ =
-        decode_value_async_(rx, StrParser::new_(arena.clone()), cancel.child_token()).await?;
+    let location_ = decode_value_async_(
+        rx,
+        <abs_str::String<A> as TrDecode>::decoder_with_ctx(DecodeCtx::value(
+            format_config_().message,
+            arena.clone(),
+        )),
+        cancel.child_token(),
+    )
+    .await?;
     let headers_ = read_headers_async_(rx, arena, cancel).await?;
     Result::Ok(RequestPrefix::from_parts_(method_, location_, headers_))
 }
@@ -790,7 +564,12 @@ where
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
-    let code = decode_value_async_(rx, U8Parser::new_(), cancel).await?;
+    let code = decode_value_async_(
+        rx,
+        <u8 as TrDecode>::decoder_with_ctx(DecodeCtx::value(format_config_().message, Global)),
+        cancel,
+    )
+    .await?;
     method_from_u8_(code).ok_or(MessagingError::UnknownMethod { code })
 }
 
@@ -827,12 +606,8 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    encode_message_async_(
-        tx,
-        U16Gen::new_(prefix.status_.inner()),
-        cancel.child_token(),
-    )
-    .await?;
+    let status_code = prefix.status_.inner();
+    encode_value_async_(tx, &status_code, cancel.child_token()).await?;
     write_headers_async_(prefix.headers_.as_ref(), tx, cancel).await?;
     Result::Ok(())
 }
@@ -867,7 +642,12 @@ where
     A: Allocator + 'alloc,
     K: TrCancellationToken,
 {
-    let code = decode_value_async_(rx, U16Parser::new_(), cancel.child_token()).await?;
+    let code = decode_value_async_(
+        rx,
+        <u16 as TrDecode>::decoder_with_ctx(DecodeCtx::value(format_config_().message, Global)),
+        cancel.child_token(),
+    )
+    .await?;
     let status_ = Status::new(code);
     let headers_ = read_headers_async_(rx, &arena, cancel).await?;
     Result::Ok(ResponsePrefix::from_parts_(status_, headers_))
@@ -904,7 +684,12 @@ where
     'alloc: 'f,
     K: TrCancellationToken,
 {
-    let code = decode_value_async_(rx, U16Parser::new_(), cancel.child_token()).await?;
+    let code = decode_value_async_(
+        rx,
+        <u16 as TrDecode>::decoder_with_ctx(DecodeCtx::value(format_config_().message, Global)),
+        cancel.child_token(),
+    )
+    .await?;
     let status_ = Status::new(code);
     let headers_ = read_headers_async_(rx, arena, cancel).await?;
     Result::Ok(ResponsePrefix::from_parts_(status_, headers_))
@@ -1296,5 +1081,56 @@ mod tests_ {
         let val: HeaderVal<Global> =
             HeaderVal::from_std_header_val(StdHeaderVal::Body_Transfer_Chunked);
         assert_eq!(val.as_num(), Option::Some(0x20u16));
+    }
+
+    /// 验证请求前缀不会被当成一个 MessagePack 容器接受。
+    /// Verify that a request prefix wrapped in a MessagePack container is rejected.
+    ///
+    /// - 目标 / Goal：线上前缀必须是三个**连续顶层值**；`[method, location, headers]`
+    ///   这样的 `fixarray(3)` 不是合法前缀。
+    /// - 手段 / Method：把同一组字段包成 `fixarray(3)`（首字节 `0x93`）后喂给
+    ///   `read_request_prefix_with_async`。
+    /// - 判定 / Criteria：解码返回 [`MessagingError::Decode`]，而不是把 `0x93` 当成方法位。
+    ///
+    /// - Goal: a wire prefix is exactly three **consecutive top-level values**; a
+    ///   `fixarray(3)` of `[method, location, headers]` is not a valid prefix.
+    /// - Method: wrap the same fields in `fixarray(3)` (first byte `0x93`) and feed it to
+    ///   `read_request_prefix_with_async`.
+    /// - Criteria: decoding returns [`MessagingError::Decode`] instead of treating `0x93`
+    ///   as the method byte.
+    #[test]
+    fn request_prefix_rejects_container_wrapping_() {
+        let bytes = [0x93u8, 0x01, 0xa2, b'/', b'x', 0xc0];
+        let mut src = SliceBuffRead::new(&bytes[..]);
+        let result = block_on_(
+            read_request_prefix_with_async::<_, Global>(&mut src, &Global)
+                .may_cancel_with(NonCancellableToken::new()),
+        );
+        assert!(matches!(result, Result::Err(MessagingError::Decode(_))));
+    }
+
+    /// 验证 tagged 形式的头键不会被接受。
+    /// Verify that a tagged header key is rejected.
+    ///
+    /// - 目标 / Goal：头键是无 tag 的 `uint16 | str`；`[0, 5]` 这种 tagged 变体不是合法键。
+    /// - 手段 / Method：构造单 entry 头表，键写成 `fixarray(2)`（`0x92 0x00 0x05`），
+    ///   值是 `fixint(7)`。
+    /// - 判定 / Criteria：`read_headers_async_` 返回 [`MessagingError::Decode`]。
+    ///
+    /// - Goal: a header key is an untagged `uint16 | str`; a tagged variant such as
+    ///   `[0, 5]` is not a valid key.
+    /// - Method: build a one-entry header map whose key is `fixarray(2)`
+    ///   (`0x92 0x00 0x05`) and whose value is `fixint(7)`.
+    /// - Criteria: `read_headers_async_` returns [`MessagingError::Decode`].
+    #[test]
+    fn header_key_rejects_tagged_enum_() {
+        let bytes = [0x81u8, 0x92, 0x00, 0x05, 0x07];
+        let mut src = SliceBuffRead::new(&bytes[..]);
+        let result = block_on_(super::read_headers_async_(
+            &mut src,
+            &Global,
+            NonCancellableToken::new(),
+        ));
+        assert!(matches!(result, Result::Err(MessagingError::Decode(_))));
     }
 }
