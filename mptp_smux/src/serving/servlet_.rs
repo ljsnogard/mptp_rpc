@@ -33,7 +33,7 @@ use super::{
     session_::ServingSession,
 };
 use crate::{
-    BumpListAlloc, DefaultBump,
+    BumpListAlloc,
     copy_::drain_to_eof_async_,
     error_::{ProtocolError, ServeError, TransportError},
     ring_prepare_::TrPrepFactory,
@@ -56,7 +56,7 @@ pub struct ServeOutcome {
 }
 
 /// 一条 MPTP 连接上的服务端入口。
-pub struct MptpServlet<C, H, B = DefaultBump>
+pub struct MptpServlet<C, H, B = BumpListAlloc>
 where
     C: TrConfig<B>,
     H: TrServeHandler<C, B>,
@@ -72,7 +72,7 @@ where
     _use_c_: PhantomData<fn() -> C>,
 }
 
-impl<C, H> MptpServlet<C, H, DefaultBump>
+impl<C, H> MptpServlet<C, H, BumpListAlloc>
 where
     C: TrConfig,
     H: TrServeHandler<C>,

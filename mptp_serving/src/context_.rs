@@ -19,7 +19,7 @@
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use mptp_smux::{
-    BumpListAlloc, DefaultBump,
+    BumpListAlloc,
     serving::{
         RequestBodyAsync, RequestSuffixAsync, ResponseBuilder, ServingSession,
         config::{ChannelRx, TrConfig},
@@ -172,7 +172,7 @@ where
     ///
     /// `await` 后可能返回 [`mptp_smux::ServeError`]：会话状态不允许读体、请求前缀缺失或
     /// 底层传输读失败。
-    pub fn req_body_async<'x>(&'x mut self) -> RequestBodyAsync<'x, 'x, C, DefaultBump>
+    pub fn req_body_async<'x>(&'x mut self) -> RequestBodyAsync<'x, 'x, C, BumpListAlloc>
     where
         C: 'x,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -189,7 +189,7 @@ where
     ///
     /// `await` 后可能返回 [`mptp_smux::ServeError`]：会话状态不允许读后缀、请求前缀缺失或
     /// 排空请求体时传输失败。
-    pub fn req_suffix_async<'x>(&'x mut self) -> RequestSuffixAsync<'x, 'x, C, DefaultBump>
+    pub fn req_suffix_async<'x>(&'x mut self) -> RequestSuffixAsync<'x, 'x, C, BumpListAlloc>
     where
         C: 'x,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,

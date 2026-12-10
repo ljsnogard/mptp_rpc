@@ -77,12 +77,15 @@ mod session_state_;
 pub type BumpListAlloc<A = alloc::alloc::Global> =
     bumplist_alloc::BumpListAlloc<bumplist_alloc::NoFreeList, A>;
 
-/// 本 crate 各所有者（客户端 / servlet / 会话）默认使用的 bump 分配器类型。
+/// 客户端的默认 bump 分配器类型：`BigPage<MostFullFirst>` 策略 + `Global`。
 ///
 /// 泛型参数直接是**分配器类型**（`TrBumpListAlloc` 的实现），而不是它背后的
-/// `Global`：这样所有持有 arena 的类型都只写一个参数，前缀 / 头表也直接把同一个
-/// bump 类型当作自己的 allocator。
-pub type DefaultBump = BumpListAlloc;
+/// `Global`：这样持有 arena 的类型只写一个参数，前缀 / 头表也直接把同一个 bump
+/// 类型当作自己的 allocator。服务端仍使用 [`BumpListAlloc`]（`NoFreeList`）。
+pub type DefaultBump = bumplist_alloc::BumpListAlloc<
+    bumplist_alloc::BigPage<bumplist_alloc::MostFullFirst>,
+    alloc::alloc::Global,
+>;
 
 pub use bumplist_alloc::PageSize;
 pub use error_::{ClientError, ProtocolError, ServeError, StateError, TransportError};

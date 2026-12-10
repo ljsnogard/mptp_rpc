@@ -33,23 +33,23 @@ use bumplist_alloc::TrBumpListAlloc;
 
 use super::prep_ctx_::ServingPrepCtx;
 use crate::{
-    DefaultBump,
+    BumpListAlloc,
     messaging::{Headers, RequestPrefix, ResponsePrefix},
     ring_prepare_::TrPrepFactory,
     x_deps::abs_mptp,
 };
 
 /// 本 crate 的请求前缀：`A` 是会话自己的 bump 分配器类型。
-pub type ReqPrefix<A = DefaultBump> = RequestPrefix<A>;
+pub type ReqPrefix<A = BumpListAlloc> = RequestPrefix<A>;
 
 /// 本 crate 的回复前缀。
-pub type RespPrefix<A = DefaultBump> = ResponsePrefix<A>;
+pub type RespPrefix<A = BumpListAlloc> = ResponsePrefix<A>;
 
 /// 本 crate 的请求头表。
-pub type ReqHeaders<A = DefaultBump> = Headers<A>;
+pub type ReqHeaders<A = BumpListAlloc> = Headers<A>;
 
 /// 本 crate 的回复头表。
-pub type RespHeaders<A = DefaultBump> = Headers<A>;
+pub type RespHeaders<A = BumpListAlloc> = Headers<A>;
 
 /// 一个 MPTP 服务端实现所需的**全部**配置。
 ///
@@ -63,7 +63,7 @@ pub type RespHeaders<A = DefaultBump> = Headers<A>;
 /// [`XtWritePrefixAsync`](crate::messaging::XtWritePrefixAsync) 写出。
 ///
 /// 这三条等式不是「填空」，而是「线上格式由本 crate 拥有」在类型层面的落地。
-pub trait TrConfig<A = DefaultBump>
+pub trait TrConfig<A = BumpListAlloc>
 where
     Self: 'static
         + Sized

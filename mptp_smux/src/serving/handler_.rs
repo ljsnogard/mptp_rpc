@@ -28,7 +28,7 @@ use super::{
     session_::ServingSession,
 };
 use crate::{
-    DefaultBump,
+    BumpListAlloc,
     error_::{ServeError, StateError},
     method_set_::MethodSet,
     x_deps::{abs_cancel, abs_mptp, gen_mcf2},
@@ -45,7 +45,7 @@ use crate::{
 ///
 /// 协议层不再提供这条契约（[`abs_mptp`] 只保留 [`srv_config`] 与会话形状），因此它落在
 /// 本 crate：`LegacyHandler` 是它的唯一适配器。
-pub trait TrReqHandler<C, B = DefaultBump>
+pub trait TrReqHandler<C, B = BumpListAlloc>
 where
     C: srv_config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -75,7 +75,7 @@ where
 }
 
 /// 服务端单一 handler。
-pub trait TrServeHandler<C, B = DefaultBump>
+pub trait TrServeHandler<C, B = BumpListAlloc>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,

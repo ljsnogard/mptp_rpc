@@ -28,7 +28,7 @@
 //! [`MptpClient::request_to_dock_async`](super::MptpClient::request_to_dock_async)。`MptpClient`
 //! **自己不持有任何垛口**：本端每次由连接安排，远端每次由调用决定。
 
-use alloc::string::ToString;
+use alloc::{alloc::Global, string::ToString};
 use core::{
     alloc::AllocatorClone,
     mem::MaybeUninit,
@@ -44,7 +44,7 @@ use abs_smux::{
     dock::TrDock,
 };
 use bumplist_alloc::{
-    BumpListAllocError, PageSize, TrBumpListAlloc,
+    BigPage, BumpListAlloc, BumpListAllocError, MostFullFirst, PageSize, TrBumpListAlloc,
 };
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::XtWritePrefixAsync;
@@ -120,7 +120,9 @@ where
         page_size: PageSize,
     ) -> Result<Self, BumpListAllocError> {
         // 构造时立即申请初始化页；之后所有请求的分配都从这一片页池里走。
-        let bump = crate::BumpListAlloc::new(page_size)?;
+        // 客户端 root bump 使用大页策略；请求 / 会话继续克隆同一个句柄。
+        let bump =
+            BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, page_size)?;
         Result::Ok(MptpClient { conn_: conn, bump_: bump })
     }
 }

@@ -32,7 +32,7 @@ use mptp_wire::{
 
 use super::config::{ChannelRx, ChannelTx, TrConfig};
 use crate::{
-    DefaultBump,
+    BumpListAlloc,
     body_::{BodyPlan, BodyRead, BodyState, SuffixRead},
     copy_::{CopyError, copy_all_async_, copy_sized_async_, drain_to_eof_async_},
     error_::{ProtocolError, ServeError, StateError},
@@ -50,7 +50,7 @@ pub type RequestSuffixRead<'f, C> = SuffixRead<'f, ChannelRx<C>>;
 /// [`ServingSession::take_parts`] 交出的四件套。
 ///
 /// 头表与位置字符串由会话 arena `'a` 分配，因此类型带 `'a`，不会活过会话。
-pub type ServingParts<C, B = DefaultBump> = (
+pub type ServingParts<C, B = BumpListAlloc> = (
     ChannelTx<C>,
     ChannelRx<C>,
     Headers<B>,
@@ -62,7 +62,7 @@ pub type ServingParts<C, B = DefaultBump> = (
 /// `'a` 是**会话 arena**：本次请求的请求前缀、位置、头表副本与回复前缀都分配在它里面，
 /// 会话结束时整体释放。它由 [`MptpServlet`](super::MptpServlet) 的 root arena 派生，
 /// 因此不会活过 servlet。
-pub struct ServingSession<C, B = DefaultBump>
+pub struct ServingSession<C, B = BumpListAlloc>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -362,7 +362,7 @@ where
 ///
 /// `'b` 是对会话的借用，`'a` 是会话 arena；两者分开是因为 `&'b mut ServingSession<C, B>`
 /// 对 `'a` 不变，不能把会话借用“缩短”成 arena 生命周期。
-pub struct ResponseBuilder<'b, C, B = DefaultBump>
+pub struct ResponseBuilder<'b, C, B = BumpListAlloc>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -479,7 +479,7 @@ where
 /// [`ResponseBuilder::no_body_async`] / [`ResponseBuilder::sized_async`] /
 /// [`ResponseBuilder::chunked_async`] 返回本类型，因此 `Pull` / `Call` 可以先写回复体
 /// 再写回复后缀流。
-pub struct ResponseBodyWriter<'b, C, B = DefaultBump>
+pub struct ResponseBodyWriter<'b, C, B = BumpListAlloc>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -743,7 +743,7 @@ where
 /// [`finish_async`](Self::finish_async) 返回的 future 都实现
 /// [`TrMayCancel`]，调用方用 `.may_cancel_with(token)` 施加取消令牌。`finish_async`
 /// 复用标准收尾顺序：先半关闭写端，再读尽对端，最后把会话置为终止。
-pub struct SuffixStream<'b, C, B = DefaultBump>
+pub struct SuffixStream<'b, C, B = BumpListAlloc>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
