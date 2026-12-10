@@ -23,7 +23,7 @@ use abs_smux::{
 use bumplist_alloc::{PageSize, TrBumpListAlloc};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
-    HeaderKey, HeaderVal, ResponsePrefix, read_request_prefix_with_async,
+    HeaderKey, HeaderVal, ResponsePrefix, XtReadPrefixAsync,
 };
 
 use super::{
@@ -251,7 +251,8 @@ where
     let alloc = servlet.new_request_alloc();
     // 请求前缀与会话共享同一个 bump：位置、头表都直接从 `alloc` 分配并随前缀
     // 一起进入会话，不需要再解一次「借用 arena → 搬进会话」的中间态。
-    let prefix = read_request_prefix_with_async(&mut rx, &alloc)
+    let prefix = rx
+        .read_request_owned_async(&alloc)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| ServeError::Protocol(ProtocolError::RequestPrefixDecode(err)))?;

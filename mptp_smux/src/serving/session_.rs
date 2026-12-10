@@ -26,8 +26,8 @@ use abs_mptp::{
 use abs_str::str_alloc::String;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
-    HeaderKey, HeaderVal, Headers, RequestPrefix, ResponsePrefix, chunked::ChunkedEncode,
-    write_response_prefix_async,
+    HeaderKey, HeaderVal, Headers, RequestPrefix, ResponsePrefix, XtWritePrefixAsync,
+    chunked::ChunkedEncode,
 };
 
 use super::config::{ChannelRx, ChannelTx, TrConfig};
@@ -562,7 +562,7 @@ where
 {
     {
         let tx = session.core_.tx_mut_()?;
-        write_response_prefix_async(&prefix, tx)
+        tx.write_response_prefix_async(&prefix)
             .may_cancel_with(cancel.child_token())
             .await
             .map_err(|err| ServeError::Protocol(ProtocolError::ResponsePrefixEncode(err)))?;

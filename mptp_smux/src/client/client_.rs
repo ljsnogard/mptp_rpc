@@ -8,7 +8,7 @@
 //! 3. **准备 ring 内存**：按本条子流的环境（两个 dock + 角色）现场构造工厂，让它生产一份
 //!    准备器——这是本模块与上游契约的接缝，也是「内存从哪来」唯一的决策点；
 //! 4. `accept_async(welcome, prepare)`：交出准备器，换回该子流的收发半边——建流唯一的提交点；
-//! 5. 写出请求前缀（[`write_request_prefix_async`](crate::messaging::write_request_prefix_async)），
+//! 5. 写出请求前缀（[`XtWritePrefixAsync`](crate::messaging::XtWritePrefixAsync)），
 //!    把两个半边包成 [`MptpSession`](super::MptpSession) 交给调用者。
 //!
 //! # ring 内存的两条来源

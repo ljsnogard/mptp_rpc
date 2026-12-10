@@ -60,7 +60,7 @@ pub type RespHeaders<A = DefaultBump> = Headers<A>;
 /// 服务端 handler 拿到的是**请求前缀的头表**（[`Headers`]）的可变引用：框架从前缀只读地
 /// 借出它、克隆一份再交出去，因此 handler 往里加 / 改 / 删头不会影响已经解出的前缀。
 /// 回复前缀同样是 [`ResponsePrefix`]，由 handler 通过
-/// [`write_response_prefix_async`](crate::messaging::write_response_prefix_async) 写出。
+/// [`XtWritePrefixAsync`](crate::messaging::XtWritePrefixAsync) 写出。
 ///
 /// 这三条等式不是「填空」，而是「线上格式由本 crate 拥有」在类型层面的落地。
 pub trait TrConfig<A = DefaultBump>

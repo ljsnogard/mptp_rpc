@@ -61,10 +61,9 @@ use abs_mptp::{
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
-    RequestPrefix, ResponsePrefix,
+    RequestPrefix, ResponsePrefix, XtReadPrefixAsync,
     chunked::ChunkedEncode,
     limited::LimitedReader,
-    prefix::read_response_prefix_with_async,
 };
 
 use super::{
@@ -689,7 +688,7 @@ where
     let arena = session.bump_.clone();
     let prefix = {
         let rx = session.core_.rx_mut_()?;
-        read_response_prefix_with_async(rx, &arena)
+        rx.read_response_owned_async(&arena)
             .may_cancel_with(cancel.child_token())
             .await
             .map_err(|err| ClientError::Protocol(ProtocolError::ResponsePrefixDecode(err)))?
