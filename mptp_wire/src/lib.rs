@@ -51,7 +51,7 @@ mod error_;
 mod headers_;
 mod io_;
 mod num_or_str_;
-mod prefix_;
+pub mod prefix;
 
 pub mod chunked;
 pub mod limited;
@@ -61,13 +61,7 @@ pub use error_::MessagingError;
 pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope, TrHeadersIter};
 pub use io_::ReadExactError;
 pub use num_or_str_::U16OrStr;
-pub use prefix_::{
-    ReadRequestPrefixInAsync, ReadRequestPrefixWithAsync, ReadResponsePrefixInAsync,
-    ReadResponsePrefixWithAsync, RequestPrefix, ResponsePrefix, TrRequestPrefixWrite,
-    TrResponsePrefixWrite, WriteRequestPrefixAsync, WriteResponsePrefixAsync,
-    read_request_prefix_in_async, read_request_prefix_with_async, read_response_prefix_in_async,
-    read_response_prefix_with_async, write_request_prefix_async, write_response_prefix_async,
-};
+pub use prefix::{XtReadPrefixAsync, XtWritePrefixAsync};
 
 /// 本 crate 依赖的外部 crate 转出，供下游与宏生成代码不必逐条声明版本。
 ///

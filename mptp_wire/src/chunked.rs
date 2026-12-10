@@ -66,7 +66,7 @@ use abs_buff::{
     gen_may_cancel_future,
     x_deps::anylr,
 };
-use abs_cancel::{TrCancellationToken, ok_or::XtOkOr};
+use abs_cancel::{TrCancellationToken, TrMayCancel, ok_or::XtOkOr};
 use anylr::SomeOf;
 
 use crate::{
@@ -515,10 +515,8 @@ impl<'a, R> TrBuffTryRead<u8> for ChunkedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SegmRef<'f>
-        = LimitedRefSegm<'f, R::SegmRef<'f>>
-    where
-        Self: 'f;
+    type SegmRef<'f> = LimitedRefSegm<'f, R::SegmRef<'f>> where Self: 'f;
+
     type Err = ChunkedReadError<R::Err>;
 
     fn try_read<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
@@ -536,10 +534,7 @@ impl<'a, R> TrBuffRead<u8> for ChunkedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type ReadAsync<'f>
-        = ChunkedReadAsync<'f, 'f, R>
-    where
-        Self: 'f;
+    type ReadAsync<'f> = ChunkedReadAsync<'f, 'f, R> where Self: 'f;
 
     fn read_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::ReadAsync<'f> {
         ChunkedReadAsync::new(

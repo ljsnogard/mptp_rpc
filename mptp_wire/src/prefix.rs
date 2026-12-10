@@ -33,16 +33,14 @@
 //! 元组会多写一个数组头，直接改变线上字节。头表本身是「数字或字符串键 → 数字或
 //! `[type_id, bin]` 值」的映射，没有头时写 `nil`。
 //!
-//! 写侧对任意 [`TrRequestPrefix`] / [`TrResponsePrefix`] 生效
-//! （[`TrRequestPrefixWrite`] / [`TrResponsePrefixWrite`]）；读侧收敛到本模块的
-//! [`RequestPrefix`] / [`ResponsePrefix`]，因为读入需要调用方提供的 arena 与具体
-//! allocator。
+//! 写侧与读侧都通过 [`XtBuffWritePrefix`] / [`XtBuffReadPrefix`] 扩展在
+//! `TrBuffWrite` / `TrBuffRead` 上；读侧仍产出本模块的 [`RequestPrefix`] /
+//! [`ResponsePrefix`]，因为读入需要调用方提供的 arena 与具体 allocator。
 
 use alloc::alloc::Global;
 use core::{
     alloc::{Allocator, AllocatorClone},
     fmt,
-    future::Future,
 };
 
 use abs_buff::{TrBuffRead, TrBuffWrite};
@@ -253,10 +251,7 @@ impl<A> TrMsgPrefix for RequestPrefix<A>
 where
     A: AllocatorClone,
 {
-    type Headers<'f>
-        = Headers<A>
-    where
-        Self: 'f;
+    type Headers<'f> = Headers<A> where Self: 'f;
 
     fn headers(&self) -> Option<&Self::Headers<'_>> {
         self.headers_.as_ref()
@@ -411,10 +406,7 @@ impl<A> TrMsgPrefix for ResponsePrefix<A>
 where
     A: AllocatorClone,
 {
-    type Headers<'f>
-        = Headers<A>
-    where
-        Self: 'f;
+    type Headers<'f> = Headers<A> where Self: 'f;
 
     fn headers(&self) -> Option<&Self::Headers<'_>> {
         self.headers_.as_ref()
@@ -457,12 +449,14 @@ const fn method_from_u8_(code: u8) -> Option<AccessMethod> {
 // 写侧扩展 trait
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
-/// 请求前缀的写侧扩展：任何 [`TrRequestPrefix`] 只要头表实现 [`TrHeadersIter`]，
-/// 就能按 MPTP 线格式写出。
+/// 在任意 [`TrBuffWrite`] 上写 MPTP 前缀的扩展方法。
 ///
-/// 这是「扩展方法」风格的 trait：调用方无需把前缀转成本 crate 的 [`RequestPrefix`]。
-/// 解码侧仍是本 crate 的两个具体类型（前缀的读入需要 arena 与具体 allocator，
-/// 由 [`read_request_prefix_in_async`] / [`read_request_prefix_with_async`] 承担）。
+/// 扩展点放在**写缓冲**而不是前缀类型上：以后接入 `std::io::Write` 等其它 IO 时，
+/// 只需为对应适配器实现本 trait，不需要改 [`TrRequestPrefix`] /
+/// [`TrResponsePrefix`]。
+///
+/// 方法返回的 future 实现 `TrMayCancel`：调用者可以 `.may_cancel_with(token).await`，
+/// 也可以直接 `.await`（不带取消令牌）。本 trait 不强制调用者持有取消令牌。
 ///
 /// # Examples
 ///
@@ -471,125 +465,186 @@ const fn method_from_u8_(code: u8) -> Option<AccessMethod> {
 ///
 /// use mptp_wire::x_deps::{
 ///     abs_buff::TrBuffWrite,
-///     abs_cancel::NonCancellableToken,
+///     abs_cancel::{NonCancellableToken, TrMayCancel},
 ///     abs_mptp::spec::access_method::AccessMethod,
 /// };
-/// use mptp_wire::{RequestPrefix, TrRequestPrefixWrite};
+/// use mptp_wire::{RequestPrefix, XtBuffWritePrefix};
 ///
 /// async fn demo(tx: &mut impl TrBuffWrite<u8>) {
 ///     let prefix = RequestPrefix::new_in(AccessMethod::View, "/x", Global);
-///     prefix
-///         .write_prefix_async(tx, NonCancellableToken::new())
+///     tx.write_request_async(&prefix)
+///         .may_cancel_with(NonCancellableToken::new())
 ///         .await
 ///         .expect("请求前缀应当写出");
 /// }
 /// ```
-///
-/// A request-prefix write extension: any [`TrRequestPrefix`] whose header map implements
-/// [`TrHeadersIter`] can be written in MPTP wire order.
-pub trait TrRequestPrefixWrite: TrRequestPrefix {
-    /// 按 `access_method → location → headers` 写出本前缀。
-    ///
-    /// 三个部分各是一个独立的顶层 MessagePack 值；`headers()` 为 `None` 时写
-    /// MessagePack `nil`，而不是空 map。
+pub trait XtWritePrefixAsync: TrBuffWrite<u8> + Sized {
+    /// 按 `access_method → location → headers` 写出请求前缀。
     ///
     /// # Errors
     ///
-    /// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError`]。
-    fn write_prefix_async<'f, W, K>(
-        &'f self,
-        tx: &'f mut W,
-        cancel: K,
-    ) -> impl Future<Output = Result<(), MessagingError>>
+    /// future 以 [`MessagingError`] 报告编码 / 写子流失败；取消通过
+    /// `may_cancel_with` 接入。
+    fn write_request_prefix_async<'f, P>(
+        &'f mut self,
+        prefix: &'f P,
+    ) -> WriteRequestPrefixAsync<'f, 'f, P, Self>
     where
-        W: TrBuffWrite<u8>,
-        K: TrCancellationToken,
-        Self::Headers<'f>: TrHeadersIter,
+        P: 'f + TrRequestPrefix,
+        P::Headers<'f>: TrHeadersIter;
+
+    /// 按 `status → headers` 写出回复前缀。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`XtBuffWritePrefix::write_request_async`]。
+    fn write_response_prefix_async<'f, P>(
+        &'f mut self,
+        prefix: &'f P,
+    ) -> WriteResponsePrefixAsync<'f, 'f, P, Self>
+    where
+        P: 'f + TrResponsePrefix,
+        P::Headers<'f>: TrHeadersIter;
+}
+
+impl<W> XtWritePrefixAsync for W
+where
+    W: TrBuffWrite<u8> + Sized,
+{
+    fn write_request_prefix_async<'f, P>(
+        &'f mut self,
+        prefix: &'f P,
+    ) -> WriteRequestPrefixAsync<'f, 'f, P, Self>
+    where
+        P: 'f + TrRequestPrefix,
+        P::Headers<'f>: TrHeadersIter,
     {
-        async move {
-            let method_code = self.method() as u8;
-            let location = self.location();
-            encode_value_async_(tx, &method_code, cancel.child_token()).await?;
-            encode_value_async_(tx, &location, cancel.child_token()).await?;
-            match self.headers() {
-                Option::Some(headers) => {
-                    write_headers_async_(headers, tx, cancel).await?;
-                }
-                Option::None => {
-                    write_all_async_(tx, &[K_MP_NIL], cancel).await?;
-                }
-            }
-            Result::Ok(())
-        }
+        WriteRequestPrefixAsync::new(prefix, self)
+    }
+
+    fn write_response_prefix_async<'f, P>(
+        &'f mut self,
+        prefix: &'f P,
+    ) -> WriteResponsePrefixAsync<'f, 'f, P, Self>
+    where
+        P: 'f + TrResponsePrefix,
+        P::Headers<'f>: TrHeadersIter,
+    {
+        WriteResponsePrefixAsync::new(prefix, self)
     }
 }
 
-impl<P> TrRequestPrefixWrite for P where P: TrRequestPrefix {}
-
-/// 回复前缀的写侧扩展：任何 [`TrResponsePrefix`] 只要头表实现 [`TrHeadersIter`]，
-/// 就能按 MPTP 线格式写出。
+/// 在任意 [`TrBuffRead`] 上读 MPTP 前缀的扩展方法。
 ///
-/// 解码侧仍是本 crate 的具体 [`ResponsePrefix`]，理由同 [`TrRequestPrefixWrite`]。
+/// `*_borrowed_async` 返回 allocator 为 `&'alloc A` 的前缀，不能活过 `arena`；
+/// `*_owned_async` 返回**拥有** allocator `A` 的前缀。两者都产出具体的
+/// [`RequestPrefix`] / [`ResponsePrefix`]。
 ///
-/// A response-prefix write extension: any [`TrResponsePrefix`] whose header map implements
-/// [`TrHeadersIter`] can be written in MPTP wire order.
+/// 返回的 future 同样实现 `TrMayCancel`：是否接入取消令牌由调用者决定。
 ///
 /// # Examples
 ///
 /// ```
 /// use std::alloc::Global;
 ///
-/// use mptp_wire::x_deps::{
-///     abs_buff::TrBuffWrite,
-///     abs_cancel::NonCancellableToken,
-///     abs_mptp::spec::Status,
-/// };
-/// use mptp_wire::{ResponsePrefix, TrResponsePrefixWrite};
+/// use mptp_wire::x_deps::abs_buff::SliceBuffRead;
+/// use mptp_wire::{RequestPrefix, XtBuffReadPrefix};
 ///
-/// async fn demo(tx: &mut impl TrBuffWrite<u8>) {
-///     let prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::Ok);
-///     prefix
-///         .write_prefix_async(tx, NonCancellableToken::new())
+/// async fn demo(bytes: &[u8]) {
+///     let mut rx = SliceBuffRead::new(bytes);
+///     let prefix: RequestPrefix<&Global> = rx
+///         .read_request_borrowed_async(&Global)
 ///         .await
-///         .expect("回复前缀应当写出");
+///         .expect("请求前缀应当解出");
+///     let _ = prefix.location();
 /// }
 /// ```
-pub trait TrResponsePrefixWrite: TrResponsePrefix {
-    /// 按 `status → headers` 写出本前缀。
-    ///
-    /// 两个部分各是一个独立的顶层 MessagePack 值；`headers()` 为 `None` 时写
-    /// MessagePack `nil`，而不是空 map。
-    ///
-    /// # Errors
-    ///
-    /// 编码失败、写子流失败，或等待期间被取消时返回 [`MessagingError`]。
-    fn write_prefix_async<'f, W, K>(
-        &'f self,
-        tx: &'f mut W,
-        cancel: K,
-    ) -> impl Future<Output = Result<(), MessagingError>>
+pub trait XtReadPrefixAsync: TrBuffRead<u8> + Sized {
+    /// 读请求前缀；返回 allocator 为 `&'alloc A` 的前缀。
+    fn read_request_borrowed_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadRequestPrefixInAsync<'f, 'alloc, 'f, Self, A>
     where
-        W: TrBuffWrite<u8>,
-        K: TrCancellationToken,
-        Self::Headers<'f>: TrHeadersIter,
-    {
-        async move {
-            let status_code = self.status().inner();
-            encode_value_async_(tx, &status_code, cancel.child_token()).await?;
-            match self.headers() {
-                Option::Some(headers) => {
-                    write_headers_async_(headers, tx, cancel).await?;
-                }
-                Option::None => {
-                    write_all_async_(tx, &[K_MP_NIL], cancel).await?;
-                }
-            }
-            Result::Ok(())
-        }
-    }
+        A: Allocator + 'alloc,
+        'alloc: 'f;
+
+    /// 读请求前缀；返回**拥有** allocator `A` 的前缀。
+    fn read_request_owned_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadRequestPrefixWithAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: AllocatorClone + 'alloc + 'f,
+        'alloc: 'f;
+
+    /// 读回复前缀；返回 allocator 为 `&'alloc A` 的前缀。
+    fn read_response_borrowed_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadResponsePrefixInAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: Allocator + 'alloc,
+        'alloc: 'f;
+
+    /// 读回复前缀；返回**拥有** allocator `A` 的前缀。
+    fn read_response_owned_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadResponsePrefixWithAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: AllocatorClone + 'alloc + 'f,
+        'alloc: 'f;
 }
 
-impl<P> TrResponsePrefixWrite for P where P: TrResponsePrefix {}
+impl<R> XtReadPrefixAsync for R
+where
+    R: TrBuffRead<u8> + Sized,
+{
+    fn read_request_borrowed_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadRequestPrefixInAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: Allocator + 'alloc,
+        'alloc: 'f,
+    {
+        ReadRequestPrefixInAsync::new(self, arena)
+    }
+
+    fn read_request_owned_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadRequestPrefixWithAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: AllocatorClone + 'alloc + 'f,
+        'alloc: 'f,
+    {
+        ReadRequestPrefixWithAsync::new(self, arena)
+    }
+
+    fn read_response_borrowed_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadResponsePrefixInAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: Allocator + 'alloc,
+        'alloc: 'f,
+    {
+        ReadResponsePrefixInAsync::new(self, arena)
+    }
+
+    fn read_response_owned_async<'f, 'alloc, A>(
+        &'f mut self,
+        arena: &'alloc A,
+    ) -> ReadResponsePrefixWithAsync<'f, 'alloc, 'f, Self, A>
+    where
+        A: AllocatorClone + 'alloc + 'f,
+        'alloc: 'f,
+    {
+        ReadResponsePrefixWithAsync::new(self, arena)
+    }
+}
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 请求前缀
@@ -605,28 +660,41 @@ impl<P> TrResponsePrefixWrite for P where P: TrResponsePrefix {}
 pub fn write_request_prefix_async<'f, A, W>(
     prefix: &'f RequestPrefix<A>,
     tx: &'f mut W,
-) -> WriteRequestPrefixAsync<'f, 'f, A, W>
+) -> WriteRequestPrefixAsync<'f, 'f, RequestPrefix<A>, W>
 where
     A: AllocatorClone,
     W: 'f + TrBuffWrite<u8>,
 {
-    WriteRequestPrefixAsync::new(prefix, tx)
+    tx.write_request_prefix_async(prefix)
 }
 
 /// [`write_request_prefix_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(WriteRequestPrefix, pub, new(pub(crate)))]
-async fn write_request_prefix_async_<'f, A, W, K>(
-    prefix: &'f RequestPrefix<A>,
+async fn write_request_prefix_async_<'f, P, W, K>(
+    prefix: &'f P,
     tx: &'f mut W,
     cancel: K,
 ) -> Result<(), MessagingError>
 where
-    A: AllocatorClone,
+    P: TrRequestPrefix,
+    P::Headers<'f>: TrHeadersIter,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    <RequestPrefix<A> as TrRequestPrefixWrite>::write_prefix_async(prefix, tx, cancel).await
+    let method_code = prefix.method() as u8;
+    let location = prefix.location();
+    encode_value_async_(tx, &method_code, cancel.child_token()).await?;
+    encode_value_async_(tx, &location, cancel.child_token()).await?;
+    match prefix.headers() {
+        Option::Some(headers) => {
+            write_headers_async_(headers, tx, cancel).await?;
+        }
+        Option::None => {
+            write_all_async_(tx, &[K_MP_NIL], cancel).await?;
+        }
+    }
+    Result::Ok(())
 }
 
 /// 从接收半边解出一个请求前缀，所有堆内存都由 `arena` 分配。
@@ -645,7 +713,7 @@ where
     A: Allocator + 'alloc,
     'alloc: 'f,
 {
-    ReadRequestPrefixInAsync::new(rx, arena)
+    rx.read_request_borrowed_async(arena)
 }
 
 /// [`read_request_prefix_in_async`] 的 step 函数。
@@ -689,7 +757,7 @@ where
     R: 'f + TrBuffRead<u8>,
     A: AllocatorClone + 'alloc + 'f,
 {
-    ReadRequestPrefixWithAsync::new(rx, arena)
+    rx.read_request_owned_async(arena)
 }
 
 /// [`read_request_prefix_with_async`] 的 step 函数。
@@ -747,28 +815,39 @@ where
 pub fn write_response_prefix_async<'f, A, W>(
     prefix: &'f ResponsePrefix<A>,
     tx: &'f mut W,
-) -> WriteResponsePrefixAsync<'f, 'f, A, W>
+) -> WriteResponsePrefixAsync<'f, 'f, ResponsePrefix<A>, W>
 where
     A: AllocatorClone,
     W: 'f + TrBuffWrite<u8>,
 {
-    WriteResponsePrefixAsync::new(prefix, tx)
+    tx.write_response_prefix_async(prefix)
 }
 
 /// [`write_response_prefix_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(WriteResponsePrefix, pub, new(pub(crate)))]
-async fn write_response_prefix_async_<'f, A, W, K>(
-    prefix: &'f ResponsePrefix<A>,
+async fn write_response_prefix_async_<'f, P, W, K>(
+    prefix: &'f P,
     tx: &'f mut W,
     cancel: K,
 ) -> Result<(), MessagingError>
 where
-    A: AllocatorClone,
+    P: TrResponsePrefix,
+    P::Headers<'f>: TrHeadersIter,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    <ResponsePrefix<A> as TrResponsePrefixWrite>::write_prefix_async(prefix, tx, cancel).await
+    let status_code = prefix.status().inner();
+    encode_value_async_(tx, &status_code, cancel.child_token()).await?;
+    match prefix.headers() {
+        Option::Some(headers) => {
+            write_headers_async_(headers, tx, cancel).await?;
+        }
+        Option::None => {
+            write_all_async_(tx, &[K_MP_NIL], cancel).await?;
+        }
+    }
+    Result::Ok(())
 }
 
 /// 从接收半边解出一个回复前缀，所有堆内存都由 `arena` 分配。
@@ -785,7 +864,7 @@ where
     A: Allocator + 'alloc,
     'alloc: 'f,
 {
-    ReadResponsePrefixInAsync::new(rx, arena)
+    rx.read_response_borrowed_async(arena)
 }
 
 /// [`read_response_prefix_in_async`] 的 step 函数。
@@ -826,7 +905,7 @@ where
     R: 'f + TrBuffRead<u8>,
     A: AllocatorClone + 'alloc + 'f,
 {
-    ReadResponsePrefixWithAsync::new(rx, arena)
+    rx.read_response_owned_async(arena)
 }
 
 /// [`read_response_prefix_with_async`] 的 step 函数。
@@ -1197,8 +1276,12 @@ mod tests_ {
 
         let mut custom_bytes = [0u8; 64usize];
         let mut custom_sink = SliceBuffWrite::new(custom_bytes.as_mut_slice());
-        block_on_(custom.write_prefix_async(&mut custom_sink, NonCancellableToken::new()))
-            .expect("自定义请求前缀编码应当成功");
+        block_on_(
+            custom_sink
+                .write_request_prefix_async(&custom)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("自定义请求前缀编码应当成功");
         let left = custom_sink.producer_state().expect("切片设备恒有状态").0;
         let written_custom = custom_bytes.len() - left;
 
@@ -1235,8 +1318,12 @@ mod tests_ {
 
         let mut custom_bytes = [0u8; 16usize];
         let mut custom_sink = SliceBuffWrite::new(custom_bytes.as_mut_slice());
-        block_on_(custom.write_prefix_async(&mut custom_sink, NonCancellableToken::new()))
-            .expect("自定义回复前缀编码应当成功");
+        block_on_(
+            custom_sink
+                .write_response_prefix_async(&custom)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("自定义回复前缀编码应当成功");
         let left = custom_sink.producer_state().expect("切片设备恒有状态").0;
         let written_custom = custom_bytes.len() - left;
 
@@ -1292,5 +1379,95 @@ mod tests_ {
             prefix.headers().and_then(Headers::body_size),
             Option::Some(8usize)
         );
+    }
+
+    /// 验证读侧扩展方法能从任意 `TrBuffRead` 解出具体的 `RequestPrefix`。
+    /// Test that the read extension decodes a concrete `RequestPrefix` from any
+    /// `TrBuffRead`.
+    ///
+    /// - 手段 / Means：先用公开写入口编码一个请求前缀，再用 `read_request_owned_async`
+    ///   解码。
+    /// - 判断 / Verdict：方法、位置与头表都一致。
+    #[test]
+    fn buff_read_extension_reads_request_prefix_() {
+        let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
+        prefix
+            .headers_mut(Global)
+            .set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        let mut storage = [0u8; 64usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(
+            write_request_prefix_async(&prefix, &mut sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("请求前缀编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+
+        let mut src = SliceBuffRead::new(&storage[..written]);
+        let decoded: RequestPrefix<Global> = block_on_(
+            src.read_request_owned_async(&Global)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("读侧扩展应当解出请求前缀");
+        assert_eq!(decoded.method(), AccessMethod::Call);
+        assert_eq!(decoded.location(), "/x");
+        assert_eq!(decoded.headers().and_then(Headers::body_size), Option::None);
+    }
+
+    /// 验证读侧扩展的借用形态返回 allocator 为 `&A` 的前缀。
+    /// Test that the borrowed read extension returns a prefix whose allocator is `&A`.
+    ///
+    /// - 手段 / Means：编码 `View + "/y"`，用 `read_request_borrowed_async(&arena)` 解码。
+    /// - 判断 / Verdict：得到 `RequestPrefix<&Global>` 且位置一致。
+    #[test]
+    fn buff_read_extension_reads_borrowed_request_prefix_() {
+        let prefix = RequestPrefix::new_in(AccessMethod::View, "/y", Global);
+        let mut storage = [0u8; 32usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(
+            write_request_prefix_async(&prefix, &mut sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("请求前缀编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+
+        let arena = Global;
+        let mut src = SliceBuffRead::new(&storage[..written]);
+        let decoded: RequestPrefix<&Global> = block_on_(
+            src.read_request_borrowed_async(&arena)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("借用形态应当解出请求前缀");
+        assert_eq!(decoded.method(), AccessMethod::View);
+        assert_eq!(decoded.location(), "/y");
+    }
+
+    /// 验证扩展方法不强制调用者传取消令牌：不调用 `may_cancel_with` 也能完成。
+    /// Test that the extension does not force a cancellation token: the
+    /// `IntoFuture` path completes without `may_cancel_with`.
+    ///
+    /// - 手段 / Means：编码 `View + "/z"`，解码时直接 `into_future()`。
+    /// - 判断 / Verdict：`IntoFuture` 路径成功解出前缀。
+    #[test]
+    fn buff_read_extension_runs_without_cancel_token_() {
+        let prefix = RequestPrefix::new_in(AccessMethod::View, "/z", Global);
+        let mut storage = [0u8; 32usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(
+            write_request_prefix_async(&prefix, &mut sink)
+                .may_cancel_with(NonCancellableToken::new()),
+        )
+        .expect("请求前缀编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+
+        let mut src = SliceBuffRead::new(&storage[..written]);
+        let decoded: RequestPrefix<Global> = block_on_(core::future::IntoFuture::into_future(
+            src.read_request_owned_async(&Global),
+        ))
+        .expect("不传取消令牌也应能解出请求前缀");
+        assert_eq!(decoded.location(), "/z");
     }
 }

@@ -660,8 +660,7 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
 ///
 /// [`TrHeaders`] 只提供按键查询；前缀写侧需要按表顺序写出每个键值，因此在这里补出
 /// 条目数与遍历入口。本 crate 已为 [`Headers`] 实现本 trait；自定义头表只要实现
-/// `len` / `iter`，就能通过 [`TrRequestPrefixWrite`](crate::TrRequestPrefixWrite) /
-/// [`TrResponsePrefixWrite`](crate::TrResponsePrefixWrite) 写出其前缀。
+/// `len` / `iter`，就能通过 [`XtBuffWritePrefix`](crate::XtBuffWritePrefix) 写出其前缀。
 ///
 /// A header map whose entries can be iterated. [`TrHeaders`] only supports lookup by key;
 /// the prefix writer needs to emit every entry in wire order, hence `len` / `iter`.
