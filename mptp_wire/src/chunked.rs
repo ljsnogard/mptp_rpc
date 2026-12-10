@@ -62,7 +62,7 @@ use core::error::Error;
 use abs_buff::{
     Demand, TrBuffFlush, TrBuffRead, TrBuffTryRead,
     buffer::{TrConsumerState, TrProducerState, TrSegmMut, TrSegmRef},
-    error::{ReadErrTag, TrTaggedError},
+    error::{ReadErrTag, TrTaggedError, WriteErrTag},
     gen_may_cancel_future,
     x_deps::anylr,
 };
@@ -259,14 +259,17 @@ where
 
         // ---- 3. 从源借出这一段 ----
         let read_demand = Demand::no_more_than(cap);
-        let read_fut = src.read_async(&read_demand).into_future();
-        let Result::Ok(res) = read_fut.ok_or(cancel.child_token().cancellation()).await else {
-            return Result::Err(ChunkedEncodeError::Cancelled);
-        };
-        let mut src_segm = match split_some_of_(res) {
+        let mut src_segm = match split_some_of_(
+            src.read_async(&read_demand)
+                .may_cancel_with(cancel.child_token())
+                .await,
+        ) {
             Result::Ok(segm) => segm,
             // 读端报「结束」就是这条体到头了；终止块在循环之后补。
             Result::Err(err) if err.err_tag() == ReadErrTag::Closing => break,
+            Result::Err(err) if err.err_tag() == ReadErrTag::Cancelled => {
+                return Result::Err(ChunkedEncodeError::Cancelled);
+            }
             Result::Err(err) => return Result::Err(ChunkedEncodeError::Source(err)),
         };
         let len = total_of_(&src_segm);
@@ -284,12 +287,15 @@ where
 
         // ---- 4. 写成一块：块长已定，前缀与内容一次写进同一个段 ----
         let frame_demand = Demand::exactly(2usize + len);
-        let write_fut = dst.write_async(&frame_demand).into_future();
-        let Result::Ok(res) = write_fut.ok_or(cancel.child_token().cancellation()).await else {
-            return Result::Err(ChunkedEncodeError::Cancelled);
-        };
-        let mut dst_segm = match split_some_of_(res) {
+        let mut dst_segm = match split_some_of_(
+            dst.write_async(&frame_demand)
+                .may_cancel_with(cancel.child_token())
+                .await,
+        ) {
             Result::Ok(segm) => segm,
+            Result::Err(err) if err.err_tag() == WriteErrTag::Cancelled => {
+                return Result::Err(ChunkedEncodeError::Cancelled);
+            }
             Result::Err(err) => return Result::Err(ChunkedEncodeError::Target(err)),
         };
         let moved = {
@@ -337,12 +343,15 @@ where
 
     // ---- 5. 终止块：长度为 0 的块只有前缀 ----
     let term_demand = Demand::exactly(2usize);
-    let write_fut = dst.write_async(&term_demand).into_future();
-    let Result::Ok(res) = write_fut.ok_or(cancel.child_token().cancellation()).await else {
-        return Result::Err(ChunkedEncodeError::Cancelled);
-    };
-    let mut dst_segm = match split_some_of_(res) {
+    let mut dst_segm = match split_some_of_(
+        dst.write_async(&term_demand)
+            .may_cancel_with(cancel.child_token())
+            .await,
+    ) {
         Result::Ok(segm) => segm,
+        Result::Err(err) if err.err_tag() == WriteErrTag::Cancelled => {
+            return Result::Err(ChunkedEncodeError::Cancelled);
+        }
         Result::Err(err) => return Result::Err(ChunkedEncodeError::Target(err)),
     };
     let head = dst_segm.move_items_from(&0u16.to_be_bytes()[..]);
@@ -515,7 +524,10 @@ impl<'a, R> TrBuffTryRead<u8> for ChunkedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SegmRef<'f> = LimitedRefSegm<'f, R::SegmRef<'f>> where Self: 'f;
+    type SegmRef<'f>
+        = LimitedRefSegm<'f, R::SegmRef<'f>>
+    where
+        Self: 'f;
 
     type Err = ChunkedReadError<R::Err>;
 
@@ -534,7 +546,10 @@ impl<'a, R> TrBuffRead<u8> for ChunkedReader<'a, R>
 where
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type ReadAsync<'f> = ChunkedReadAsync<'f, 'f, R> where Self: 'f;
+    type ReadAsync<'f>
+        = ChunkedReadAsync<'f, 'f, R>
+    where
+        Self: 'f;
 
     fn read_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::ReadAsync<'f> {
         ChunkedReadAsync::new(
@@ -581,8 +596,11 @@ where
                 Option::None => return SomeOf::new_right(ChunkedReadError::Unsatisfied),
             };
             *demand_slot = narrowed;
+            // 段读取返回借用 `'f` 的段：`may_cancel_with` 要求令牌的
+            // `ChildToken: 'f`，而 `gen_mcf2` 当前生成的 future 类型还没有传播
+            // 这个约束（宏通用加严会破坏 abs_buff 的既有调用点）。因此这里暂用
+            // 令牌竞速；块头读取与写侧已经直接把令牌交给底层可取消操作。
             let read_fut = inner.read_async(&*demand_slot).into_future();
-            // 与取消令牌竞速：令牌先就绪就落到 `Err`，底层 future 随语句结束被丢弃。
             let Result::Ok(res) = read_fut.ok_or(cancel.child_token().cancellation()).await else {
                 return SomeOf::new_right(ChunkedReadError::Cancelled);
             };
@@ -597,17 +615,14 @@ where
 
         // 当前块已经读完：读下一个块的长度前缀（2 字节大端）。
         let mut head = [0u8; 2usize];
-        let head_fut = read_exact_into_async_(inner, &mut head, cancel.child_token());
-        match head_fut.ok_or(cancel.child_token().cancellation()).await {
-            Result::Err(_) => return SomeOf::new_right(ChunkedReadError::Cancelled),
-            Result::Ok(Result::Err(err)) => {
-                let err = match err {
-                    ReadExactError::Cancelled { .. } => ChunkedReadError::Cancelled,
-                    other => ChunkedReadError::Header(other),
-                };
-                return SomeOf::new_right(err);
-            }
-            Result::Ok(Result::Ok(())) => {}
+        if let Result::Err(err) =
+            read_exact_into_async_(inner, &mut head, cancel.child_token()).await
+        {
+            let err = match err {
+                ReadExactError::Cancelled { .. } => ChunkedReadError::Cancelled,
+                other => ChunkedReadError::Header(other),
+            };
+            return SomeOf::new_right(err);
         }
         let len = usize::from(u16::from_be_bytes(head));
         if len == 0usize {
