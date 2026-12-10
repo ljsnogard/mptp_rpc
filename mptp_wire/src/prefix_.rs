@@ -533,6 +533,27 @@ impl<P> TrRequestPrefixWrite for P where P: TrRequestPrefix {}
 ///
 /// A response-prefix write extension: any [`TrResponsePrefix`] whose header map implements
 /// [`TrHeadersIter`] can be written in MPTP wire order.
+///
+/// # Examples
+///
+/// ```
+/// use std::alloc::Global;
+///
+/// use mptp_wire::x_deps::{
+///     abs_buff::TrBuffWrite,
+///     abs_cancel::NonCancellableToken,
+///     abs_mptp::spec::Status,
+/// };
+/// use mptp_wire::{ResponsePrefix, TrResponsePrefixWrite};
+///
+/// async fn demo(tx: &mut impl TrBuffWrite<u8>) {
+///     let prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::Ok);
+///     prefix
+///         .write_prefix_async(tx, NonCancellableToken::new())
+///         .await
+///         .expect("回复前缀应当写出");
+/// }
+/// ```
 pub trait TrResponsePrefixWrite: TrResponsePrefix {
     /// 按 `status → headers` 写出本前缀。
     ///

@@ -665,6 +665,22 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
 ///
 /// A header map whose entries can be iterated. [`TrHeaders`] only supports lookup by key;
 /// the prefix writer needs to emit every entry in wire order, hence `len` / `iter`.
+///
+/// # Examples
+///
+/// ```
+/// use std::alloc::Global;
+///
+/// use mptp_wire::{
+///     Headers, TrHeadersIter,
+///     x_deps::abs_mptp::spec::StdHeaderKey,
+/// };
+///
+/// let mut headers = Headers::<Global>::new_in(Global);
+/// headers.set_num(StdHeaderKey::Body_Size, 7u16);
+/// assert_eq!(<Headers<Global> as TrHeadersIter>::len(&headers), 1usize);
+/// assert_eq!(<Headers<Global> as TrHeadersIter>::iter(&headers).count(), 1usize);
+/// ```
 pub trait TrHeadersIter: TrHeaders
 where
     Self::Key: TrNumOrStr<NumType: Copy>,
