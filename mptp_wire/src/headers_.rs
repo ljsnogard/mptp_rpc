@@ -36,10 +36,6 @@ use core::{
     fmt,
 };
 
-use crate::x_deps::{
-    abs_buff::{TrBuffRead, TrBuffWrite},
-    abs_cancel::TrCancellationToken,
-};
 use abs_denco::{
     TrDecode,
     de::{TrBorrowingDecodeMachine, TrBorrowingDecoder},
@@ -52,15 +48,18 @@ use abs_mptp::spec::{
 use abs_str::String;
 use denco_macro::{Decode, Encode};
 
+use super::num_or_str_::U16OrStr;
+use crate::x_deps::{
+    abs_buff::{TrBuffRead, TrBuffWrite},
+    abs_cancel::TrCancellationToken,
+};
 use crate::{
     error_::MessagingError,
     io_::{
-        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_,
-        format_config_, read_byte_async_, write_all_async_,
+        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_, format_config_,
+        read_byte_async_, write_all_async_,
     },
 };
-
-use super::num_or_str_::U16OrStr;
 
 /// 一个头键：数字形态是协议标准键，字符串形态由 [`Allocator`] 分配。
 ///
@@ -930,8 +929,6 @@ where
     }
 }
 
-
-
 /// 写出一张非空头表的 map 帧与全部条目。
 ///
 /// `nil` 帧化由前缀写侧决定。键 / 值完全通过 [`TrHeadersIter`] 与 `abs_mptp` 的
@@ -974,7 +971,6 @@ where
     }
     Result::Ok(())
 }
-
 
 /// 读一张头表；线上是 `nil` 时返回 `None`。
 pub(crate) async fn read_headers_async_<A, R, K>(
@@ -1040,7 +1036,6 @@ where
     Result::Ok(Option::Some(headers))
 }
 
-
 #[cfg(test)]
 mod tests_ {
     //! 头表的纯本地点判定：取值、增删与两个 `abs_mptp` 契约。
@@ -1048,9 +1043,28 @@ mod tests_ {
     //! Local tests for the header map: accessors, mutation and the two `abs_mptp`
     //! contracts.
 
-    use alloc::alloc::Global;
+    use alloc::{alloc::Global, vec::Vec};
 
     use super::*;
+    use crate::x_deps::{
+        abs_buff::{SliceBuffRead, SliceBuffWrite, buffer::TrProducerState},
+        abs_cancel::NonCancellableToken,
+    };
+
+    /// 立即完成的测试执行器：所有操作都是纯内存的，会一直 `Ready`。
+    fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
+    where
+        TyFut: core::future::Future,
+    {
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let mut future = core::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                core::task::Poll::Ready(output) => return output,
+                core::task::Poll::Pending => core::hint::spin_loop(),
+            }
+        }
+    }
 
     /// 造一个标准数字键。
     fn std_key_(key: StdHeaderKey) -> HeaderKey<Global> {
@@ -1317,5 +1331,185 @@ mod tests_ {
             "已有键上重复添加必须交回冲突键"
         );
         assert_eq!(non_empty.len(), 1usize);
+    }
+
+    /// 只编码头表，返回写出的字节。
+    fn encode_headers_(headers: &Headers<Global>) -> Vec<u8> {
+        let mut storage = [0u8; 256usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        block_on_(super::write_headers_async_(
+            headers,
+            &mut sink,
+            NonCancellableToken::new(),
+        ))
+        .expect("头表编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        let written = storage.len() - left;
+        storage[..written].to_vec()
+    }
+
+    /// 验证 `U16OrStr` 的序列化没有变体 tag：整数键就是 MessagePack 整数，
+    /// 字符串键就是 MessagePack 字符串。
+    /// Verify `U16OrStr` serializes without a variant tag: numeric keys are plain
+    /// MessagePack integers and textual keys are plain MessagePack strings.
+    ///
+    /// - 目标 / Goal：头键不写 `[tag, value]` / `{tag: value}` 之类的变体包裹。
+    ///   / Header keys do not get a `[tag, value]` or `{tag: value}` variant
+    ///   wrapper.
+    /// - 手段 / Method：分别用 fixint / uint8 / uint16 数字键与空 / 非空字符串键
+    ///   编码单 entry 头表，逐字节断言（`0x81` 是头表自己的 fixmap 头，
+    ///   紧随其后的就是键本身的 MP tag）。
+    ///   / Encode a one-entry header map with fixint / uint8 / uint16 numeric keys
+    ///   and empty / non-empty textual keys, asserting bytes (the leading `0x81`
+    ///   is the header map's own fixmap header; the next bytes are the key's own
+    ///   MP tag).
+    /// - 判定 / Criteria：字节序列与预期完全一致；若多写一个变体 tag，断言会失败。
+    ///   / The byte sequence matches exactly; an extra variant tag would fail the
+    ///   assertion.
+    #[test]
+    fn u16_or_str_key_serializes_without_tag_() {
+        let numeric_cases: [(u16, &[u8]); 3] = [
+            // fixint 键 + fixint 值
+            (0x05u16, &[0x81, 0x05, 0x07]),
+            // uint8 键（0xA1 = StdHeaderKey::Body_Size）
+            (0xA1u16, &[0x81, 0xcc, 0xA1, 0x07]),
+            // uint16 键
+            (0x1234u16, &[0x81, 0xcd, 0x12, 0x34, 0x07]),
+        ];
+        for (key, expected) in numeric_cases {
+            let mut headers = Headers::<Global>::new_in(Global);
+            headers.set(U16OrStr::U16(key), HeaderVal::from_u16(7u16));
+            assert_eq!(
+                encode_headers_(&headers),
+                expected,
+                "整数键 {key:#06x} 的序列化不应包含变体 tag"
+            );
+        }
+
+        let text_cases: [(&str, &[u8]); 2] = [
+            // 空字符串键：fixstr(0)
+            ("", &[0x81, 0xa0, 0x07]),
+            // "x-custom"：fixstr(8)
+            (
+                "x-custom",
+                &[
+                    0x81, 0xa8, b'x', b'-', b'c', b'u', b's', b't', b'o', b'm', 0x07,
+                ],
+            ),
+        ];
+        for (text, expected) in text_cases {
+            let mut headers = Headers::<Global>::new_in(Global);
+            headers.set(U16OrStr::from_text(text, Global), HeaderVal::from_u16(7u16));
+            assert_eq!(
+                encode_headers_(&headers),
+                expected,
+                "字符串键 {text:?} 的序列化不应包含变体 tag"
+            );
+        }
+    }
+
+    /// 解码一段头表字节，返回头表。
+    fn decode_headers_(bytes: &[u8]) -> Option<Headers<Global>> {
+        let mut src = SliceBuffRead::new(bytes);
+        block_on_(super::read_headers_async_(
+            &mut src,
+            &Global,
+            NonCancellableToken::new(),
+        ))
+        .expect("头表解码应当成功")
+    }
+
+    /// 验证无 tag 的 `U16OrStr` 字节能由新的 `NeedValueOneOf` 键 parser 解回。
+    /// Verify tagless `U16OrStr` bytes decode through the new `NeedValueOneOf`
+    /// key parser.
+    ///
+    /// - 目标 / Goal：fixint / uint8 / uint16 数字键与字符串键都能由同一条
+    ///   `NeedValueOneOf { U16 | STRING }` 路径解回，且值不变。
+    ///   / fixint / uint8 / uint16 numeric keys and textual keys all decode
+    ///   through the same `NeedValueOneOf { U16 | STRING }` path with the value
+    ///   preserved.
+    /// - 手段 / Method：直接解码不含变体 tag 的头表字节（与序列化测试共用
+    ///   期望字节），逐项比较键和值。
+    ///   / Decode tagless header-map bytes (same expected bytes as the
+    ///   serialization test) and compare key and value.
+    /// - 判定 / Criteria：键形态、键值与 `HeaderVal::Num(7)` 全部一致。
+    ///   / The key shape, key value and `HeaderVal::Num(7)` all match.
+    #[test]
+    fn u16_or_str_key_decodes_without_tag_() {
+        for (key, bytes) in [
+            (
+                U16OrStr::<abs_str::str_alloc::String<Global>>::U16(0x05u16),
+                &[0x81u8, 0x05, 0x07][..],
+            ),
+            (U16OrStr::U16(0xA1u16), &[0x81, 0xcc, 0xA1, 0x07][..]),
+            (
+                U16OrStr::U16(0x1234u16),
+                &[0x81, 0xcd, 0x12, 0x34, 0x07][..],
+            ),
+        ] {
+            let decoded = decode_headers_(bytes).expect("数字键头表");
+            let (decoded_key, decoded_val) = decoded.iter().next().expect("应有一个头");
+            assert_eq!(decoded_key, &key, "数字键应解回 U16 形态");
+            assert_eq!(decoded_val, &HeaderVal::from_u16(7u16));
+        }
+
+        for (text, bytes) in [
+            ("", &[0x81u8, 0xa0, 0x07][..]),
+            (
+                "x-custom",
+                &[
+                    0x81, 0xa8, b'x', b'-', b'c', b'u', b's', b't', b'o', b'm', 0x07,
+                ][..],
+            ),
+        ] {
+            let decoded = decode_headers_(bytes).expect("字符串键头表");
+            let (decoded_key, decoded_val) = decoded.iter().next().expect("应有一个头");
+            assert_eq!(
+                decoded_key,
+                &U16OrStr::from_text(text, Global),
+                "字符串键应解回 Str 形态"
+            );
+            assert_eq!(decoded_val, &HeaderVal::from_u16(7u16));
+        }
+    }
+
+    /// 测试 `StdHeaderVal` 转换出来的数字头与 `HeaderVal` 等价。
+    /// Test that a `StdHeaderVal`-converted numeric header equals the `HeaderVal` form.
+    ///
+    /// - 手段：用同一个标准头值分别构造 `HeaderVal` 与 `StdHeaderVal`。
+    /// - 判断：两者相等。
+    ///
+    /// - Means: build a `HeaderVal` and a `StdHeaderVal` from the same standard value.
+    /// - Verdict: they are equal.
+    #[test]
+    fn header_val_from_std_header_val_() {
+        let val: HeaderVal<Global> =
+            HeaderVal::from_std_header_val(StdHeaderVal::Body_Transfer_Chunked);
+        assert_eq!(val.as_num(), Option::Some(0x20u16));
+    }
+
+    /// 验证 tagged 形式的头键不会被接受。
+    /// Verify that a tagged header key is rejected.
+    ///
+    /// - 目标 / Goal：头键是无 tag 的 `uint16 | str`；`[0, 5]` 这种 tagged 变体不是合法键。
+    /// - 手段 / Method：构造单 entry 头表，键写成 `fixarray(2)`（`0x92 0x00 0x05`），
+    ///   值是 `fixint(7)`。
+    /// - 判定 / Criteria：`read_headers_async_` 返回 [`MessagingError::Decode`]。
+    ///
+    /// - Goal: a header key is an untagged `uint16 | str`; a tagged variant such as
+    ///   `[0, 5]` is not a valid key.
+    /// - Method: build a one-entry header map whose key is `fixarray(2)`
+    ///   (`0x92 0x00 0x05`) and whose value is `fixint(7)`.
+    /// - Criteria: `read_headers_async_` returns [`MessagingError::Decode`].
+    #[test]
+    fn header_key_rejects_tagged_enum_() {
+        let bytes = [0x81u8, 0x92, 0x00, 0x05, 0x07];
+        let mut src = SliceBuffRead::new(&bytes[..]);
+        let result = block_on_(super::read_headers_async_(
+            &mut src,
+            &Global,
+            NonCancellableToken::new(),
+        ));
+        assert!(matches!(result, Result::Err(MessagingError::Decode(_))));
     }
 }

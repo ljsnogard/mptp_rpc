@@ -21,7 +21,10 @@ use abs_denco::{
 };
 use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
 
-use crate::{error_::MessagingError, x_deps::{abs_buff, abs_cancel}};
+use crate::{
+    error_::MessagingError,
+    x_deps::{abs_buff, abs_cancel},
+};
 
 /// 从读缓冲精确读满一段字节时的错误。
 ///
@@ -118,7 +121,9 @@ where
 }
 
 /// 把编码驱动错误映射成前缀错误。
-pub(crate) fn map_encode_err_<TyIo>(err: DriverError<mp_denco::MpEncodeError, TyIo>) -> MessagingError
+pub(crate) fn map_encode_err_<TyIo>(
+    err: DriverError<mp_denco::MpEncodeError, TyIo>,
+) -> MessagingError
 where
     TyIo: Display,
 {
@@ -147,7 +152,11 @@ where
 /// 全量写的主体由 [`TrBuffWrite::write_all_async`] 承担；这里只把它的
 /// [`IncompleteError`] 适配成前缀错误：取消与设备错误分开，设备未报错却写不动
 /// 属于驱动契约违规。
-pub(crate) async fn write_all_async_<W, K>(tx: &mut W, buf: &[u8], cancel: K) -> Result<(), MessagingError>
+pub(crate) async fn write_all_async_<W, K>(
+    tx: &mut W,
+    buf: &[u8],
+    cancel: K,
+) -> Result<(), MessagingError>
 where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,

@@ -24,8 +24,8 @@
 //! - 每个叶子值（方法、位置、状态、头键、头值）由 `mp_denco` 的产品机
 //!   （[`mp_denco::message::MpDecoder`] / [`mp_denco::message::MpEncoder`]）与 denco 的
 //!   sans-io 驱动读写，本 crate 不重复实现整数 / 字符串 / bin 的字节编码；
-//! - MPTP 特有的帧化与 `header-value` 的未标记复合由 `wire_` 模块内的格式适配
-//!   层完成；`header-key` 的 `uint16 | str` 直接使用 denco 的 `NeedValueOneOf`
+//! - MPTP 特有的帧化与 `header-value` 的未标记复合由 `headers_` / `prefix_` 的
+//!   格式适配层完成；`header-key` 的 `uint16 | str` 直接使用 denco 的 `NeedValueOneOf`
 //!   叶子联合原语（token 层按首 tag 收敛，无需预读 / 预喂）。
 //!
 //! 编解码架在 [`abs_buff`] 的 `TrBuffRead` / `TrBuffWrite` 上：产品机只借需要的段，
@@ -52,7 +52,6 @@ mod headers_;
 mod io_;
 mod num_or_str_;
 mod prefix_;
-mod wire_;
 
 pub mod chunked;
 pub mod limited;
@@ -62,13 +61,12 @@ pub use error_::MessagingError;
 pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope, TrHeadersIter};
 pub use io_::ReadExactError;
 pub use num_or_str_::U16OrStr;
-pub use prefix_::{RequestPrefix, ResponsePrefix};
-pub use wire_::{
+pub use prefix_::{
     ReadRequestPrefixInAsync, ReadRequestPrefixWithAsync, ReadResponsePrefixInAsync,
-    ReadResponsePrefixWithAsync, TrRequestPrefixWrite, TrResponsePrefixWrite,
-    WriteRequestPrefixAsync, WriteResponsePrefixAsync, read_request_prefix_in_async,
-    read_request_prefix_with_async, read_response_prefix_in_async, read_response_prefix_with_async,
-    write_request_prefix_async, write_response_prefix_async,
+    ReadResponsePrefixWithAsync, RequestPrefix, ResponsePrefix, TrRequestPrefixWrite,
+    TrResponsePrefixWrite, WriteRequestPrefixAsync, WriteResponsePrefixAsync,
+    read_request_prefix_in_async, read_request_prefix_with_async, read_response_prefix_in_async,
+    read_response_prefix_with_async, write_request_prefix_async, write_response_prefix_async,
 };
 
 /// 本 crate 依赖的外部 crate 转出，供下游与宏生成代码不必逐条声明版本。
