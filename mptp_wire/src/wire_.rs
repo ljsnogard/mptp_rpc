@@ -38,21 +38,12 @@
 use alloc::alloc::Global;
 use core::{
     alloc::{Allocator, AllocatorClone},
-    fmt::Display,
     future::Future,
 };
 
-use abs_buff::{IncompleteError, TrBuffRead, TrBuffWrite};
+use abs_buff::{TrBuffRead, TrBuffWrite};
 use abs_cancel::TrCancellationToken;
-use abs_denco::{
-    TrDecode, TrEncode,
-    de::{TrDecodeMachine, TrDecoder},
-    driver::{
-        DriverError,
-        buffex::{TrMayCancel, XtBuffReadDecode, XtBuffWriteEncode},
-    },
-    message::{DecodeCtx, TrMessageDecoder},
-};
+use abs_denco::{TrDecode, message::DecodeCtx};
 use abs_mptp::{
     messaging::{TrRequestPrefix, TrResponsePrefix},
     spec::{
@@ -61,11 +52,14 @@ use abs_mptp::{
     },
 };
 use gen_mcf2::gen_may_cancel_future;
-use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
 
 use crate::{
     error_::MessagingError,
     headers_::{HeaderKey, HeaderVal, Headers, ObjEnvelope, TrHeadersIter},
+    io_::{
+        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_,
+        format_config_, read_byte_async_, write_all_async_,
+    },
     prefix_::{RequestPrefix, ResponsePrefix},
     x_deps::{abs_buff, abs_cancel},
 };
@@ -109,82 +103,6 @@ const K_MP_FIXARRAY2: u8 = 0x92;
 /// 该首字节是否开启一个 MessagePack 整数。
 const fn is_uint_tag_(tag: u8) -> bool {
     matches!(tag, 0x00..=0x7f | 0xcc..=0xcf)
-}
-
-/// 前缀里所有 MP 值共用的格式配置。
-///
-/// `ObjEnvelope<A>` 是两字段 struct，只有 array 布局才得到协议要求的
-/// `[type_id, bin]`；叶子值（方法 / 状态 / 位置 / 头键）不受布局影响。
-fn format_config_() -> MpFormatConfig {
-    MpFormatConfig::array_compat()
-}
-
-/// 把解码驱动错误映射成前缀错误。
-fn map_decode_err_<TyIo>(
-    err: DriverError<mp_denco::message::MpMessageDecodeError, TyIo>,
-) -> MessagingError
-where
-    TyIo: Display,
-{
-    match err {
-        DriverError::Machine(err) => MessagingError::Decode(err),
-        DriverError::Io(err) => MessagingError::driver(err),
-        DriverError::Cancelled => MessagingError::Cancelled,
-        DriverError::UnexpectedEof { .. } => MessagingError::UnexpectedEof,
-        DriverError::Contract => MessagingError::Contract,
-    }
-}
-
-/// 把编码驱动错误映射成前缀错误。
-fn map_encode_err_<TyIo>(err: DriverError<mp_denco::MpEncodeError, TyIo>) -> MessagingError
-where
-    TyIo: Display,
-{
-    match err {
-        DriverError::Machine(err) => MessagingError::Encode(err),
-        DriverError::Io(err) => MessagingError::driver(err),
-        DriverError::Cancelled => MessagingError::Cancelled,
-        DriverError::UnexpectedEof { .. } => MessagingError::UnexpectedEof,
-        DriverError::Contract => MessagingError::Contract,
-    }
-}
-
-/// 读一个字节。
-async fn read_byte_async_<R, K>(rx: &mut R, cancel: K) -> Result<u8, MessagingError>
-where
-    R: TrBuffRead<u8>,
-    K: TrCancellationToken,
-{
-    let mut byte = [0u8; 1usize];
-    crate::limited::read_exact_into_async_(rx, &mut byte, cancel).await?;
-    Result::Ok(byte[0usize])
-}
-
-/// 把 `buf` 的全部字节写进 `tx`。
-///
-/// 全量写的主体由 [`TrBuffWrite::write_all_async`] 承担；这里只把它的
-/// [`IncompleteError`] 适配成前缀错误：取消与设备错误分开，设备未报错却写不动
-/// 属于驱动契约违规。
-async fn write_all_async_<W, K>(tx: &mut W, buf: &[u8], cancel: K) -> Result<(), MessagingError>
-where
-    W: TrBuffWrite<u8>,
-    K: TrCancellationToken,
-{
-    match tx
-        .write_all_async(buf)
-        .may_cancel_with(cancel.child_token())
-        .await
-    {
-        Result::Ok(_) => Result::Ok(()),
-        Result::Err(IncompleteError::Io { err, .. }) => {
-            if cancel.is_cancelled() {
-                Result::Err(MessagingError::Cancelled)
-            } else {
-                Result::Err(MessagingError::driver(err))
-            }
-        }
-        Result::Err(IncompleteError::Unsatisfied { .. }) => Result::Err(MessagingError::Contract),
-    }
 }
 
 /// 把一个 length-prefixed map 头写进 `tx`。
@@ -248,77 +166,6 @@ where
     }
 }
 
-/// 用 `T` 自己的 [`TrEncode`] 机器把一个值以 MessagePack 格式编码进 `tx`，返回累计
-/// 写出的字节数。
-///
-/// 源值类型由实参唯一决定，生成器由 [`TrEncode::encoder_with_ctx`] 提供；产品机
-/// [`MpEncoder`] 只实现 `TrEncoder<G::Value>`，因此这里既不需要 turbofish，也无法把
-/// 生成器和源值类型写错。内置叶子（`u8` / `u16` / `&str` / `abs_str::String<A>` …）
-/// 与 `#[derive(Encode)]` 类型走同一条入口。
-async fn encode_value_async_<'v, T, W, K>(
-    tx: &mut W,
-    value: &'v T,
-    cancel: K,
-) -> Result<usize, MessagingError>
-where
-    T: TrEncode + 'v,
-    W: TrBuffWrite<u8>,
-    K: TrCancellationToken,
-{
-    let generator = value.encoder_with_ctx(format_config_().message);
-    let mut encoder = MpEncoder::new(generator, format_config_());
-    tx.encode_async(&mut encoder)
-        .may_cancel_with(cancel)
-        .await
-        .map_err(map_encode_err_)
-}
-
-/// 从 `rx` 读并解码**恰好一个**完整值。
-async fn decode_value_async_<R, P, K>(
-    rx: &mut R,
-    parser: P,
-    cancel: K,
-) -> Result<P::Output, MessagingError>
-where
-    R: TrBuffRead<u8>,
-    P: TrMessageDecoder,
-    K: TrCancellationToken,
-{
-    decode_value_with_prefix_async_(rx, parser, Option::None, cancel).await
-}
-
-/// 同上，但第一个 tag 字节已经由调用方从 `rx` 读掉，作为 `prefix` 预喂给 parser。
-///
-/// 这是 `u16 | [type_id, bin]` 未标记联合的分派点：格式层先看首字节决定形状，
-/// 再把同一个字节交给对应 parser 的状态机，避免要求设备支持 peek。
-async fn decode_value_with_prefix_async_<R, P, K>(
-    rx: &mut R,
-    parser: P,
-    prefix: Option<u8>,
-    cancel: K,
-) -> Result<P::Output, MessagingError>
-where
-    R: TrBuffRead<u8>,
-    P: TrMessageDecoder,
-    K: TrCancellationToken,
-{
-    let mut decoder = MpDecoder::new(parser, format_config_());
-    if let Option::Some(byte) = prefix {
-        let status = {
-            let mut machine = decoder.machine();
-            machine.feed(&[byte]).map_err(MessagingError::Decode)?
-        };
-        if status.total_consumed().is_some() {
-            return decoder
-                .try_into_output()
-                .map_err(|_| MessagingError::Incomplete);
-        }
-    }
-    rx.decode_async(decoder)
-        .may_cancel_with(cancel)
-        .await
-        .map_err(map_decode_err_)
-}
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 头表
