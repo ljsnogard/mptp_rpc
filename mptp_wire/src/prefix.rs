@@ -33,7 +33,7 @@
 //! 元组会多写一个数组头，直接改变线上字节。头表本身是「数字或字符串键 → 数字或
 //! `[type_id, bin]` 值」的映射，没有头时写 `nil`。
 //!
-//! 写侧与读侧都通过 [`XtBuffWritePrefix`] / [`XtBuffReadPrefix`] 扩展在
+//! 写侧与读侧都通过 [`XtWritePrefixAsync`] / [`XtReadPrefixAsync`] 扩展在
 //! `TrBuffWrite` / `TrBuffRead` 上；读侧仍产出本模块的 [`RequestPrefix`] /
 //! [`ResponsePrefix`]，因为读入需要调用方提供的 arena 与具体 allocator。
 
@@ -251,7 +251,10 @@ impl<A> TrMsgPrefix for RequestPrefix<A>
 where
     A: AllocatorClone,
 {
-    type Headers<'f> = Headers<A> where Self: 'f;
+    type Headers<'f>
+        = Headers<A>
+    where
+        Self: 'f;
 
     fn headers(&self) -> Option<&Self::Headers<'_>> {
         self.headers_.as_ref()
@@ -406,7 +409,10 @@ impl<A> TrMsgPrefix for ResponsePrefix<A>
 where
     A: AllocatorClone,
 {
-    type Headers<'f> = Headers<A> where Self: 'f;
+    type Headers<'f>
+        = Headers<A>
+    where
+        Self: 'f;
 
     fn headers(&self) -> Option<&Self::Headers<'_>> {
         self.headers_.as_ref()
@@ -468,11 +474,11 @@ const fn method_from_u8_(code: u8) -> Option<AccessMethod> {
 ///     abs_cancel::{NonCancellableToken, TrMayCancel},
 ///     abs_mptp::spec::access_method::AccessMethod,
 /// };
-/// use mptp_wire::{RequestPrefix, XtBuffWritePrefix};
+/// use mptp_wire::{RequestPrefix, XtWritePrefixAsync};
 ///
 /// async fn demo(tx: &mut impl TrBuffWrite<u8>) {
 ///     let prefix = RequestPrefix::new_in(AccessMethod::View, "/x", Global);
-///     tx.write_request_async(&prefix)
+///     tx.write_request_prefix_async(&prefix)
 ///         .may_cancel_with(NonCancellableToken::new())
 ///         .await
 ///         .expect("请求前缀应当写出");
@@ -497,7 +503,7 @@ pub trait XtWritePrefixAsync: TrBuffWrite<u8> + Sized {
     ///
     /// # Errors
     ///
-    /// 同 [`XtBuffWritePrefix::write_request_async`]。
+    /// 同 [`XtWritePrefixAsync::write_request_prefix_async`]。
     fn write_response_prefix_async<'f, P>(
         &'f mut self,
         prefix: &'f P,
@@ -548,7 +554,7 @@ where
 /// use std::alloc::Global;
 ///
 /// use mptp_wire::x_deps::abs_buff::SliceBuffRead;
-/// use mptp_wire::{RequestPrefix, XtBuffReadPrefix};
+/// use mptp_wire::{RequestPrefix, XtReadPrefixAsync};
 ///
 /// async fn demo(bytes: &[u8]) {
 ///     let mut rx = SliceBuffRead::new(bytes);
