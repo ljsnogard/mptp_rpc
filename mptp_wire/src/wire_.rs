@@ -46,20 +46,14 @@ use abs_cancel::TrCancellationToken;
 use abs_denco::{TrDecode, message::DecodeCtx};
 use abs_mptp::{
     messaging::{TrRequestPrefix, TrResponsePrefix},
-    spec::{
-        Status, StdHeaderKey, StdHeaderVal, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
-        access_method::AccessMethod,
-    },
+    spec::{Status, access_method::AccessMethod},
 };
 use gen_mcf2::gen_may_cancel_future;
 
 use crate::{
     error_::MessagingError,
-    headers_::{HeaderKey, HeaderVal, Headers, ObjEnvelope, TrHeadersIter},
-    io_::{
-        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_,
-        format_config_, read_byte_async_, write_all_async_,
-    },
+    headers_::{K_MP_NIL, TrHeadersIter, read_headers_async_, write_headers_async_},
+    io_::{decode_value_async_, encode_value_async_, format_config_, write_all_async_},
     prefix_::{RequestPrefix, ResponsePrefix},
     x_deps::{abs_buff, abs_cancel},
 };
@@ -84,135 +78,8 @@ const fn method_from_u8_(code: u8) -> Option<AccessMethod> {
 }
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-// MessagePack 帧标记、叶子状态机与产品机驱动
-//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-
-/// MessagePack 的 `nil`。
-const K_MP_NIL: u8 = 0xc0;
-/// fixmap 的首字节范围起点。
-const K_MP_FIXMAP_BASE: u8 = 0x80;
-/// fixmap 的首字节范围终点（低 4 位是 entry 数）。
-const K_MP_FIXMAP_MAX: u8 = 0x8f;
-/// map16 的首字节（后跟 2 字节大端 entry 数）。
-const K_MP_MAP16: u8 = 0xde;
-/// map32 的首字节（后跟 4 字节大端 entry 数）。
-const K_MP_MAP32: u8 = 0xdf;
-/// `[type_id(u32), bin]` 的定长两元素数组：fixarray(2)。
-const K_MP_FIXARRAY2: u8 = 0x92;
-
-/// 该首字节是否开启一个 MessagePack 整数。
-const fn is_uint_tag_(tag: u8) -> bool {
-    matches!(tag, 0x00..=0x7f | 0xcc..=0xcf)
-}
-
-/// 把一个 length-prefixed map 头写进 `tx`。
-async fn write_map_header_async_<W, K>(
-    tx: &mut W,
-    count: usize,
-    cancel: K,
-) -> Result<(), MessagingError>
-where
-    W: TrBuffWrite<u8>,
-    K: TrCancellationToken,
-{
-    if count <= 15usize {
-        let head = [K_MP_FIXMAP_BASE | (count as u8)];
-        return write_all_async_(tx, &head, cancel).await;
-    }
-    if count <= u16::MAX as usize {
-        let head = (count as u16).to_be_bytes();
-        return write_all_async_(tx, &[K_MP_MAP16, head[0usize], head[1usize]], cancel).await;
-    }
-    let head = u32::try_from(count)
-        .map_err(|_| MessagingError::Contract)?
-        .to_be_bytes();
-    write_all_async_(
-        tx,
-        &[
-            K_MP_MAP32,
-            head[0usize],
-            head[1usize],
-            head[2usize],
-            head[3usize],
-        ],
-        cancel,
-    )
-    .await
-}
-
-/// 从已经读掉的首字节继续读出 map 的 entry 数。
-async fn read_map_len_async_<R, K>(
-    rx: &mut R,
-    first: u8,
-    cancel: K,
-) -> Result<usize, MessagingError>
-where
-    R: TrBuffRead<u8>,
-    K: TrCancellationToken,
-{
-    match first {
-        K_MP_FIXMAP_BASE..=K_MP_FIXMAP_MAX => Result::Ok((first & 0x0f) as usize),
-        K_MP_MAP16 => {
-            let mut head = [0u8; 2usize];
-            crate::limited::read_exact_into_async_(rx, &mut head, cancel).await?;
-            Result::Ok(u16::from_be_bytes(head) as usize)
-        }
-        K_MP_MAP32 => {
-            let mut head = [0u8; 4usize];
-            crate::limited::read_exact_into_async_(rx, &mut head, cancel).await?;
-            Result::Ok(u32::from_be_bytes(head) as usize)
-        }
-        other => Result::Err(MessagingError::BadTag { tag: other }),
-    }
-}
-
-
-//-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 头表
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
-
-/// 写出一张非空头表的 map 帧与全部条目。
-///
-/// `nil` 帧化由前缀写侧决定。键 / 值完全通过 [`TrHeadersIter`] 与 `abs_mptp` 的
-/// `TrNumOrStr` / `TrNumOrObj` 契约取出，因此本函数不依赖 [`Headers`] 这一具体实现：
-/// 头键写裸整数或字符串，头值写裸整数或 `[type_id(u32), bin]`，都不写变体 tag。
-async fn write_headers_async_<H, W, K>(
-    headers: &H,
-    tx: &mut W,
-    cancel: K,
-) -> Result<(), MessagingError>
-where
-    H: TrHeadersIter,
-    W: TrBuffWrite<u8>,
-    K: TrCancellationToken,
-{
-    write_map_header_async_(tx, headers.len(), cancel.child_token()).await?;
-    for (key, val) in headers.iter() {
-        match key.try_as_num() {
-            Result::Ok(code) => {
-                let code: u16 = u16::from(Into::<StdHeaderKey>::into(*code));
-                encode_value_async_(tx, &code, cancel.child_token()).await?;
-            }
-            Result::Err(text) => {
-                encode_value_async_(tx, &text, cancel.child_token()).await?;
-            }
-        }
-        match val.try_as_num() {
-            Result::Ok(num) => {
-                let code = Into::<StdHeaderVal>::into(*num).into_inner();
-                encode_value_async_(tx, &code, cancel.child_token()).await?;
-            }
-            Result::Err(obj) => {
-                write_all_async_(tx, &[K_MP_FIXARRAY2], cancel.child_token()).await?;
-                let type_id = obj.type_id();
-                encode_value_async_(tx, &type_id, cancel.child_token()).await?;
-                let data = obj.data();
-                encode_value_async_(tx, &data, cancel.child_token()).await?;
-            }
-        }
-    }
-    Result::Ok(())
-}
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 写侧扩展 trait
@@ -330,70 +197,6 @@ pub trait TrResponsePrefixWrite: TrResponsePrefix {
 }
 
 impl<P> TrResponsePrefixWrite for P where P: TrResponsePrefix {}
-
-/// 读一张头表；线上是 `nil` 时返回 `None`。
-async fn read_headers_async_<A, R, K>(
-    rx: &mut R,
-    arena: &A,
-    cancel: K,
-) -> Result<Option<Headers<A>>, MessagingError>
-where
-    A: AllocatorClone,
-    R: TrBuffRead<u8>,
-    K: TrCancellationToken,
-{
-    let first = read_byte_async_(rx, cancel.child_token()).await?;
-    if first == K_MP_NIL {
-        return Result::Ok(Option::None);
-    }
-    let count = read_map_len_async_(rx, first, cancel.child_token()).await?;
-    let mut headers = Headers::new_in(arena.clone());
-    for _ in 0..count {
-        // 头键是叶子级无 tag 联合：token 层按首 tag 收敛到 U16 / STRING，
-        // 再交给 `U16OrStr<String<A>>` 的 `TrDecode` 子机。
-        let key = decode_value_async_(
-            rx,
-            <HeaderKey<A> as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-                format_config_().message,
-                arena.clone(),
-            )),
-            cancel.child_token(),
-        )
-        .await?;
-
-        let tag = read_byte_async_(rx, cancel.child_token()).await?;
-        let val = if tag == K_MP_FIXARRAY2 {
-            let obj = decode_value_with_prefix_async_(
-                rx,
-                <ObjEnvelope<A> as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-                    format_config_().message,
-                    arena.clone(),
-                )),
-                Option::Some(tag),
-                cancel.child_token(),
-            )
-            .await?;
-            HeaderVal::Obj(obj)
-        } else if is_uint_tag_(tag) {
-            HeaderVal::from_u16(
-                decode_value_with_prefix_async_(
-                    rx,
-                    <u16 as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-                        format_config_().message,
-                        Global,
-                    )),
-                    Option::Some(tag),
-                    cancel.child_token(),
-                )
-                .await?,
-            )
-        } else {
-            return Result::Err(MessagingError::BadTag { tag });
-        };
-        headers.set(key, val);
-    }
-    Result::Ok(Option::Some(headers))
-}
 
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 // 请求前缀
@@ -676,7 +479,7 @@ mod tests_ {
     use abs_mptp::spec::{StdHeaderKey, StdHeaderVal};
 
     use super::*;
-    use crate::{HeaderKey, U16OrStr, headers_::HeaderVal};
+    use crate::{HeaderKey, Headers, U16OrStr, headers_::HeaderVal};
 
     /// 立即完成的测试执行器：所有操作都是纯内存的，会一直 `Ready`。
     fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
