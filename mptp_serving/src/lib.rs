@@ -48,7 +48,7 @@
 
 extern crate alloc;
 
-mod arena_;
+mod bump_future_;
 mod context_;
 mod endpoint_;
 mod handler_;
@@ -60,7 +60,16 @@ mod route_params_;
 mod router_;
 mod serve_handler_;
 
-pub use arena_::{ArenaFuture, arena_future_};
+pub use bump_future_::{BumpFuture, bump_future_};
+
+/// 本 crate 默认的请求级 bump：`BigPage<SegregatedFit>` + `Global`。
+///
+/// `BigPage` 允许单块跨页，`SegregatedFit` 负责页内空闲块选择；因此请求级 future /
+/// 位置字符串 / 请求状态等任意大小的分配都走同一个 bump，不再需要 `Global` 兜底。
+pub type DefaultBump = bumplist_alloc::BumpListAlloc<
+    bumplist_alloc::BigPage<bumplist_alloc::SegregatedFit>,
+    alloc::alloc::Global,
+>;
 /// 请求级取消句柄：直接复用 [`cantok_rs`] 的 `Copy` 令牌，其 `cancellation()` 返回具体
 /// future 而非 `Box<dyn Future>`，因此不带 `Send` / `'static` 擦除负担。
 pub use cantok_rs::CancellationToken as RequestCancel;
@@ -83,6 +92,7 @@ pub use router_::{MatchOutcome, RadixRouter, TrRouteMatcher};
 pub mod x_deps {
     pub use abs_cancel;
     pub use abs_mptp;
+    pub use bumplist_alloc;
     pub use cantok_rs;
     pub use matchit_route;
     pub use mptp_smux;

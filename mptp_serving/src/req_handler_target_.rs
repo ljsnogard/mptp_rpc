@@ -54,17 +54,17 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
+        let bump = ctx.bump_clone();
         let method = ctx.method();
         // 先同步取走两半，再装箱：异步块只捕获拥有所有权的两半与 handler 引用，
         // 不需要 `&mut ServingSession` 满足 `Send`。
         let Option::Some((tx, rx, mut headers, location)) = ctx.session_mut().take_parts() else {
-            return box_future_(arena, async {
+            return box_future_(bump, async {
                 Result::Err(ServeError::State(StateError::ChannelTaken))
             });
         };
 
-        box_future_(arena, async move {
+        box_future_(bump, async move {
             self.handler_
                 .handle_async(method, &location, &mut headers, tx, rx)
                 .await

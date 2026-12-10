@@ -354,8 +354,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let mut stream: SuffixStream<'_, C> = ctx
                 .session_mut()
                 .response(Status::Ok)
@@ -388,8 +388,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let event = PlanetEvent::Updated(PlanetDescriptor {
                 id: 7u64,
                 owner: 1u64,
@@ -465,8 +465,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let before = ctx.reply_written();
             ctx.headers_mut().set_text_named("X-Ctx-Probe", "mutated");
             let mutated = ctx
@@ -499,8 +499,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let body = ctx.req_body_async().await?;
             let remaining = body.remaining();
             let finished = body.is_finished();
@@ -525,8 +525,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let mut response = ctx.response(Status::Ok);
             response.header_text_named("X-Multi-Route", "view");
             response.no_body_async().await?;
@@ -545,8 +545,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S, R> TrEndpointHandler<C, S, R> f
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let event = PlanetEvent::Removed {
                 planet_id: 9u64,
                 version: 1u64,
@@ -580,8 +580,8 @@ impl<C: mptp_smux::serving::config::TrConfig, S> TrEndpointHandler<C, S, SceneRe
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let principal = ctx
                 .request_state()
                 .principal
@@ -618,8 +618,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             self.trace_.lock().expect("洋葱记录锁被污染").push("before");
             let outcome = next(ctx).await?;
             self.trace_.lock().expect("洋葱记录锁被污染").push("after");
@@ -646,8 +646,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let denied = ctx.headers().try_get_str("X-Scene-Deny").is_some();
             if denied {
                 // 由管线统一写 403 无体回复。
@@ -677,8 +677,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             self.trace_
                 .lock()
                 .expect("洋葱记录锁被污染")
@@ -705,8 +705,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move { Ok(()) })
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move { Ok(()) })
     }
 }
 
@@ -727,8 +727,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             Err(ServeError::Target {
                 detail: String::from("boom"),
             })
@@ -753,8 +753,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             ctx.response(Status::Ok).no_body_async().await?;
             Err(ServeError::Target {
                 detail: String::from("boom-after"),

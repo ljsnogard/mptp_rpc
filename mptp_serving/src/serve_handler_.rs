@@ -24,6 +24,7 @@ use mptp_smux::{
 use super::{
     MatchOutcome, MptpContext, RadixRouter, RouteParams, TrRouteMatcher, router_::ErrorHook,
 };
+use crate::bump_future_::new_request_bump_;
 
 impl<C, S, R, A> TrServeHandler<C> for RadixRouter<C, S, R, A>
 where
@@ -66,15 +67,17 @@ where
     R: Default + 'static,
     K: TrCancellationToken,
 {
-    // 请求级 arena：直接复用会话自己的 arena。location、路由参数所借用的文本、请求级
-    // 运行期状态以及 handler / 中间件 future 都从它分配；会话结束时整体释放。放不下的
-    // 单块会由 `arena_future_` 回退到 `Global`，不会 abort。
-    let arena = session.allocator().clone();
+    // 请求级 bump：每个请求一份，独立于会话自己的 bump。location、路由参数所借用的
+    // 文本、请求级运行期状态以及 handler / 中间件 future 都从它分配，随 context 结束
+    // 整体释放。`BigPage<SegregatedFit>` 允许跨页分配，因此不再需要 Global 兜底。
+    let bump = new_request_bump_().map_err(|err| ServeError::Target {
+        detail: alloc::format!("请求级 bump 初始化失败：{err}"),
+    })?;
     // 克隆 location：匹配结果的 params 借用 location，而调用 handler 需要 `&mut session`；
-    // 两者不能同时借 session，因此把 location 放到请求级 arena 上（带分配器的 String）。
-    let location = AbsString::from_str_in(session.location(), arena.clone());
+    // 两者不能同时借 session，因此把 location 放到请求级 bump 上（带分配器的 String）。
+    let location = AbsString::from_str_in(session.location(), bump.clone());
     // 请求级运行期状态：中间件 stash、处理器读；随本次请求结束整体释放。
-    let mut request_state = Box::new_in(R::default(), arena.clone());
+    let mut request_state = Box::new_in(R::default(), bump.clone());
 
     match router.match_route(method, &location) {
         MatchOutcome::Found {
@@ -83,7 +86,7 @@ where
         } => {
             let cancel = router.cancel_token();
             let mut ctx = MptpContext::new_(
-                arena,
+                bump,
                 method,
                 &location,
                 params,
@@ -119,7 +122,7 @@ where
             let params = RouteParams::empty();
             let cancel = router.cancel_token();
             let mut ctx = MptpContext::new_(
-                arena,
+                bump,
                 method,
                 &location,
                 params,

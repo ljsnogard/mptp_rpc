@@ -16,8 +16,11 @@
 //! there is no self-reference. `S` is per-connection state owned by the connection object,
 //! handed to handlers/middleware as a shared `&S`.
 
+use core::alloc::AllocatorClone;
+
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{
     BumpListAlloc,
     serving::{
@@ -25,6 +28,8 @@ use mptp_smux::{
         config::{ChannelRx, TrConfig},
     },
 };
+
+use crate::DefaultBump;
 
 use super::{RequestCancel, route_params_::RouteParams};
 
@@ -36,18 +41,19 @@ use super::{RequestCancel, route_params_::RouteParams};
 ///
 /// `R` 与端点元数据分工明确：元数据是**装配期声明**（鉴权策略、超时……），`R` 是**本请求
 /// 的运行期事实**（已通过鉴权、主体是谁、配额余量……）。它由装配者定义，框架不解释它。
-pub struct MptpContext<'f, C, S = (), R = ()>
+pub struct MptpContext<'f, C, S = (), R = (), B = DefaultBump>
 where
     C: TrConfig,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 本次请求的方法。
     method_: AccessMethod,
 
-    /// 请求级 arena 句柄：handler / 中间件 future 从它分配。
+    /// 本次请求自己的 bump：位置、请求级状态与 handler / 中间件 future 从它分配。
     ///
-    /// 它按值持有 `Arc<BumpListAlloc>` 句柄，因此 context 既拥有 arena，又能把由该
-    /// arena 分配的 future 交出去；句柄克隆不产生自引用。
-    arena_: BumpListAlloc,
+    /// context 持有它的所有权；衍生对象可以借 [`MptpContext::bump`]，需要相对独立时
+    /// 用 [`MptpContext::bump_clone`] 克隆一个句柄。
+    bump_: B,
 
     /// 本次请求的位置（借用调用方的克隆）。
     location_: &'f str,
@@ -68,9 +74,10 @@ where
     cancel_: RequestCancel<'f>,
 }
 
-impl<'f, C, S, R> MptpContext<'f, C, S, R>
+impl<'f, C, S, R, B> MptpContext<'f, C, S, R, B>
 where
     C: TrConfig,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 由「方法 + 位置 + 路由参数 + 会话 + 连接状态 + 请求级状态 + 取消句柄」构造。
     ///
@@ -78,7 +85,7 @@ where
     // 借用再包一层，因此显式允许超参数。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_(
-        arena: BumpListAlloc,
+        bump: B,
         method: AccessMethod,
         location: &'f str,
         route: RouteParams<'f>,
@@ -89,7 +96,7 @@ where
     ) -> Self {
         MptpContext {
             method_: method,
-            arena_: arena,
+            bump_: bump,
             location_: location,
             route_: route,
             session_: session,
@@ -104,14 +111,20 @@ where
         self.method_
     }
 
-    /// 请求级 arena 句柄的克隆。
+    /// 本次请求 bump 的借用句柄。
     ///
-    /// 返回的是 [`BumpListAlloc`] 的**克隆**而不是 `&BumpListAlloc`：处理器先取出句柄、
-    /// 再构造 future、最后经 [`crate::handler_::box_future_`] 装箱。按值交出句柄让
-    /// future 自己拥有 allocator，避免把 `&MptpContext` 借进 future 的类型里。
-    #[doc(hidden)]
-    pub fn arena(&self) -> BumpListAlloc {
-        self.arena_.clone()
+    /// 由 context 衍生的短命对象应优先用它：`&B` 满足 `AllocatorClone`，可以直接作为
+    /// 前缀 / `Box` 的 allocator，且不会活得比 context 更久。
+    pub fn bump(&self) -> &B {
+        &self.bump_
+    }
+
+    /// 克隆一个拥有所有权的 bump 句柄。
+    ///
+    /// 需要让衍生对象（例如装箱后的 future）比 `&MptpContext` 活得更久时用它；克隆只
+    /// 增加句柄引用计数，不重新申请页。
+    pub fn bump_clone(&self) -> B {
+        self.bump_.clone()
     }
 
     /// 本次请求的位置。

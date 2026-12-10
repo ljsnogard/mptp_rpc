@@ -159,8 +159,8 @@ impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for ScenePlanets {
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             match ctx.method() {
                 AccessMethod::View => {
                     let directory = self.svc_.ctx_().registry_().lock().unwrap().directory_();
@@ -204,8 +204,8 @@ impl<S, R> TrEndpointHandler<crate::scene::cfg_::ServingCfg, S, R> for ScenePull
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let cancel = ctx.cancel().child_token();
             pull_async_(self.svc_.ctx_(), ctx.session_mut(), cancel).await
         })
@@ -341,8 +341,8 @@ impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for SceneRoot {
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             ctx.session_mut()
                 .response(Status::NotFound)
                 .no_body_async()

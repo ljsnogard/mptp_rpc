@@ -16,6 +16,8 @@ abs_mptp = { path = "../abs_mptp" }
 abs_buff = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
 # 服务端会话与单一 handler 契约；本 crate 的分层 router 实现 `TrServeHandler`。
 mptp_smux = { path = "../mptp_smux" }
+# 请求级 bump：BigPage + SegregatedFit 能分配任意大小，替代旧的 arena/Global 兜底。
+bumplist_alloc = { git = "https://gitee.com/lino_snsalias/bumplist_alloc.rs.git" }
 # 路径树匹配：复用 matchit_route（no_std + bumpalo），不新造第二套匹配算法。
 matchit_route = { path = "../matchit_route" }
 # 克隆 `location` 用带分配器的 String（no_std 纪律：String 一律 abs_str::String<A>）。

@@ -55,8 +55,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        mptp_serving::box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        mptp_serving::box_future_(bump, async move {
             let principal = ctx
                 .headers()
                 .try_get_str(K_HDR_PRINCIPAL)

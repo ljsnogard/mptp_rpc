@@ -111,7 +111,7 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
+        let bump = ctx.bump_clone();
         let method = ctx.method();
         let headers = ctx.headers();
         let info = endpoint.metadata().get::<RpcDataTypeInfo>().copied();
@@ -119,9 +119,9 @@ where
             && let Err(rejection) = validate_request_types(method, headers, &info)
         {
             let status = rejection.status();
-            return box_future_(arena, async move { Ok(Option::Some(status)) });
+            return box_future_(bump, async move { Ok(Option::Some(status)) });
         }
-        box_future_(arena, async move { next(ctx).await })
+        box_future_(bump, async move { next(ctx).await })
     }
 }
 
@@ -141,8 +141,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let user = format!("user:{name}");
             write_ok_async(ctx.session_mut(), &user).await?;
@@ -171,8 +171,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let info = room_events_info_();
             let stream = typed_response(ctx.session_mut(), Status::Ok, AccessMethod::Pull, &info)
                 .suffix_stream_async()
@@ -206,8 +206,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             let view = ctx.req_suffix_async().await?;
             let mut flux = TypedJustFlux::<_, String>::new(view);
             let mut items = flux.pull_async().await;
@@ -240,8 +240,8 @@ where
     where
         'f: 'x,
     {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
             ctx.session_mut()
                 .response(Status::NotFound)
                 .no_body_async()
