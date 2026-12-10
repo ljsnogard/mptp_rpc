@@ -12,25 +12,19 @@
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::TrCancellationToken;
-use abs_mptp::messaging::TrRequestPrefix;
-use mptp_wire::{
-    chunked::ChunkedReader,
-    limited::LimitedReader,
-    x_deps::abs_mptp,
-};
+use mptp_wire::{chunked::ChunkedReader, limited::LimitedReader};
 
 use crate::{
     body_::{BodyPlan, BodyState},
     copy_::drain_to_end_async_,
     error_::StateError,
-    x_deps::{abs_buff, abs_cancel},
+    x_deps::{abs_buff, abs_cancel, abs_mptp},
 };
 
 /// 一次会话的共享核心。
 pub(crate) struct SessionCore<P, Tx, Rx>
 where
-    P: TrRequestPrefix,
-    // A: AllocatorClone,
+    P: abs_mptp::messaging::TrRequestPrefix,
 {
     /// 本次请求的前缀。服务端只用体边界，不读前缀，因此允许在 `server`-only 构建里
     /// 保留这个字段。
@@ -52,8 +46,7 @@ where
 
 impl<P, Tx, Rx> SessionCore<P, Tx, Rx>
 where
-    P: TrRequestPrefix,
-    // A: AllocatorClone,
+    P: abs_mptp::messaging::TrRequestPrefix,
 {
     /// 由「请求前缀 + 体边界 + 两个半边」构造。
     pub(crate) fn new_(

@@ -19,17 +19,13 @@
 //! original `request_async` remain the escape hatches. The builder stops at the prefix:
 //! transferring the body and the suffix stream is the session's job.
 
-use alloc::alloc::Global;
-use core::alloc::{Allocator, AllocatorClone};
+use core::alloc::AllocatorClone;
 
-use abs_buff::{IntoBuffRead, SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
+use abs_buff::{IntoBuffRead, TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{client::TrRoundtripSession, spec::StdHeaderKey};
 
-use bumplist_alloc::{
-    AllocStrategy, BigPage, BumpListAlloc,
-    MostFullFirst, TrBumpListAlloc,
-};
+use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
     HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix,
@@ -51,8 +47,9 @@ use crate::{
 
 /// 客户端请求 builder。
 ///
-/// `A` 是 client root arena 的底层分配器；本请求的 arena 是
-/// `BumpListAlloc<&'a BumpListAlloc<A>>`。
+/// `A` 是**一次请求自己的 bump 分配器类型**（`TrBumpListAlloc` 的实现）。builder 持有
+/// 这个句柄，用于前缀与头表；`send_async` 时把它连同前缀一起交给
+/// [`MptpSession`]，会话之后拥有它。
 pub struct RequestBuilder<'a,
     C,
     B = NilBody,
@@ -64,6 +61,9 @@ pub struct RequestBuilder<'a,
 {
     /// 发起请求的客户端。
     client_: &'a MptpClient<C, A>,
+
+    /// 本请求自己的 bump 句柄；前缀与头表由它分配，之后转交给会话。
+    alloc_: A,
 
     /// 请求前缀；它的容器由 `alloc_` 分配。
     prefix_: RequestPrefix<A>,
@@ -130,9 +130,11 @@ where
     pub(crate) fn new_(
         client: &'a MptpClient<C, A>,
         prefix: RequestPrefix<A>,
+        alloc: A,
     ) -> Self {
         RequestBuilder {
             client_: client,
+            alloc_: alloc,
             prefix_: prefix,
             dock_: Option::None,
             body_: NilBody,
@@ -158,7 +160,7 @@ where
         key: impl Into<HeaderKey<A>>,
         val: HeaderVal<A>,
     ) -> Self {
-        let alloc = self.client_.bump().clone();
+        let alloc = self.alloc_.clone();
         self.prefix_.headers_mut(alloc).set(key, val);
         self
     }
@@ -169,7 +171,7 @@ where
         key: impl Into<HeaderKey<A>>,
         text: impl AsRef<str>,
     ) -> Self {
-        let alloc = self.client_.bump().clone();
+        let alloc = self.alloc_.clone();
         self.prefix_
             .headers_mut(alloc.clone())
             .set(key, HeaderVal::from_text(text.as_ref(), alloc));
@@ -184,7 +186,7 @@ where
         name: &str,
         text: impl AsRef<str>,
     ) -> Self {
-        let alloc = self.client_.bump().clone();
+        let alloc = self.alloc_.clone();
         self.prefix_
             .headers_mut(alloc.clone())
             .set(
@@ -198,14 +200,25 @@ where
     pub fn body_bytes(
         self,
         bytes: &'f [u8],
-    ) -> RequestBuilder<'f, C, SizedBody<'f, SliceBuffRead<'_, u8>>, S, A> {
+    ) -> RequestBuilder<'f, C, BytesBody<'f>, S, A> {
         let size = bytes.len();
-        let buff = bytes.into_buff_read();
-        self.body_sized(bytes, size)
+        let alloc = self.alloc_.clone();
+        let mut next = RequestBuilder {
+            client_: self.client_,
+            alloc_: self.alloc_,
+            prefix_: self.prefix_,
+            dock_: self.dock_,
+            body_: BytesBody {
+                src_: bytes.into_buff_read(),
+            },
+            suffix_: self.suffix_,
+        };
+        set_sized_header_(&mut next.prefix_, size, alloc);
+        next
     }
 
     /// 定长请求体：自动写 `Body_Size`。
-    pub fn body_sized<'f, R>(
+    pub fn body_sized<R>(
         self,
         src: &'f mut R,
         size: usize,
@@ -213,13 +226,14 @@ where
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
-        let alloc = self.client_.bump().clone();
+        let alloc = self.alloc_.clone();
         let mut next = RequestBuilder {
             client_: self.client_,
+            alloc_: self.alloc_,
             prefix_: self.prefix_,
             dock_: self.dock_,
             body_: SizedBody {
-                limited_: LimitedReader::new(&mut src, size),
+                limited_: LimitedReader::new(src, size),
                 size_: size,
             },
             suffix_: self.suffix_,
@@ -236,15 +250,16 @@ where
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
-        let bump = self.client_.bump().clone();
+        let alloc = self.alloc_.clone();
         let mut next = RequestBuilder {
             client_: self.client_,
+            alloc_: self.alloc_,
             prefix_: self.prefix_,
             dock_: self.dock_,
             body_: ChunkedBody { src_: src },
             suffix_: self.suffix_,
         };
-        set_chunked_header_(&mut next.prefix_, bump);
+        set_chunked_header_(&mut next.prefix_, alloc);
         next
     }
 
@@ -258,6 +273,7 @@ where
     {
         RequestBuilder {
             client_: self.client_,
+            alloc_: self.alloc_,
             prefix_: self.prefix_,
             dock_: self.dock_,
             body_: self.body_,
@@ -273,8 +289,8 @@ where
     pub fn send_async(self) -> SendRequestAsync<'f, 'f, C, A, B, S>
     where
         C: 'f,
-        B: TrBodySend<C, A> + 'f,
-        S: TrSuffixSend<C, A> + 'f,
+        B: TrBodySend<C, A, RequestPrefix<A>> + 'f,
+        S: TrSuffixSend<C, A, RequestPrefix<A>> + 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         SendRequestAsync::new(self)
@@ -301,16 +317,16 @@ where
 pub(crate) struct BuilderParts<'a, C, A, B, S>
 where
     C: TrConfig<A>,
-    A: Allocator + Send,
+    A: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 发起请求的客户端。
     pub(crate) client_: &'a MptpClient<C, A>,
 
-    /// 本请求的 per-request arena。
-    pub(crate) alloc_: BumpListAlloc<A>,
+    /// 本请求的 per-request bump 句柄；接着交给会话。
+    pub(crate) alloc_: A,
 
     /// 请求前缀。
-    pub(crate) prefix_: RequestPrefix<BumpListAlloc<A>>,
+    pub(crate) prefix_: RequestPrefix<A>,
 
     /// 目标垛口；缺省取配置。
     pub(crate) dock_: Option<Dock<C>>,
@@ -323,22 +339,24 @@ where
 }
 
 /// 一次请求的回复。
-pub struct Response<C, A = Global>
+pub struct Response<C, B = DefaultBump, P = RequestPrefix<B>>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: abs_mptp::messaging::TrRequestPrefix,
 {
     /// 会话；回复体 / 后缀流从它读。
-    session_: MptpSession<C, A>,
+    session_: MptpSession<C, B, P>,
 
     /// 回复前缀。
-    prefix_: ResponsePrefix<BumpListAlloc<A>>,
+    prefix_: ResponsePrefix<B>,
 }
 
-impl<C, A> Response<C, A>
+impl<C, B, P> Response<C, B, P>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: abs_mptp::messaging::TrRequestPrefix,
 {
     /// 状态码。
     pub fn status(&self) -> abs_mptp::spec::Status {
@@ -346,17 +364,17 @@ where
     }
 
     /// 回复头表。
-    pub fn headers(&self) -> Option<&mptp_wire::Headers<BumpListAlloc<A>>> {
+    pub fn headers(&self) -> Option<&mptp_wire::Headers<B>> {
         self.prefix_.headers()
     }
 
     /// 回复前缀。
-    pub fn prefix(&self) -> &ResponsePrefix<BumpListAlloc<A>> {
+    pub fn prefix(&self) -> &ResponsePrefix<B> {
         &self.prefix_
     }
 
     /// 取回复体的读视图。
-    pub fn body_async<'f>(&'f mut self) -> ResponseBodyAsync<'f, 'f, C, A>
+    pub fn body_async<'f>(&'f mut self) -> ResponseBodyAsync<'f, 'f, C, B, P>
     where
         C: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -365,7 +383,7 @@ where
     }
 
     /// 取回复后缀流的读视图。
-    pub fn suffix_async<'f>(&'f mut self) -> ResponseSuffixAsync<'f, 'f, C, A>
+    pub fn suffix_async<'f>(&'f mut self) -> ResponseSuffixAsync<'f, 'f, C, B, P>
     where
         C: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -374,7 +392,7 @@ where
     }
 
     /// 拿回会话，自己按旧原语驱动。
-    pub fn into_session(self) -> MptpSession<C, A> {
+    pub fn into_session(self) -> MptpSession<C, B, P> {
         self.session_
     }
 
@@ -382,7 +400,7 @@ where
     ///
     /// 这是 typed Pull 的入口：消费 `Response` 后返回的 reader 不再借用会话，
     /// 因此可以直接被 `rpc_core_v1` 的类型化 flux 拥有。
-    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, A>
+    pub fn into_resp_suffix_async<'f>(self) -> IntoRespSuffixAsync<'f, 'f, C, B, P>
     where
         C: 'f,
     {
@@ -391,8 +409,8 @@ where
 
     /// 由两半构造回复；供 crate 内的后缀写端在 `finish` 后组装。
     pub(crate) const fn from_parts_(
-        session: MptpSession<C, A>,
-        prefix: ResponsePrefix<BumpListAlloc<A>>,
+        session: MptpSession<C, B, P>,
+        prefix: ResponsePrefix<B>,
     ) -> Self {
         Response {
             session_: session,
@@ -404,13 +422,14 @@ where
 /// [`Response::body_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseBody, pub, new(pub(crate)))]
-async fn response_body_async_<'f, C, A, K>(
-    response: &'f mut Response<C, A>,
+async fn response_body_async_<'f, C, B, P, K>(
+    response: &'f mut Response<C, B, P>,
     cancel: K,
 ) -> Result<RespBodyRead<'f, C>, ClientError>
 where
-    C: 'f + TrConfig<A>,
-    A: Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'f + abs_mptp::messaging::TrRequestPrefix,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -424,13 +443,14 @@ where
 /// [`Response::suffix_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSuffix, pub, new(pub(crate)))]
-async fn response_suffix_async_<'f, C, A, K>(
-    response: &'f mut Response<C, A>,
+async fn response_suffix_async_<'f, C, B, P, K>(
+    response: &'f mut Response<C, B, P>,
     cancel: K,
 ) -> Result<RespSuffixRead<'f, C>, ClientError>
 where
-    C: 'f + TrConfig<A>,
-    A: Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'f + abs_mptp::messaging::TrRequestPrefix,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {

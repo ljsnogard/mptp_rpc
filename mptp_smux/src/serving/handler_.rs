@@ -14,18 +14,21 @@
 //! writes a fallback `500` when needed, and finishes the channel. The old
 //! The old `TrReqHandler` is adapted through [`LegacyHandler`].
 
-use alloc::{alloc::Global, string::ToString};
-use core::alloc::Allocator;
+use alloc::string::ToString;
+use core::alloc::AllocatorClone;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::spec::access_method::AccessMethod;
 use gen_mcf2::gen_may_cancel_future;
+
+use bumplist_alloc::TrBumpListAlloc;
 
 use super::{
     config::{self as srv_config, ChannelRx, ChannelTx, TrConfig},
     session_::ServingSession,
 };
 use crate::{
+    DefaultBump,
     error_::{ServeError, StateError},
     method_set_::MethodSet,
     x_deps::{abs_cancel, abs_mptp, gen_mcf2},
@@ -42,19 +45,19 @@ use crate::{
 ///
 /// 协议层不再提供这条契约（[`abs_mptp`] 只保留 [`srv_config`] 与会话形状），因此它落在
 /// 本 crate：`LegacyHandler` 是它的唯一适配器。
-pub trait TrReqHandler<C, A = Global>
+pub trait TrReqHandler<C, B = DefaultBump>
 where
-    C: srv_config::TrConfig<A>,
-    A: Allocator + Send,
+    C: srv_config::TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 一次请求的 future。
     ///
-    /// `'f` 是对 handler / 头表的借用；头表的值类型由 arena 句柄 `BumpListAlloc<A>`
+    /// `'f` 是对 handler / 头表的借用；头表的值类型由 arena 句柄 `BumpListAlloc<B>`
     /// 决定，不再需要额外的 arena 生命周期。
     type HandleAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<(), Self::Err>>
     where
         Self: 'f,
-        A: 'f;
+        B: 'f;
 
     type Err: core::error::Error;
 
@@ -65,17 +68,17 @@ where
         &'f self,
         method: AccessMethod,
         location: &'f str,
-        headers: &'f mut srv_config::ReqHeaders<A>,
+        headers: &'f mut srv_config::ReqHeaders<B>,
         chan_tx: ChannelTx<C>,
         chan_rx: ChannelRx<C>,
     ) -> Self::HandleAsync<'f>;
 }
 
 /// 服务端单一 handler。
-pub trait TrServeHandler<C, A = Global>
+pub trait TrServeHandler<C, B = DefaultBump>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// handler 自己的错误。
     type Err: core::error::Error;
@@ -92,7 +95,7 @@ where
     where
         Self: 'f,
         C: 'f,
-        A: 'f;
+        B: 'f;
 
     /// 一次请求的处理入口。
     ///
@@ -101,7 +104,7 @@ where
     fn handle_async<'f>(
         &'f self,
         method: AccessMethod,
-        session: &'f mut ServingSession<C, A>,
+        session: &'f mut ServingSession<C, B>,
     ) -> Self::HandleAsync<'f>;
 }
 
@@ -126,25 +129,25 @@ impl<H> LegacyHandler<H> {
     }
 }
 
-impl<C, H, A> TrServeHandler<C, A> for LegacyHandler<H>
+impl<C, H, B> TrServeHandler<C, B> for LegacyHandler<H>
 where
-    C: TrConfig<A>,
-    H: TrReqHandler<C, A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    H: TrReqHandler<C, B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     type Err = ServeError;
 
     type HandleAsync<'f>
-        = LegacyHandleAsync<'f, 'f, C, H, A>
+        = LegacyHandleAsync<'f, 'f, C, H, B>
     where
         Self: 'f,
         C: 'f,
-        A: 'f;
+        B: 'f;
 
     fn handle_async<'f>(
         &'f self,
         method: AccessMethod,
-        session: &'f mut ServingSession<C, A>,
+        session: &'f mut ServingSession<C, B>,
     ) -> Self::HandleAsync<'f> {
         LegacyHandleAsync::new(self, method, session)
     }
@@ -153,16 +156,16 @@ where
 /// [`LegacyHandler::handle_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(LegacyHandle, pub, new(pub(crate)))]
-async fn legacy_handle_async_<'f, C, H, A, K>(
+async fn legacy_handle_async_<'f, C, H, B, K>(
     handler: &'f LegacyHandler<H>,
     method: AccessMethod,
-    session: &'f mut ServingSession<C, A>,
+    session: &'f mut ServingSession<C, B>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A>,
-    H: TrReqHandler<C, A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    H: TrReqHandler<C, B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
     let Some((tx, rx, mut headers, location)) = session.take_parts() else {

@@ -23,33 +23,33 @@
 //
 // `MuxCfg` 也在其中：工厂实现者要写 `type Ctx<'a> = ServingPrepCtx<'a, MuxCfg<MyCfg>>`，
 // 拿不到它就写不出那个 GAT。
-use alloc::alloc::Global;
-use core::alloc::Allocator;
+use core::alloc::AllocatorClone;
 
 pub use abs_mptp::serving::config::{
     ChannelHandle, ChannelRx, ChannelTx, Dock, DockBinding, Listener, MuxCfg, MuxConn,
     TrConfig as TrMptpServConfig,
 };
+use bumplist_alloc::TrBumpListAlloc;
 
 use super::prep_ctx_::ServingPrepCtx;
 use crate::{
-    BumpListAlloc,
+    DefaultBump,
     messaging::{Headers, RequestPrefix, ResponsePrefix},
     ring_prepare_::TrPrepFactory,
     x_deps::abs_mptp,
 };
 
-/// 本 crate 的请求前缀。
-pub type ReqPrefix<A = Global> = RequestPrefix<BumpListAlloc<A>>;
+/// 本 crate 的请求前缀：`A` 是会话自己的 bump 分配器类型。
+pub type ReqPrefix<A = DefaultBump> = RequestPrefix<A>;
 
 /// 本 crate 的回复前缀。
-pub type RespPrefix<A = Global> = ResponsePrefix<BumpListAlloc<A>>;
+pub type RespPrefix<A = DefaultBump> = ResponsePrefix<A>;
 
 /// 本 crate 的请求头表。
-pub type ReqHeaders<A = Global> = Headers<BumpListAlloc<A>>;
+pub type ReqHeaders<A = DefaultBump> = Headers<A>;
 
 /// 本 crate 的回复头表。
-pub type RespHeaders<A = Global> = Headers<BumpListAlloc<A>>;
+pub type RespHeaders<A = DefaultBump> = Headers<A>;
 
 /// 一个 MPTP 服务端实现所需的**全部**配置。
 ///
@@ -63,17 +63,17 @@ pub type RespHeaders<A = Global> = Headers<BumpListAlloc<A>>;
 /// [`write_response_prefix_async`](crate::messaging::write_response_prefix_async) 写出。
 ///
 /// 这三条等式不是「填空」，而是「线上格式由本 crate 拥有」在类型层面的落地。
-pub trait TrConfig<A = Global>
+pub trait TrConfig<A = DefaultBump>
 where
     Self: 'static
         + Sized
         + for<'a> TrMptpServConfig<
-            ReqPrefix<'a> = RequestPrefix<BumpListAlloc<A>>,
-            RespPrefix<'a> = ResponsePrefix<BumpListAlloc<A>>,
-            ReqHeaders<'a> = Headers<BumpListAlloc<A>>,
-            RespHeaders<'a> = Headers<BumpListAlloc<A>>,
+            ReqPrefix<'a> = RequestPrefix<A>,
+            RespPrefix<'a> = ResponsePrefix<A>,
+            ReqHeaders<'a> = Headers<A>,
+            RespHeaders<'a> = Headers<A>,
         >,
-    A: Allocator + Send,
+    A: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 默认的 ring 准备**工厂类型**。
     ///

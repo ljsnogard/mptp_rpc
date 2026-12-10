@@ -10,8 +10,8 @@
 //! **single** handler. `accept_async` returns a movable `ServingSession`; the caller
 //! decides how to run many of them concurrently. The crate never spawns.
 
-use alloc::{alloc::Global, string::ToString};
-use core::{alloc::Allocator, marker::PhantomData};
+use alloc::string::ToString;
+use core::{alloc::AllocatorClone, marker::PhantomData};
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
@@ -20,10 +20,10 @@ use abs_smux::{
     chan::{TrChannelHalf, TrChannelHandle},
     conn::{TrChannelListener, TrDockBinding},
 };
-use bumplist_alloc::PageSize;
+use bumplist_alloc::{PageSize, TrBumpListAlloc};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
-    HeaderKey, HeaderVal, RequestPrefix, ResponsePrefix, read_request_prefix_in_async,
+    HeaderKey, HeaderVal, ResponsePrefix, read_request_prefix_with_async,
 };
 
 use super::{
@@ -32,8 +32,8 @@ use super::{
     prep_ctx_::ServingPrepCtx,
     session_::ServingSession,
 };
-use crate::BumpListAlloc;
 use crate::{
+    BumpListAlloc, DefaultBump,
     copy_::drain_to_eof_async_,
     error_::{ProtocolError, ServeError, TransportError},
     ring_prepare_::TrPrepFactory,
@@ -56,23 +56,23 @@ pub struct ServeOutcome {
 }
 
 /// 一条 MPTP 连接上的服务端入口。
-pub struct MptpServlet<C, H, A = Global>
+pub struct MptpServlet<C, H, B = DefaultBump>
 where
-    C: TrConfig<A>,
-    H: TrServeHandler<C, A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    H: TrServeHandler<C, B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 单一 handler。
     handler_: H,
 
     /// 本 servlet 共享的 arena；句柄可以随 servlet 移动，arena 的地址稳定在初始化页里。
-    bump_: BumpListAlloc<A>,
+    bump_: B,
 
     /// `C` 只出现在通道类型与 handler 约束里。
     _use_c_: PhantomData<fn() -> C>,
 }
 
-impl<C, H> MptpServlet<C, H, Global>
+impl<C, H> MptpServlet<C, H, DefaultBump>
 where
     C: TrConfig,
     H: TrServeHandler<C>,
@@ -92,14 +92,14 @@ where
     }
 }
 
-impl<C, H, A> MptpServlet<C, H, A>
+impl<C, H, B> MptpServlet<C, H, B>
 where
-    C: TrConfig<A>,
-    H: TrServeHandler<C, A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    H: TrServeHandler<C, B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用单一 handler 与现成的 root arena 构造 servlet。
-    pub fn new_with(handler: H, bump: BumpListAlloc<A>) -> Self {
+    pub fn new_with(handler: H, bump: B) -> Self {
         MptpServlet {
             handler_: handler,
             bump_: bump,
@@ -121,7 +121,7 @@ where
     ///
     /// `BumpListAlloc::clone` 只增加共享 Core 的引用计数，不申请 Page、也不复制底层
     /// 分配器；会话持有一份，任务结束时 drop。
-    pub fn new_request_alloc(&self) -> BumpListAlloc<A> {
+    pub fn new_request_alloc(&self) -> B {
         self.bump_.clone()
     }
 
@@ -146,7 +146,7 @@ where
     pub fn accept_async<'a, 'l>(
         &'a self,
         listener: &'l mut Listener<C>,
-    ) -> AcceptAsync<'a, 'l, 'l, C, H, A>
+    ) -> AcceptAsync<'a, 'l, 'l, C, H, B>
     where
         C: 'a + 'l,
         H: 'a,
@@ -163,12 +163,12 @@ where
     /// 借用期比 `&self` 更短的会话。
     pub fn serve_session_async<'f>(
         &'f self,
-        session: ServingSession<C, A>,
-    ) -> ServeSessionAsync<'f, 'f, C, H, A>
+        session: ServingSession<C, B>,
+    ) -> ServeSessionAsync<'f, 'f, C, H, B>
     where
         C: 'f,
         H: 'f,
-        A: 'f,
+        B: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     {
         ServeSessionAsync::new(self, session)
@@ -182,7 +182,7 @@ where
         &'f self,
         binding: &'f mut DockBinding<C>,
         reserve: usize,
-    ) -> ServeListenerAsync<'f, 'f, C, H, A>
+    ) -> ServeListenerAsync<'f, 'f, C, H, B>
     where
         C: 'f,
         H: 'f,
@@ -196,15 +196,15 @@ where
 /// [`MptpServlet::accept_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(Accept, pub, new(pub(crate)))]
-async fn servlet_accept_async_<'a, 'l, C, H, A, K>(
-    servlet: &'a MptpServlet<C, H, A>,
+async fn servlet_accept_async_<'a, 'l, C, H, B, K>(
+    servlet: &'a MptpServlet<C, H, B>,
     listener: &'l mut Listener<C>,
     cancel: K,
-) -> Result<ServingSession<C, A>, ServeError>
+) -> Result<ServingSession<C, B>, ServeError>
 where
-    C: TrConfig<A> + 'a + 'l,
-    H: TrServeHandler<C, A> + 'a,
-    A: 'a + 'l + Allocator + Send,
+    C: TrConfig<B> + 'a + 'l,
+    H: TrServeHandler<C, B> + 'a,
+    B: 'a + 'l + TrBumpListAlloc + AllocatorClone + Send + Sync,
     'a: 'l,
     ChannelHandle<C>: TrChannelHalf<MuxCfg<C>, u8>,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -249,22 +249,12 @@ where
     // 每条子流有自己的 per-session arena：请求前缀、头表副本、location 与回复前缀都
     // 分配在这里，session 结束时整体释放。
     let alloc = servlet.new_request_alloc();
-    // 解码器要求 arena 自己充当容器 allocator 的来源；`BumpListAlloc<A>` 没有该实现，
-    // 因此先解到**借用** arena 的前缀里，再把位置与头表搬进会话自己的句柄。
-    let prefix = {
-        let borrowed = read_request_prefix_in_async(&mut rx, &alloc)
-            .may_cancel_with(cancel.child_token())
-            .await
-            .map_err(|err| ServeError::Protocol(ProtocolError::RequestPrefixDecode(err)))?;
-        let mut prefix =
-            RequestPrefix::new_in(borrowed.method(), borrowed.location(), alloc.clone());
-        prefix.set_headers(
-            borrowed
-                .headers()
-                .map(|headers| headers.realloc_in(alloc.clone())),
-        );
-        prefix
-    };
+    // 请求前缀与会话共享同一个 bump：位置、头表都直接从 `alloc` 分配并随前缀
+    // 一起进入会话，不需要再解一次「借用 arena → 搬进会话」的中间态。
+    let prefix = read_request_prefix_with_async(&mut rx, &alloc)
+        .may_cancel_with(cancel.child_token())
+        .await
+        .map_err(|err| ServeError::Protocol(ProtocolError::RequestPrefixDecode(err)))?;
 
     ServingSession::new_(prefix, tx, rx, alloc)
 }
@@ -272,15 +262,15 @@ where
 /// [`MptpServlet::serve_session_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ServeSession, pub, new(pub(crate)))]
-async fn servlet_serve_session_async_<'f, C, H, A, K>(
-    servlet: &'f MptpServlet<C, H, A>,
-    mut session: ServingSession<C, A>,
+async fn servlet_serve_session_async_<'f, C, H, B, K>(
+    servlet: &'f MptpServlet<C, H, B>,
+    mut session: ServingSession<C, B>,
     cancel: K,
 ) -> Result<ServeOutcome, ServeError>
 where
-    C: TrConfig<A> + 'f,
-    H: TrServeHandler<C, A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    H: TrServeHandler<C, B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -356,16 +346,16 @@ where
 /// [`MptpServlet::serve_listener_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ServeListener, pub, new(pub(crate)))]
-async fn servlet_serve_listener_async_<'f, C, H, A, K>(
-    servlet: &'f MptpServlet<C, H, A>,
+async fn servlet_serve_listener_async_<'f, C, H, B, K>(
+    servlet: &'f MptpServlet<C, H, B>,
     binding: &'f mut DockBinding<C>,
     reserve: usize,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A> + 'f,
-    H: TrServeHandler<C, A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    H: TrServeHandler<C, B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelHandle<C>: TrChannelHalf<MuxCfg<C>, u8>,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,

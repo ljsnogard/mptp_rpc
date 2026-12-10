@@ -76,6 +76,14 @@ mod session_state_;
 /// `BumpListAlloc<A>` 与既有调用点不变。
 pub type BumpListAlloc<A = alloc::alloc::Global> =
     bumplist_alloc::BumpListAlloc<bumplist_alloc::NoFreeList, A>;
+
+/// 本 crate 各所有者（客户端 / servlet / 会话）默认使用的 bump 分配器类型。
+///
+/// 泛型参数直接是**分配器类型**（`TrBumpListAlloc` 的实现），而不是它背后的
+/// `Global`：这样所有持有 arena 的类型都只写一个参数，前缀 / 头表也直接把同一个
+/// bump 类型当作自己的 allocator。
+pub type DefaultBump = BumpListAlloc;
+
 pub use bumplist_alloc::PageSize;
 pub use error_::{ClientError, ProtocolError, ServeError, StateError, TransportError};
 pub use method_set_::MethodSet;

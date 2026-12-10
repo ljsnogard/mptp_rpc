@@ -17,24 +17,24 @@
 //
 // `MuxCfg` 也在其中：工厂实现者要写 `type Ctx<'a> = ClientPrepCtx<'a, MuxCfg<MyCfg>>`，
 // 拿不到它就写不出那个 GAT。
-use alloc::alloc::Global;
 use core::alloc::AllocatorClone;
 
 pub use abs_mptp::client::config::{
     ChannelHandle, ChannelListener, ChannelRx, ChannelTx, Dock, DockBinding, MuxCfg, MuxConn,
     TrConfig as TrMptpClientConfig,
 };
-use bumplist_alloc::BumpListAlloc;
+use bumplist_alloc::TrBumpListAlloc;
 
 use super::prep_ctx_::ClientPrepCtx;
 use crate::{
+    DefaultBump,
     messaging::ResponsePrefix,
     ring_prepare_::TrPrepFactory,
     x_deps::abs_mptp,
 };
 
-/// 本 crate 的回复前缀：头表由同一个 per-request arena 分配。
-pub type RespPrefix<A = Global> = ResponsePrefix<BumpListAlloc<A>>;
+/// 本 crate 的回复前缀：头表由会话自己的 bump（`A`）分配。
+pub type RespPrefix<A = DefaultBump> = ResponsePrefix<A>;
 
 /// 一个 MPTP 客户端实现所需的**全部**配置。
 ///
@@ -43,12 +43,12 @@ pub type RespPrefix<A = Global> = ResponsePrefix<BumpListAlloc<A>>;
 /// 请求 / 回复前缀被钉成 [`crate::messaging`] 的具体类型：它们**就是** MPTP 的线格式，
 /// 不是使用者可以替换的「编码方式」。业务类型怎么序列化仍然是使用者自己的事；本 crate 只
 /// 负责把前缀按协议写出去、把对端的前缀读回来。
-pub trait TrConfig<A = Global>
+pub trait TrConfig<A = DefaultBump>
 where
     Self: 'static
         + Sized
         + for<'a> TrMptpClientConfig<RespPrefix<'a> = ResponsePrefix<A>>,
-    A: AllocatorClone + Send,
+    A: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 默认的 ring 准备**工厂类型**。
     ///
@@ -76,4 +76,4 @@ where
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
 /// 配置里声明的默认 ring 准备工厂类型。
-pub(crate) type DefaultPrepFactory<C, A = Global> = <C as TrConfig<A>>::DefaultPrepFactory;
+pub(crate) type DefaultPrepFactory<C, A = DefaultBump> = <C as TrConfig<A>>::DefaultPrepFactory;

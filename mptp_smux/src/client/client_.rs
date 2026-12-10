@@ -28,9 +28,9 @@
 //! [`MptpClient::request_to_dock_async`](super::MptpClient::request_to_dock_async)。`MptpClient`
 //! **自己不持有任何垛口**：本端每次由连接安排，远端每次由调用决定。
 
-use alloc::{alloc::Global, string::ToString};
+use alloc::string::ToString;
 use core::{
-    alloc::{Allocator, AllocatorClone},
+    alloc::AllocatorClone,
     mem::MaybeUninit,
     ops::Deref,
 };
@@ -44,8 +44,7 @@ use abs_smux::{
     dock::TrDock,
 };
 use bumplist_alloc::{
-    BigPage, BumpListAlloc, BumpListAllocError,
-    MostFullFirst, PageSize, TrBumpListAlloc,
+    BumpListAllocError, PageSize, TrBumpListAlloc,
 };
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::XtWritePrefixAsync;
@@ -66,7 +65,7 @@ use crate::{
 /// 客户端持有的连接智能指针。
 type SharedConn<C> = <C as abs_mptp::client::config::TrConfig>::SharedConn;
 
-pub type DefaultBump = BumpListAlloc<BigPage<MostFullFirst>, Global>;
+pub use crate::DefaultBump;
 
 /// MPTP 客户端：持有共享连接与请求所用的 `BumpListAlloc`。
 ///
@@ -121,9 +120,7 @@ where
         page_size: PageSize,
     ) -> Result<Self, BumpListAllocError> {
         // 构造时立即申请初始化页；之后所有请求的分配都从这一片页池里走。
-        let bump = BumpListAlloc
-            ::with_policy
-            ::<BigPage<MostFullFirst>>(Global, page_size)?;
+        let bump = crate::BumpListAlloc::new(page_size)?;
         Result::Ok(MptpClient { conn_: conn, bump_: bump })
     }
 }
@@ -149,8 +146,14 @@ where
         self.bump_.page_size()
     }
 
-    pub fn bump(&self) -> &B {
-        &self.bump_
+    /// 克隆一个本客户端 bump 句柄。
+    ///
+    /// 返回**拥有**所有权的新句柄（只增加引用计数，不申请 Page）：请求前缀与
+    /// [`MptpSession`] 各持一份，谁最后一个 drop 谁释放页。返回克隆而不是引用，
+    /// 是因为请求前缀 / 头表把 allocator 作为类型参数带在身上，不能借 `&self`
+    /// 的生命周期。
+    pub fn bump(&self) -> B {
+        self.bump_.clone()
     }
 
     /// 统一入口：显式方法 + 位置。
@@ -159,9 +162,9 @@ where
         method: AccessMethod,
         location: &str,
     ) -> RequestBuilder<'a, C, NilBody, NoSuffix, B> {
-        let bump = self.bump();
-        let prefix = messaging::RequestPrefix::new_in(method, location, bump.clone());
-        RequestBuilder::new_(self, prefix)
+        let alloc = self.bump();
+        let prefix = messaging::RequestPrefix::new_in(method, location, alloc.clone());
+        RequestBuilder::new_(self, prefix, alloc)
     }
 
     /// `Head`：查看资源元信息；回复不应有体。
@@ -224,11 +227,16 @@ where
     }
 
     /// escape hatch：完全自定义前缀（含头、方法、位置）。
+    ///
+    /// 前缀的 allocator 必须是本客户端 bump 的克隆（用 [`MptpClient::bump`] 得到）；
+    /// 会话随后用同一片 arena 解码回复前缀，混用两个 arena 会让先 drop 的一方
+    /// 释放另一方仍在引用的页。
     pub fn request_prefix<'a>(
         &'a self,
         prefix: messaging::RequestPrefix<B>,
     ) -> RequestBuilder<'a, C, NilBody, NoSuffix, B> {
-        RequestBuilder::new_(self, prefix)
+        let alloc = self.bump();
+        RequestBuilder::new_(self, prefix, alloc)
     }
 
     /// 开一条通往**指定垛口**的子流并发出一条请求——ring 内存走配置声明的默认工厂。
@@ -243,12 +251,13 @@ where
         &'f self,
         dock: Dock<C>,
         prefix: R,
+        alloc: B,
     ) -> ClientRequestToDockAsync<'f, 'f, C, B, R>
     where
         C: 'f,
         R: TrRequestPrefix,
     {
-        ClientRequestToDockAsync::new(self, dock, prefix)
+        ClientRequestToDockAsync::new(self, dock, prefix, alloc)
     }
 
     /// 同 [`MptpClient::request_to_dock_async`](super::MptpClient::request_to_dock_async)，但本条子流的 ring 内存由**调用者当场交出的准备器**
@@ -260,6 +269,7 @@ where
         &'f self,
         dock: Dock<C>,
         prefix: R,
+        alloc: B,
         prepare: P,
     ) -> ClientRequestToDockWithPrepAsync<'f, 'f, C, B, R, P, TyBuff>
     where
@@ -271,7 +281,7 @@ where
             + TrUnique<Item = [MaybeUninit<u8>]>
             + TrAllocBy<Alloc: AllocatorClone>,
     {
-        ClientRequestToDockWithPrepAsync::new(self, dock, prefix, prepare)
+        ClientRequestToDockWithPrepAsync::new(self, dock, prefix, alloc, prepare)
     }
 }
 
@@ -367,6 +377,7 @@ where
 async fn accept_send_async_<'h, C, R, A, P, B, K>(
     handle: &'h mut ChannelHandle<C>,
     req_prefix: R,
+    alloc: A,
     prepare: P,
     cancel: K,
 ) -> Result<MptpSession<C, A, R>, ClientError>
@@ -415,7 +426,7 @@ async fn client_request_async_<'f, C, A, P, K>(
     client: &'f MptpClient<C, A>,
     prefix: P,
     cancel: K,
-) -> Result<MptpSession<C, A>, ClientError>
+) -> Result<MptpSession<C, A, P>, ClientError>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -423,7 +434,8 @@ where
     K: TrCancellationToken,
 {
     let dock = C::default_serving_dock();
-    client_request_to_dock_async_(client, dock, prefix, cancel).await
+    let alloc = client.bump();
+    client_request_to_dock_async_(client, dock, prefix, alloc, cancel).await
 }
 
 /// 指定垛口路径的 step 函数：ring 内存由配置声明的默认工厂按环境生产。
@@ -433,8 +445,9 @@ async fn client_request_to_dock_async_<'f, C, A, P, K>(
     client: &'f MptpClient<C, A>,
     dock: Dock<C>,
     prefix: P,
+    alloc: A,
     cancel: K,
-) -> Result<MptpSession<C, A>, ClientError>
+) -> Result<MptpSession<C, A, P>, ClientError>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -460,7 +473,7 @@ where
             })
         })?;
 
-    accept_send_async_(&mut handle, prefix, prepare, cancel.child_token()).await
+    accept_send_async_(&mut handle, prefix, alloc, prepare, cancel.child_token()).await
 }
 
 /// 覆盖路径的 step 函数：ring 内存由调用者当场交出，因此这里不构造环境、也不碰工厂。
@@ -470,9 +483,10 @@ async fn client_request_to_dock_with_prep_async_<'f, C, A, R, P, B, K>(
     client: &'f MptpClient<C, A>,
     dock: Dock<C>,
     prefix: R,
+    alloc: A,
     prepare: P,
     cancel: K,
-) -> Result<MptpSession<C, A>, ClientError>
+) -> Result<MptpSession<C, A, R>, ClientError>
 where
     C: TrConfig<A>,
     A: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -492,6 +506,7 @@ where
     accept_send_async_(
         &mut handle,
         prefix,
+        alloc,
         prepare,
         cancel.child_token(),
     ).await

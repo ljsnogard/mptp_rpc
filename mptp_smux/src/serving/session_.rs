@@ -10,10 +10,7 @@
 //! methods live here: read the request body / suffix, build the response, then finish.
 //! Many sessions can be held concurrently on one connection.
 
-use alloc::{
-    alloc::Global,
-    string::{String as StdString, ToString},
-};
+use alloc::string::{String as StdString, ToString};
 use core::alloc::AllocatorClone;
 use bumplist_alloc::TrBumpListAlloc;
 
@@ -35,7 +32,7 @@ use mptp_wire::{
 
 use super::config::{ChannelRx, ChannelTx, TrConfig};
 use crate::{
-    BumpListAlloc,
+    DefaultBump,
     body_::{BodyPlan, BodyRead, BodyState, SuffixRead},
     copy_::{CopyError, copy_all_async_, copy_sized_async_, drain_to_eof_async_},
     error_::{ProtocolError, ServeError, StateError},
@@ -53,11 +50,11 @@ pub type RequestSuffixRead<'f, C> = SuffixRead<'f, ChannelRx<C>>;
 /// [`ServingSession::take_parts`] 交出的四件套。
 ///
 /// 头表与位置字符串由会话 arena `'a` 分配，因此类型带 `'a`，不会活过会话。
-pub type ServingParts<C, A = Global> = (
+pub type ServingParts<C, B = DefaultBump> = (
     ChannelTx<C>,
     ChannelRx<C>,
-    Headers<BumpListAlloc<A>>,
-    String<BumpListAlloc<A>>,
+    Headers<B>,
+    String<B>,
 );
 
 /// 一条入向子流上的服务端会话。
@@ -65,13 +62,13 @@ pub type ServingParts<C, A = Global> = (
 /// `'a` 是**会话 arena**：本次请求的请求前缀、位置、头表副本与回复前缀都分配在它里面，
 /// 会话结束时整体释放。它由 [`MptpServlet`](super::MptpServlet) 的 root arena 派生，
 /// 因此不会活过 servlet。
-pub struct ServingSession<C, B>
+pub struct ServingSession<C, B = DefaultBump>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 共享核心：两个半边、请求前缀、体边界与体进度。
-    core_: SessionCore<ChannelTx<C>, ChannelRx<C>>,
+    core_: SessionCore<RequestPrefix<B>, ChannelTx<C>, ChannelRx<C>>,
 
     /// 本次请求的方法。
     method_: AccessMethod,
@@ -83,7 +80,7 @@ where
     headers_: Headers<B>,
 
     /// 已经写出的回复前缀。
-    resp_prefix_: Option<ResponsePrefix<BumpListAlloc<A>>>,
+    resp_prefix_: Option<ResponsePrefix<B>>,
 
     /// 服务端状态机。
     state_: ServingState,
@@ -102,10 +99,10 @@ where
 {
     /// 由「已解码的请求前缀 + 两个半边」构造。
     pub(crate) fn new_(
-        prefix: RequestPrefix<BumpListAlloc<A>>,
+        prefix: RequestPrefix<B>,
         tx: ChannelTx<C>,
         rx: ChannelRx<C>,
-        alloc: BumpListAlloc<A>,
+        alloc: B,
     ) -> Result<Self, ServeError> {
         let plan = BodyPlan::from_info_(prefix.body_info()).map_err(ServeError::Protocol)?;
         let method_ = prefix.method();
@@ -137,22 +134,22 @@ where
     }
 
     /// 本会话持有的分配器句柄。
-    pub fn allocator(&self) -> &BumpListAlloc<A> {
-        &self.alloc_
+    pub fn allocator(&self) -> B {
+        self.alloc_.clone()
     }
 
     /// 请求头表的可变副本。
-    pub fn headers(&self) -> &Headers<BumpListAlloc<A>> {
+    pub fn headers(&self) -> &Headers<B> {
         &self.headers_
     }
 
     /// 可变请求头表。
-    pub fn headers_mut(&mut self) -> &mut Headers<BumpListAlloc<A>> {
+    pub fn headers_mut(&mut self) -> &mut Headers<B> {
         &mut self.headers_
     }
 
     /// 已经写出的回复前缀。
-    pub fn sent_response_prefix(&self) -> Option<&ResponsePrefix<BumpListAlloc<A>>> {
+    pub fn sent_response_prefix(&self) -> Option<&ResponsePrefix<B>> {
         self.resp_prefix_.as_ref()
     }
 
@@ -162,7 +159,7 @@ where
     }
 
     /// 按请求前缀声明的体边界取读视图。
-    pub fn req_body_async<'f>(&'f mut self) -> RequestBodyAsync<'f, 'f, C, A>
+    pub fn req_body_async<'f>(&'f mut self) -> RequestBodyAsync<'f, 'f, C, B>
     where
         C: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -171,7 +168,7 @@ where
     }
 
     /// 丢弃未读完的请求体，然后把接收半边当裸后缀流交出去。
-    pub fn req_suffix_async<'f>(&'f mut self) -> RequestSuffixAsync<'f, 'f, C, A>
+    pub fn req_suffix_async<'f>(&'f mut self) -> RequestSuffixAsync<'f, 'f, C, B>
     where
         C: 'f,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -180,15 +177,15 @@ where
     }
 
     /// 构造回复 helper；终结时才写前缀。
-    pub fn response(&mut self, status: Status) -> ResponseBuilder<'_, C, A> {
+    pub fn response(&mut self, status: Status) -> ResponseBuilder<'_, C, B> {
         self.response_prefix(ResponsePrefix::new(status))
     }
 
     /// 用给定的回复前缀构造 helper。
     pub fn response_prefix(
         &mut self,
-        prefix: ResponsePrefix<BumpListAlloc<A>>,
-    ) -> ResponseBuilder<'_, C, A> {
+        prefix: ResponsePrefix<B>,
+    ) -> ResponseBuilder<'_, C, B> {
         ResponseBuilder {
             session_: self,
             prefix_: prefix,
@@ -198,12 +195,12 @@ where
     /// 收尾：丢弃剩余请求体 / 后缀、半关闭写端、读尽对端。
     ///
     /// 返回丢弃的请求字节数。若两个半边已经被 `take_parts` 取走，返回 `Ok(0)`。
-    pub fn finish_async(&mut self) -> FinishSessionAsync<'_, '_, C, A> {
+    pub fn finish_async(&mut self) -> FinishSessionAsync<'_, '_, C, B> {
         FinishSessionAsync::new(self)
     }
 
     /// 拿走两个半边与头表，自己驱动；之后框架不再兜底收尾。
-    pub fn take_parts(&mut self) -> Option<ServingParts<C, A>> {
+    pub fn take_parts(&mut self) -> Option<ServingParts<C, B>> {
         let (tx, rx) = self.core_.take_channel_()?;
         let headers = core::mem::replace(&mut self.headers_, Headers::new_in(self.alloc_.clone()));
         let location = core::mem::replace(
@@ -246,13 +243,13 @@ fn resp_copy_error_(err: CopyError) -> ServeError {
 /// 请求体读视图的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(RequestBody, pub, new(pub(crate)))]
-async fn serving_req_body_async_<'f, C, A, K>(
-    session: &'f mut ServingSession<C, A>,
+async fn serving_req_body_async_<'f, C, B, K>(
+    session: &'f mut ServingSession<C, B>,
     cancel: K,
 ) -> Result<RequestBodyRead<'f, C>, ServeError>
 where
-    C: 'f + TrConfig<A>,
-    A: 'f + Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -277,13 +274,13 @@ where
 /// 请求后缀流的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(RequestSuffix, pub, new(pub(crate)))]
-async fn serving_req_suffix_async_<'f, C, A, K>(
-    session: &'f mut ServingSession<C, A>,
+async fn serving_req_suffix_async_<'f, C, B, K>(
+    session: &'f mut ServingSession<C, B>,
     cancel: K,
 ) -> Result<RequestSuffixRead<'f, C>, ServeError>
 where
-    C: 'f + TrConfig<A>,
-    A: 'f + Allocator + Send,
+    C: 'f + TrConfig<B>,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -315,13 +312,13 @@ where
 
 /// 收尾的 step 函数。
 #[gen_may_cancel_future(FinishSession, pub, new(pub(crate)))]
-async fn finish_session_async_<'f, C, A, K>(
-    session: &'f mut ServingSession<C, A>,
+async fn finish_session_async_<'f, C, B, K>(
+    session: &'f mut ServingSession<C, B>,
     cancel: K,
 ) -> Result<usize, ServeError>
 where
-    C: TrConfig<A> + 'f,
-    A: Allocator + Send,
+    C: TrConfig<B> + 'f,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -363,30 +360,30 @@ where
 
 /// 回复 helper：状态码 + 头 + 无体 / 定长体 / 分块体 / 后缀流。
 ///
-/// `'b` 是对会话的借用，`'a` 是会话 arena；两者分开是因为 `&'b mut ServingSession<C, A>`
+/// `'b` 是对会话的借用，`'a` 是会话 arena；两者分开是因为 `&'b mut ServingSession<C, B>`
 /// 对 `'a` 不变，不能把会话借用“缩短”成 arena 生命周期。
-pub struct ResponseBuilder<'b, C, A = Global>
+pub struct ResponseBuilder<'b, C, B = DefaultBump>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 所属会话。
-    session_: &'b mut ServingSession<C, A>,
+    session_: &'b mut ServingSession<C, B>,
 
     /// 待写出的回复前缀。
-    prefix_: ResponsePrefix<BumpListAlloc<A>>,
+    prefix_: ResponsePrefix<B>,
 }
 
-impl<'b, C, A> ResponseBuilder<'b, C, A>
+impl<'b, C, B> ResponseBuilder<'b, C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 追加 / 覆盖一个回复头。
     pub fn header(
         &mut self,
-        key: impl Into<HeaderKey<BumpListAlloc<A>>>,
-        val: HeaderVal<BumpListAlloc<A>>,
+        key: impl Into<HeaderKey<B>>,
+        val: HeaderVal<B>,
     ) -> &mut Self {
         self.prefix_
             .headers_mut(self.session_.allocator().clone())
@@ -397,7 +394,7 @@ where
     /// 追加 / 覆盖一个文本形态的回复头；值由本会话的 arena 分配。
     pub fn header_text(
         &mut self,
-        key: impl Into<HeaderKey<BumpListAlloc<A>>>,
+        key: impl Into<HeaderKey<B>>,
         text: impl AsRef<str>,
     ) -> &mut Self {
         let alloc = self.session_.allocator().clone();
@@ -420,7 +417,7 @@ where
     }
 
     /// 无回复体。
-    pub fn no_body_async(self) -> ResponseNoBodyAsync<'b, 'b, C, A>
+    pub fn no_body_async(self) -> ResponseNoBodyAsync<'b, 'b, C, B>
     where
         C: 'b,
     {
@@ -428,7 +425,7 @@ where
     }
 
     /// 定长回复体：自动写 `Body_Size`。
-    pub fn sized_async<R>(self, body: &'b mut R, size: usize) -> ResponseSizedAsync<'b, 'b, C, A, R>
+    pub fn sized_async<R>(self, body: &'b mut R, size: usize) -> ResponseSizedAsync<'b, 'b, C, B, R>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -437,7 +434,7 @@ where
     }
 
     /// 分块回复体：自动写 `Body_Transfer: Chunked`。
-    pub fn chunked_async<R>(self, body: &'b mut R) -> ResponseChunkedAsync<'b, 'b, C, A, R>
+    pub fn chunked_async<R>(self, body: &'b mut R) -> ResponseChunkedAsync<'b, 'b, C, B, R>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -446,7 +443,7 @@ where
     }
 
     /// 回复前缀之后的裸后缀流。
-    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseSuffixAsync<'b, 'b, C, A, R>
+    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseSuffixAsync<'b, 'b, C, B, R>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -469,7 +466,7 @@ where
     ///   [`ProtocolError::ResponseBodyOnHeadOrDrop`]；
     /// - 前缀已声明了体：返回 [`ProtocolError::BodyDeclaredButNotWritten`]；
     /// - 写回复前缀失败：返回 [`ServeError::Protocol`]。
-    pub fn suffix_stream_async(self) -> ResponseSuffixStreamAsync<'b, 'b, C, A>
+    pub fn suffix_stream_async(self) -> ResponseSuffixStreamAsync<'b, 'b, C, B>
     where
         C: 'b,
     {
@@ -482,24 +479,24 @@ where
 /// [`ResponseBuilder::no_body_async`] / [`ResponseBuilder::sized_async`] /
 /// [`ResponseBuilder::chunked_async`] 返回本类型，因此 `Pull` / `Call` 可以先写回复体
 /// 再写回复后缀流。
-pub struct ResponseBodyWriter<'b, C, A = Global>
+pub struct ResponseBodyWriter<'b, C, B = DefaultBump>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 所属会话。
-    session_: &'b mut ServingSession<C, A>,
+    session_: &'b mut ServingSession<C, B>,
 }
 
-impl<'b, C, A> ResponseBodyWriter<'b, C, A>
+impl<'b, C, B> ResponseBodyWriter<'b, C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 在已经写出的回复体之后追加裸后缀流。
     ///
     /// `Head` / `Drop` 会被拒绝：这两个方法按协议没有后缀流。
-    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseWriterSuffixAsync<'b, 'b, C, A, R>
+    pub fn suffix_async<R>(self, suffix: &'b mut R) -> ResponseWriterSuffixAsync<'b, 'b, C, B, R>
     where
         C: 'b,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -511,14 +508,14 @@ where
 /// [`ResponseBodyWriter::suffix_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseWriterSuffix, pub, new(pub(crate)))]
-async fn response_writer_suffix_async_<'f, C, A, R, K>(
-    writer: ResponseBodyWriter<'f, C, A>,
+async fn response_writer_suffix_async_<'f, C, B, R, K>(
+    writer: ResponseBodyWriter<'f, C, B>,
     suffix: &'f mut R,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -542,9 +539,9 @@ fn ensure_body_allowed_(method: AccessMethod) -> Result<(), ProtocolError> {
 }
 
 /// `no_body` 要求前缀本身没有声明任何体。
-fn ensure_no_body_<A>(prefix: &ResponsePrefix<A>) -> Result<(), ProtocolError>
+fn ensure_no_body_<B>(prefix: &ResponsePrefix<B>) -> Result<(), ProtocolError>
 where
-    A: core::alloc::AllocatorClone,
+    B: AllocatorClone,
 {
     if !matches!(prefix.body_info(), BodyInfo::NilBody) {
         return Result::Err(ProtocolError::BodyDeclaredButNotWritten);
@@ -553,14 +550,14 @@ where
 }
 
 /// 写回复前缀，并标记为已回复。
-async fn write_response_prefix_inner_<C, A, K>(
-    session: &mut ServingSession<C, A>,
-    prefix: ResponsePrefix<BumpListAlloc<A>>,
+async fn write_response_prefix_inner_<C, B, K>(
+    session: &mut ServingSession<C, B>,
+    prefix: ResponsePrefix<B>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
     {
@@ -579,13 +576,13 @@ where
 /// 无回复体的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseNoBody, pub, new(pub(crate)))]
-async fn response_no_body_async_<'f, C, A, K>(
-    builder: ResponseBuilder<'f, C, A>,
+async fn response_no_body_async_<'f, C, B, K>(
+    builder: ResponseBuilder<'f, C, B>,
     cancel: K,
-) -> Result<ResponseBodyWriter<'f, C, A>, ServeError>
+) -> Result<ResponseBodyWriter<'f, C, B>, ServeError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
     let ResponseBuilder { session_, prefix_ } = builder;
@@ -601,15 +598,15 @@ where
 /// 定长回复体的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSized, pub, new(pub(crate)))]
-async fn response_sized_async_<'f, C, A, R, K>(
-    builder: ResponseBuilder<'f, C, A>,
+async fn response_sized_async_<'f, C, B, R, K>(
+    builder: ResponseBuilder<'f, C, B>,
     body: &'f mut R,
     size: usize,
     cancel: K,
-) -> Result<ResponseBodyWriter<'f, C, A>, ServeError>
+) -> Result<ResponseBodyWriter<'f, C, B>, ServeError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -647,14 +644,14 @@ where
 /// 分块回复体的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseChunked, pub, new(pub(crate)))]
-async fn response_chunked_async_<'f, C, A, R, K>(
-    builder: ResponseBuilder<'f, C, A>,
+async fn response_chunked_async_<'f, C, B, R, K>(
+    builder: ResponseBuilder<'f, C, B>,
     body: &'f mut R,
     cancel: K,
-) -> Result<ResponseBodyWriter<'f, C, A>, ServeError>
+) -> Result<ResponseBodyWriter<'f, C, B>, ServeError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -695,14 +692,14 @@ where
 /// 回复后缀流的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSuffix, pub, new(pub(crate)))]
-async fn response_suffix_async_<'f, C, A, R, K>(
-    builder: ResponseBuilder<'f, C, A>,
+async fn response_suffix_async_<'f, C, B, R, K>(
+    builder: ResponseBuilder<'f, C, B>,
     suffix: &'f mut R,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -746,19 +743,19 @@ where
 /// [`finish_async`](Self::finish_async) 返回的 future 都实现
 /// [`TrMayCancel`]，调用方用 `.may_cancel_with(token)` 施加取消令牌。`finish_async`
 /// 复用标准收尾顺序：先半关闭写端，再读尽对端，最后把会话置为终止。
-pub struct SuffixStream<'b, C, A = Global>
+pub struct SuffixStream<'b, C, B = DefaultBump>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 所属会话；句柄存活期间独占它。
-    session_: &'b mut ServingSession<C, A>,
+    session_: &'b mut ServingSession<C, B>,
 }
 
-impl<'b, C, A> SuffixStream<'b, C, A>
+impl<'b, C, B> SuffixStream<'b, C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 追加一个 chunk；**不**关闭写端。
     ///
@@ -773,7 +770,7 @@ where
     pub fn write_chunk_async<'f>(
         &'f mut self,
         chunk: &'f [u8],
-    ) -> SuffixWriteChunkAsync<'f, 'b, 'f, C, A>
+    ) -> SuffixWriteChunkAsync<'f, 'b, 'f, C, B>
     where
         'b: 'f,
     {
@@ -793,7 +790,7 @@ where
     pub fn write_chunks_async<'f, R>(
         &'f mut self,
         src: &'f mut R,
-    ) -> SuffixWriteChunksAsync<'f, 'b, 'f, C, A, R>
+    ) -> SuffixWriteChunksAsync<'f, 'b, 'f, C, B, R>
     where
         'b: 'f,
         R: TrBuffRead<u8> + TrConsumerState,
@@ -809,8 +806,7 @@ where
     ///
     /// 收尾阶段的读错误**不**上报（它已经不影响写出的响应）；本方法目前只在底层
     /// 状态不成立（两个半边都已被取走）时返回 [`ServeError::State`]。
-    pub fn finish_async(self) -> SuffixFinishAsync<'b, 'b, C, A>
-where {
+    pub fn finish_async(self) -> SuffixFinishAsync<'b, 'b, C, B> {
         SuffixFinishAsync::new(self)
     }
 
@@ -930,13 +926,13 @@ fn suffix_copy_error_(err: CopyError) -> ServeError {
 /// [`ResponseBuilder::suffix_stream_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ResponseSuffixStream, pub, new(pub(crate)))]
-async fn response_suffix_stream_async_<'f, C, A, K>(
-    builder: ResponseBuilder<'f, C, A>,
+async fn response_suffix_stream_async_<'f, C, B, K>(
+    builder: ResponseBuilder<'f, C, B>,
     cancel: K,
-) -> Result<SuffixStream<'f, C, A>, ServeError>
+) -> Result<SuffixStream<'f, C, B>, ServeError>
 where
-    C: TrConfig<A> + 'f,
-    A: 'f + Allocator + Send,
+    C: TrConfig<B> + 'f,
+    B: 'f + TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
     let ResponseBuilder { session_, prefix_ } = builder;
@@ -951,14 +947,14 @@ where
 /// [`SuffixStream::write_chunk_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SuffixWriteChunk, pub, new(pub(crate)))]
-async fn suffix_write_chunk_async_<'f, 'b, C, A, K>(
-    stream: &'f mut SuffixStream<'b, C, A>,
+async fn suffix_write_chunk_async_<'f, 'b, C, B, K>(
+    stream: &'f mut SuffixStream<'b, C, B>,
     chunk: &'f [u8],
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     'b: 'f,
     K: TrCancellationToken,
 {
@@ -979,14 +975,14 @@ where
 /// [`SuffixStream::write_chunks_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SuffixWriteChunks, pub, new(pub(crate)))]
-async fn suffix_write_chunks_async_<'f, 'b, C, A, R, K>(
-    stream: &'f mut SuffixStream<'b, C, A>,
+async fn suffix_write_chunks_async_<'f, 'b, C, B, R, K>(
+    stream: &'f mut SuffixStream<'b, C, B>,
     src: &'f mut R,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     'b: 'f,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
@@ -1003,13 +999,13 @@ where
 /// [`SuffixStream::finish_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(SuffixFinish, pub, new(pub(crate)))]
-async fn suffix_finish_async_<'b, C, A, K>(
-    stream: SuffixStream<'b, C, A>,
+async fn suffix_finish_async_<'b, C, B, K>(
+    stream: SuffixStream<'b, C, B>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
     let session_ = stream.session_;
