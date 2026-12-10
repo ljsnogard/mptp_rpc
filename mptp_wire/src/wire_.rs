@@ -39,11 +39,10 @@ use alloc::alloc::Global;
 use core::{
     alloc::{Allocator, AllocatorClone},
     fmt::Display,
-    future::IntoFuture,
 };
 
-use abs_buff::{Demand, TrBuffRead, TrBuffWrite, buffer::TrSegmMut};
-use abs_cancel::{TrCancellationToken, ok_or::XtOkOr};
+use abs_buff::{IncompleteError, TrBuffRead, TrBuffWrite};
+use abs_cancel::TrCancellationToken;
 use abs_denco::{
     TrDecode, TrEncode,
     de::{TrDecodeMachine, TrDecoder},
@@ -156,32 +155,34 @@ where
 }
 
 /// 把 `buf` 的全部字节写进 `tx`。
-async fn write_all_async_<W, K>(tx: &mut W, mut buf: &[u8], cancel: K) -> Result<(), MessagingError>
+///
+/// 全量写的主体由 [`TrBuffWrite::write_all_async`] 承担；这里只把它的
+/// [`IncompleteError`] 适配成前缀错误：取消与设备错误分开，设备未报错却写不动
+/// 属于驱动契约违规。
+async fn write_all_async_<W, K>(
+    tx: &mut W,
+    buf: &[u8],
+    cancel: K,
+) -> Result<(), MessagingError>
 where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    while !buf.is_empty() {
-        let demand = Demand::no_more_than(buf.len());
-        let write_fut = tx.write_async(&demand).into_future();
-        let Result::Ok(mut res) = write_fut.ok_or(cancel.child_token().cancellation()).await else {
-            return Result::Err(MessagingError::Cancelled);
-        };
-        let moved = {
-            let Option::Some(segm) = res.as_mut().pick_left() else {
-                return match res.pick_right() {
-                    Option::Some(err) => Result::Err(MessagingError::driver(err)),
-                    Option::None => Result::Err(MessagingError::Contract),
-                };
-            };
-            segm.move_items_from(buf)
-        };
-        if moved == 0usize {
-            return Result::Err(MessagingError::Contract);
+    match tx
+        .write_all_async(buf)
+        .may_cancel_with(cancel.child_token())
+        .await
+    {
+        Result::Ok(_) => Result::Ok(()),
+        Result::Err(IncompleteError::Io { err, .. }) => {
+            if cancel.is_cancelled() {
+                Result::Err(MessagingError::Cancelled)
+            } else {
+                Result::Err(MessagingError::driver(err))
+            }
         }
-        buf = &buf[moved..];
+        Result::Err(IncompleteError::Unsatisfied { .. }) => Result::Err(MessagingError::Contract),
     }
-    Result::Ok(())
 }
 
 /// 把一个 length-prefixed map 头写进 `tx`。

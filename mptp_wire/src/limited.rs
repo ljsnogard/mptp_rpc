@@ -40,11 +40,11 @@ use abs_buff::{
     buffer::{
         SegmMut, SegmRef, TrConsumerState, TrProducerState, TrSegmMut, TrSegmRef, TrSegmView,
     },
-    error::{ReadErrTag, TrTaggedError, WriteErrTag},
+    error::{IncompleteError, ReadErrTag, TrTaggedError, WriteErrTag},
     gen_may_cancel_future,
     x_deps::anylr,
 };
-use abs_cancel::{TrCancellationToken, ok_or::XtOkOr};
+use abs_cancel::{TrCancellationToken, TrMayCancel, ok_or::XtOkOr};
 use anylr::SomeOf;
 
 use crate::{
@@ -759,13 +759,18 @@ where
 
 /// 从读缓冲精确读满 `dst.len()` 字节。
 ///
-/// 每一次借段只搬走**这次借到的那些**字节，段回收时按搬走的量记账；因此多出来的部分
-/// 仍留在底层缓冲里等下一次读——这正是分块协议读 2 字节前缀所需要的语义。
+/// 全量读的主体由 [`TrBuffRead::read_all_async`] 承担；这里只把它的
+/// [`IncompleteError`] 适配成 [`ReadExactError`]：
+///
+/// - `Unsatisfied`：设备没有报错但无法推进，对应 [`ReadExactError::Stalled`]；
+/// - `Io` 且取消令牌已触发：对应 [`ReadExactError::Cancelled`]；
+/// - 其余 `Io`：底层设备错误，对应 [`ReadExactError::Inner`]。
+///
+/// 多读到的部分仍留在底层缓冲里等下一次读——这正是分块协议读 2 字节前缀所需要的语义。
 ///
 /// # Errors
 ///
-/// 在读满之前对端关闭、底层报错，或让出的段一个字节都搬不动（防死循环）时返回
-/// [`ReadExactError`]。
+/// 在读满之前对端关闭、底层报错，或取消令牌触发时返回 [`ReadExactError`]。
 pub(crate) async fn read_exact_into_async_<R, K>(
     rx: &mut R,
     dst: &mut [u8],
@@ -775,45 +780,28 @@ where
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
-    let total = dst.len();
-    let mut filled = 0usize;
-    while filled < total {
-        let demand = Demand::no_more_than(total - filled);
-        let read_fut = rx.read_async(&demand).into_future();
-        // 与取消令牌竞速：令牌先就绪就落到 `Err`，底层 future 随语句结束被丢弃。
-        let Result::Ok(mut res) = read_fut.ok_or(tok.child_token().cancellation()).await else {
-            return Result::Err(ReadExactError::Cancelled {
-                expected: total,
-                filled,
-            });
-        };
-        let Option::Some(segm) = res.as_mut().pick_left() else {
-            let Some(err) = res.pick_right() else {
-                return Result::Err(ReadExactError::Stalled {
-                    expected: total,
-                    filled,
-                });
-            };
-            return Result::Err(ReadExactError::Inner(err));
-        };
-
-        // `&mut [u8]` 本身就是 `IntoSegmMut` 目标；`move_items_to` 会跨源段的
-        // 多个连续片搬运，且 `u8: Copy` 使其走安全路径（无需 `unsafe`）。
-        let Some(mut child) = segm.first_segm_ref() else {
-            return Result::Err(ReadExactError::Stalled {
-                expected: total,
-                filled,
-            });
-        };
-        let moved = child.move_items_to(&mut dst[filled..]);
-        debug_assert!(moved <= total - filled);
-        filled += moved;
-        if moved == 0usize {
-            return Result::Err(ReadExactError::Stalled {
-                expected: total,
-                filled,
-            });
+    let expected = dst.len();
+    match rx
+        .read_all_async(&mut dst[..])
+        .may_cancel_with(tok.child_token())
+        .await
+    {
+        Result::Ok(_) => Result::Ok(()),
+        Result::Err(IncompleteError::Unsatisfied { done, .. }) => Result::Err(
+            ReadExactError::Stalled {
+                expected,
+                filled: done,
+            },
+        ),
+        Result::Err(IncompleteError::Io { done, err }) => {
+            if tok.is_cancelled() {
+                Result::Err(ReadExactError::Cancelled {
+                    expected,
+                    filled: done,
+                })
+            } else {
+                Result::Err(ReadExactError::Inner(err))
+            }
         }
     }
-    Result::Ok(())
 }
