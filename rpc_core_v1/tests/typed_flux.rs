@@ -35,7 +35,7 @@ async fn encode_two_(a: &str, b: &str) -> Vec<u8> {
         for text in [a, b] {
             let value = text.to_string();
             let mut encoder = MpEncoder::new(value.body_encoder(), K_BODY_FORMAT);
-            sink.encode_async::<_, String>(&mut encoder)
+            sink.encode_async::<_, str>(&mut encoder)
                 .may_cancel_with(NonCancellableToken::new())
                 .await
                 .expect("编码值");

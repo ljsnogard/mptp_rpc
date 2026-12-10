@@ -24,7 +24,10 @@ use mptp_smux::{
 use super::{
     MatchOutcome, MptpContext, RadixRouter, RouteParams, TrRouteMatcher, router_::ErrorHook,
 };
-use crate::bump_future_::new_request_bump_;
+use crate::{
+    bump_future_::new_request_bump_,
+    x_deps::{abs_cancel, abs_mptp, gen_mcf2},
+};
 
 impl<C, S, R, A> TrServeHandler<C> for RadixRouter<C, S, R, A>
 where
@@ -35,8 +38,7 @@ where
 {
     type Err = ServeError;
 
-    type HandleAsync<'f>
-        = RouterHandleAsync<'f, 'f, C, S, R, A>
+    type HandleAsync<'f> = RouterHandleAsync<'f, 'f, C, S, R, A>
     where
         Self: 'f,
         C: 'f,

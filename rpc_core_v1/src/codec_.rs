@@ -86,8 +86,14 @@ impl core::error::Error for CodecError {}
 ///
 /// [`denco_macro::impl_body_codec!`](crate::impl_body_codec) 把这段模板封装成一条宏。
 pub trait TrBodyCodec: Sized {
+    /// encoder 实际借出的源值类型（例如 `String` 借出 `str`）。
+    ///
+    /// denco v0.2 的 format wrapper 只实现 `TrEncoder<G::Value>`，因此必须把
+    /// generator 的 `Value` 显式带到 trait 上，驱动层才能校验类型。
+    type EncodeValue: ?Sized;
+
     /// 由要发送的值构造 encoder（借出值的生命周期）。
-    fn body_encoder(&self) -> impl TrMessageEncoder<'_>;
+    fn body_encoder<'v>(&'v self) -> impl TrMessageEncoder<'v, Value = Self::EncodeValue> + 'v;
 
     /// 构造该类型的 parser。
     fn body_decoder() -> impl TrMessageDecoder<Output = Self>;
@@ -108,9 +114,14 @@ pub trait TrBodyCodec: Sized {
 macro_rules! impl_body_codec {
     ($ty:ty) => {
         impl $crate::codec_::TrBodyCodec for $ty {
-            fn body_encoder(
-                &self,
-            ) -> impl $crate::x_deps::abs_denco::message::TrMessageEncoder<'_> {
+            type EncodeValue = Self;
+
+            fn body_encoder<'v>(
+                &'v self,
+            ) -> impl $crate::x_deps::abs_denco::message::TrMessageEncoder<
+                'v,
+                Value = Self::EncodeValue,
+            > + 'v {
                 self.denco_encoder(&$crate::codec_::K_BODY_MESSAGE)
             }
 
@@ -135,7 +146,7 @@ where
 {
     let generator = value.body_encoder();
     let mut encoder = MpEncoder::new(generator, K_BODY_FORMAT);
-    tx.encode_async::<_, V>(&mut encoder)
+    tx.encode_async::<_, <V as TrBodyCodec>::EncodeValue>(&mut encoder)
         .may_cancel_with(cancel)
         .await
         .map_err(|err| CodecError::Encode(alloc::format!("{err}")))?;
@@ -167,6 +178,8 @@ struct StringGen<'v> {
 }
 
 impl<'v> TrMessageEncoder<'v> for StringGen<'v> {
+    type Value = str;
+
     const TAG_WIDTH: TagWidth = TagWidth::U16;
 
     fn next(&mut self) -> EncodeAction<'v> {
@@ -225,7 +238,9 @@ impl TrMessageDecoder for StringParser {
 }
 
 impl TrBodyCodec for String {
-    fn body_encoder(&self) -> impl TrMessageEncoder<'_> {
+    type EncodeValue = str;
+
+    fn body_encoder<'v>(&'v self) -> impl TrMessageEncoder<'v, Value = str> + 'v {
         StringGen {
             text_: self.as_str(),
             done_: false,
@@ -244,6 +259,8 @@ struct U64Gen {
 }
 
 impl<'v> TrMessageEncoder<'v> for U64Gen {
+    type Value = u64;
+
     const TAG_WIDTH: TagWidth = TagWidth::U16;
 
     fn next(&mut self) -> EncodeAction<'v> {
@@ -302,7 +319,9 @@ impl TrMessageDecoder for U64Parser {
 }
 
 impl TrBodyCodec for u64 {
-    fn body_encoder(&self) -> impl TrMessageEncoder<'_> {
+    type EncodeValue = u64;
+
+    fn body_encoder<'v>(&'v self) -> impl TrMessageEncoder<'v, Value = u64> + 'v {
         U64Gen {
             value_: *self,
             done_: false,

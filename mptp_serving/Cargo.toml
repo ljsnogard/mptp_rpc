@@ -10,23 +10,16 @@ categories = ["no-std"]
 license.workspace = true
 
 [dependencies]
-# 协议形状：AccessMethod / Status。
-abs_mptp = { path = "../abs_mptp" }
-# 缓冲读契约：`req_body_async` / `req_suffix_async` 的返回类型带同样的 trait 约束。
-abs_buff = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
-# 服务端会话与单一 handler 契约；本 crate 的分层 router 实现 `TrServeHandler`。
-mptp_smux = { path = "../mptp_smux" }
 # 请求级 bump：BigPage + SegregatedFit 能分配任意大小，替代旧的 arena/Global 兜底。
 bumplist_alloc = { git = "https://gitee.com/lino_snsalias/bumplist_alloc.rs.git" }
 # 路径树匹配：复用 matchit_route（no_std + bumpalo），不新造第二套匹配算法。
 matchit_route = { path = "../matchit_route" }
+# 服务端会话与单一 handler 契约；本 crate 的分层 router 实现 `TrServeHandler`。
+mptp_smux = { path = "../mptp_smux" }
 # 克隆 `location` 用带分配器的 String（no_std 纪律：String 一律 abs_str::String<A>）。
 abs_str = { git = "https://gitee.com/lino_snsalias/abs_str-rs.git", default-features = false, features = [
     "str_alloc",
 ] }
-# 作为 `TrServeHandler` 时生成可取消 future。
-abs_cancel = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
-gen_mcf2 = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 # 具体取消源 / 令牌：`RequestCancel` 直接复用它的 `Copy` 令牌与具体取消 future。
 cantok_rs = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 
@@ -36,4 +29,3 @@ tokio = { version = "1", features = ["macros", "rt"] }
 # 元数据测试与 `im_session` 示例需要 `rpc_core_v1` 的类型标记；它已迁移到
 # `RequestAlloc` 前缀，可以正常作为 dev-dependency 编译。
 rpc_core_v1 = { path = "../rpc_core_v1" }
-

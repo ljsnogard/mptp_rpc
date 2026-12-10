@@ -90,12 +90,13 @@ pub use router_::{MatchOutcome, RadixRouter, TrRouteMatcher};
 ///
 /// 这不是稳定的公共 API 面；下游需要时优先使用具体模块。
 pub mod x_deps {
-    pub use abs_cancel;
-    pub use abs_mptp;
     pub use bumplist_alloc;
     pub use cantok_rs;
     pub use matchit_route;
     pub use mptp_smux;
+    pub use mptp_smux::x_deps::{abs_buff, abs_cancel, abs_mptp};
+
+    pub use abs_buff::x_deps::gen_mcf2;
 }
 
 #[cfg(test)]
@@ -108,7 +109,7 @@ mod tests_ {
 
     use abs_cancel::TrCancellationToken;
 
-    use crate::{CancellationSource, RequestCancel};
+    use crate::{CancellationSource, RequestCancel, x_deps::abs_cancel};
 
     /// 测试 re-export 的 `RequestCancel` 是 `Copy`，取消 future 与底层 source 共享信号。
     /// Test that the re-exported `RequestCancel` is `Copy` and its future shares the source.

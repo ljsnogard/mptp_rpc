@@ -25,6 +25,7 @@ use mptp_smux::{
     MethodSet, ServeError,
 };
 
+use crate::x_deps::abs_mptp;
 use super::{
     endpoint_::{Endpoint, EndpointSet},
     handler_::TrEndpointHandler,

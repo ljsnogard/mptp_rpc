@@ -31,9 +31,12 @@ use abs_mptp::spec::Status;
 use mptp_smux::{ServeError, serving::config::TrConfig};
 
 use super::{
-    bump_future_::BumpFuture, context_::MptpContext, endpoint_::Endpoint, handler_::box_future_,
+    bump_future_::BumpFuture,
+    context_::MptpContext,
+    endpoint_::Endpoint,
+    handler_::box_future_,
 };
-use crate::DefaultBump;
+use crate::{DefaultBump, x_deps::abs_mptp};
 
 /// 中间件 `call` 返回的 future：分配在请求级 bump 里、类型擦除的 [`BumpFuture`]。
 ///

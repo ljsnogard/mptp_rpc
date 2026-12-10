@@ -77,7 +77,7 @@ where
     let accept = info
         .accept()
         .unwrap_or_else(|| AcceptType::new(info.body_codec(), info.response_suffix()));
-    let alloc = client.bump();
+    let alloc = client.bump().clone();
     let mut headers = Headers::new_in(alloc.clone());
     apply_request_type_headers(&mut headers, AccessMethod::Pull, &info);
     write_accept(&mut headers, accept);
@@ -93,7 +93,7 @@ where
 
     // 从响应前缀核对 suffix codec 与 item 类型：对端返回 200 不代表类型契约成立。
     {
-        let alloc = client.bump();
+        let alloc = client.bump().clone();
         let resp_headers = response
             .prefix()
             .headers()
@@ -161,7 +161,7 @@ where
             "Push {path} 的端点元信息没有声明 request_suffix 类型 ID"
         )));
     };
-    let alloc = client.bump();
+    let alloc = client.bump().clone();
     let mut headers = Headers::new_in(alloc.clone());
     apply_request_type_headers(&mut headers, AccessMethod::Push, &info);
     let prefix =

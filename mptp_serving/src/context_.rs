@@ -20,13 +20,13 @@ use core::alloc::AllocatorClone;
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
-use bumplist_alloc::TrBumpListAlloc;
+use bumplist_alloc::{BumpListAlloc, TrBumpListAlloc};
 use mptp_smux::{
-    BumpListAlloc,
     serving::{
         RequestBodyAsync, RequestSuffixAsync, ResponseBuilder, ServingSession,
         config::{ChannelRx, TrConfig},
     },
+    x_deps::{abs_buff, abs_mptp},
 };
 
 use crate::DefaultBump;

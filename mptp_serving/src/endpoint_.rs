@@ -12,7 +12,10 @@ use alloc::{alloc::Global, sync::Arc, vec::Vec};
 use core::{alloc::Allocator, any::Any};
 
 use abs_mptp::spec::access_method::AccessMethod;
-use mptp_smux::{MethodSet, serving::config::TrConfig};
+use mptp_smux::{
+    MethodSet, serving::config::TrConfig,
+    x_deps::abs_mptp,
+};
 
 use super::{handler_::TrEndpointHandler, metadata_::EndpointMetadata};
 

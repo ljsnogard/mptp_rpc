@@ -193,13 +193,8 @@ where
     /// 共享连接对象的分配器来自分配约定，而不是本 crate 的固定选择。
     type SharedConn = Shared<TyConn, TyAllocCfg::SharedConnAlloc>;
 
-    type ReqPrefix<'a>
-        = mptp_wire::RequestPrefix<mptp_smux::BumpListAlloc>
-    where
-        Self: 'a;
-
     type RespPrefix<'a>
-        = mptp_wire::ResponsePrefix<mptp_smux::BumpListAlloc>
+        = mptp_wire::ResponsePrefix<mptp_smux::DefaultBump>
     where
         Self: 'a;
 }
