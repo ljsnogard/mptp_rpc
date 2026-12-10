@@ -66,7 +66,7 @@ use abs_buff::{
     gen_may_cancel_future,
     x_deps::anylr,
 };
-use abs_cancel::{TrCancellationToken, TrMayCancel, ok_or::XtOkOr};
+use abs_cancel::{TrCancellationToken, TrMayCancel};
 use anylr::SomeOf;
 
 use crate::{
@@ -584,7 +584,9 @@ pub(super) async fn chunked_read_step_<'f, R, K>(
 ) -> SomeOf<LimitedRefSegm<'f, R::SegmRef<'f>>, ChunkedReadError<R::Err>>
 where
     R: TrBuffRead<u8>,
-    K: TrCancellationToken,
+    // `may_cancel_with` 要求令牌活到设备借用 `'f`（`TrMayCancel::may_cancel_with`
+    // 的 `C: 'a`）；调用方既可以按值传令牌，也可以把 `K` 实例化为 `&'f K0`。
+    K: TrCancellationToken + 'f,
 {
     loop {
         if *ended {
@@ -596,18 +598,21 @@ where
                 Option::None => return SomeOf::new_right(ChunkedReadError::Unsatisfied),
             };
             *demand_slot = narrowed;
-            // 段读取返回借用 `'f` 的段：`may_cancel_with` 要求令牌的
-            // `ChildToken: 'f`，而 `gen_mcf2` 当前生成的 future 类型还没有传播
-            // 这个约束（宏通用加严会破坏 abs_buff 的既有调用点）。因此这里暂用
-            // 令牌竞速；块头读取与写侧已经直接把令牌交给底层可取消操作。
-            let read_fut = inner.read_async(&*demand_slot).into_future();
-            let Result::Ok(res) = read_fut.ok_or(cancel.child_token().cancellation()).await else {
-                return SomeOf::new_right(ChunkedReadError::Cancelled);
-            };
-            return match split_some_of_(res) {
+            // 段读取返回借用 `'f` 的段，令牌必须一路交给设备的 `read_async`：
+            // `K: 'f` 由函数签名保证，`gen_mcf2` 会把该约束传播到生成的
+            // `ChunkedReadFuture` / 工厂，因此这里不再需要外层 `ok_or` 竞速。
+            return match split_some_of_(
+                inner
+                    .read_async(&*demand_slot)
+                    .may_cancel_with(cancel)
+                    .await,
+            ) {
                 Result::Ok(segm) => {
                     let total = total_of_(&segm);
                     SomeOf::new_left(LimitedRefSegm::new_(segm, chunk_left, total))
+                }
+                Result::Err(err) if err.err_tag() == ReadErrTag::Cancelled => {
+                    SomeOf::new_right(ChunkedReadError::Cancelled)
                 }
                 Result::Err(err) => SomeOf::new_right(ChunkedReadError::Inner(err)),
             };
@@ -645,7 +650,78 @@ async fn chunked_read_async_<'f, R, K>(
 ) -> SomeOf<LimitedRefSegm<'f, R::SegmRef<'f>>, ChunkedReadError<R::Err>>
 where
     R: TrBuffRead<u8>,
-    K: TrCancellationToken,
+    K: TrCancellationToken + 'f,
 {
     chunked_read_step_(inner, chunk_left, ended, demand_slot, demand, cancel).await
+}
+
+#[cfg(test)]
+mod tests_ {
+    //! 分块读的借用段 + 取消令牌路径。
+    //!
+    //! Borrowed-segment chunked reads driven by cancellation tokens.
+
+    use alloc::vec::Vec;
+
+    use abs_buff::buffer::TrSegmView;
+
+    use super::*;
+    use crate::x_deps::abs_buff::{Demand, SliceBuffRead};
+    use crate::x_deps::abs_cancel::NonCancellableToken;
+
+    /// 立即完成的测试执行器：本模块的操作都是纯内存的。
+    /// A ready-only test executor: every operation here is purely in-memory.
+    fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
+    where
+        TyFut: core::future::Future,
+    {
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let mut future = core::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                core::task::Poll::Ready(output) => return output,
+                core::task::Poll::Pending => core::hint::spin_loop(),
+            }
+        }
+    }
+
+    /// 把一个块（`[len: u16 BE][payload]`，末尾 `[0, 0]`）读成 payload 字节。
+    /// Read the first chunk of a one-chunk body into bytes.
+    fn read_first_chunk_<K>(token: K) -> Vec<u8>
+    where
+        K: TrCancellationToken,
+    {
+        let data = [0u8, 3u8, b'a', b'b', b'c', 0u8, 0u8];
+        let mut src = SliceBuffRead::new(&data);
+        let mut reader = ChunkedReader::new(&mut src);
+        let demand = Demand::no_more_than(16usize);
+        let out = block_on_(reader.read_async(&demand).may_cancel_with(token));
+        assert!(out.contains_left(), "应当借出段而不是报错");
+        let segm = out.pick_left().expect("刚刚确认过含左值");
+        segm.iter_slices()
+            .into_iter()
+            .flat_map(|slice| slice.iter().copied())
+            .collect()
+    }
+
+    /// 测试借用令牌可以驱动返回借用段的分块读。
+    /// Test that a borrowed token can drive a chunked read returning borrowed segments.
+    ///
+    /// - 手段 / Approach：`may_cancel_with(&NonCancellableToken)`，令牌按引用传入。
+    /// - 判断 / Expect：内部 `may_cancel_with(cancel)` 编译并返回首个块的 `abc`。
+    #[test]
+    fn chunked_read_accepts_borrowed_token() {
+        let token = NonCancellableToken::new();
+        assert_eq!(read_first_chunk_(&token), b"abc");
+    }
+
+    /// 测试按值令牌路径保持向后兼容。
+    /// Test that the by-value token path stays backward compatible.
+    ///
+    /// - 手段 / Approach：`may_cancel_with(NonCancellableToken)`，令牌按值传入。
+    /// - 判断 / Expect：同样返回首个块的 `abc`。
+    #[test]
+    fn chunked_read_accepts_owned_token() {
+        assert_eq!(read_first_chunk_(NonCancellableToken::new()), b"abc");
+    }
 }
