@@ -710,9 +710,11 @@ mod tests_ {
     /// - 手段 / Approach：`may_cancel_with(&NonCancellableToken)`，令牌按引用传入。
     /// - 判断 / Expect：内部 `may_cancel_with(cancel)` 编译并返回首个块的 `abc`。
     #[test]
+    #[allow(clippy::needless_borrows_for_generic_args)]
     fn chunked_read_accepts_borrowed_token() {
         let token = NonCancellableToken::new();
-        assert_eq!(read_first_chunk_(&token), b"abc");
+        let borrowed: &NonCancellableToken = &token;
+        assert_eq!(read_first_chunk_(borrowed), b"abc");
     }
 
     /// 测试按值令牌路径保持向后兼容。

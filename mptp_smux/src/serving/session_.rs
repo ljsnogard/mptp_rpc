@@ -14,7 +14,8 @@ use alloc::{
     alloc::Global,
     string::{String as StdString, ToString},
 };
-use core::alloc::Allocator;
+use core::alloc::AllocatorClone;
+use bumplist_alloc::TrBumpListAlloc;
 
 use abs_buff::{
     Demand, TrBuffFlush, TrBuffRead, TrBuffTryFlush, TrBuffTryWrite, TrBuffWrite,
@@ -64,22 +65,22 @@ pub type ServingParts<C, A = Global> = (
 /// `'a` 是**会话 arena**：本次请求的请求前缀、位置、头表副本与回复前缀都分配在它里面，
 /// 会话结束时整体释放。它由 [`MptpServlet`](super::MptpServlet) 的 root arena 派生，
 /// 因此不会活过 servlet。
-pub struct ServingSession<C, A = Global>
+pub struct ServingSession<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 共享核心：两个半边、请求前缀、体边界与体进度。
-    core_: SessionCore<ChannelTx<C>, ChannelRx<C>, BumpListAlloc<A>>,
+    core_: SessionCore<ChannelTx<C>, ChannelRx<C>>,
 
     /// 本次请求的方法。
     method_: AccessMethod,
 
     /// 本次请求的位置。
-    location_: String<BumpListAlloc<A>>,
+    location_: String<B>,
 
     /// 请求头表的可变副本；handler 的修改不写回前缀。
-    headers_: Headers<BumpListAlloc<A>>,
+    headers_: Headers<B>,
 
     /// 已经写出的回复前缀。
     resp_prefix_: Option<ResponsePrefix<BumpListAlloc<A>>>,
@@ -91,13 +92,13 @@ where
     responded_: bool,
 
     /// 本会话自己的 arena 句柄；与核心里的前缀共享同一个 arena。
-    alloc_: BumpListAlloc<A>,
+    alloc_: B,
 }
 
-impl<C, A> ServingSession<C, A>
+impl<C, B> ServingSession<C, B>
 where
-    C: TrConfig<A>,
-    A: Allocator + Send,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 由「已解码的请求前缀 + 两个半边」构造。
     pub(crate) fn new_(

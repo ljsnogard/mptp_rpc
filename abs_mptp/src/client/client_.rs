@@ -13,13 +13,16 @@ pub trait TrMptpClient {
     type Config: client_config::TrConfig;
 
     /// 一次请求对应的会话对象。
-    type Roundtrip<'f>: TrRoundtripSession<'f, Self::Config> where Self: 'f;
+    type Roundtrip<'f, R>: TrRoundtripSession<'f, Self::Config>
+    where
+        R: 'f + TrRequestPrefix,
+        Self: 'f;
 
     type Err: core::error::Error;
 
     /// 建流并交出请求前缀的异步类型。
     type RequestAsync<'f, P>: TrMayCancel<'f, MayCancelOutput =
-        Result<Self::Roundtrip<'f>, Self::Err>>
+        Result<Self::Roundtrip<'f, P>, Self::Err>>
     where
         P: 'f + TrRequestPrefix,
         Self: 'f;

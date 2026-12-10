@@ -56,7 +56,7 @@ use abs_buff::{
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
     client::{RoundtripState, TrRoundtripSession},
-    messaging::TrMsgPrefix,
+    messaging::{TrMsgPrefix, TrRequestPrefix}
 };
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
@@ -64,7 +64,8 @@ use mptp_wire::{
     RequestPrefix, ResponsePrefix,
     chunked::ChunkedEncode,
     limited::LimitedReader,
-    read_response_prefix_in_async,
+    prefix::XtReadPrefixAsync,
+    // read_response_prefix_in_async,
 };
 
 use super::{
@@ -91,13 +92,14 @@ pub type RespBodyError<TyErr> = BodyError<TyErr>;
 /// 一次请求 / 回复过程的会话。
 ///
 /// 字段不对外公开：调用者只能通过 [`TrMptpSession`] 的契约驱动它。
-pub struct MptpSession<C, B>
+pub struct MptpSession<C, B, P>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: TrRequestPrefix,
 {
     /// 共享的会话核心：两个半边、请求前缀、体边界与体进度。
-    core_: SessionCore<ChannelTx<C>, ChannelRx<C>, B>,
+    core_: SessionCore<P, ChannelTx<C>, ChannelRx<C>>,
 
     /// 客户端侧的状态机。
     state_: RoundtripState,
@@ -106,10 +108,11 @@ where
     bump_: B,
 }
 
-impl<C, B> MptpSession<C, B>
+impl<C, B, P> MptpSession<C, B, P>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: TrRequestPrefix,
 {
     /// 由「请求前缀 + 该子流的收发半边」构造。
     ///
@@ -118,7 +121,7 @@ where
     /// 初始状态由**前缀里的体声明**决定：带体请求处于 `SendingBody`（体还没发，不能直接读
     /// 响应前缀），没有体的请求处于 `WaitingResp`（请求已经整体发出）。
     pub(crate) fn new_(
-        prefix: RequestPrefix<B>,
+        prefix: P,
         tx: ChannelTx<C>,
         rx: ChannelRx<C>,
         bump: B,
@@ -140,7 +143,7 @@ where
     ///
     /// 它是调用者判断「下一步该发什么」的唯一依据：前缀里的 `body_info` 已经说明体是定长
     /// 还是分块、有没有体。本层不替调用者解释成业务语义。
-    pub fn req_prefix(&self) -> Option<&RequestPrefix<B>> {
+    pub fn req_prefix(&self) -> Option<&P> {
         self.core_.request_()
     }
 

@@ -58,7 +58,7 @@ pub mod limited;
 pub mod read;
 
 pub use error_::MessagingError;
-pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope, TrHeadersIter};
+pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope};
 pub use io_::ReadExactError;
 pub use num_or_str_::U16OrStr;
 pub use prefix::{

@@ -57,7 +57,7 @@ use super::headers_::Headers;
 use crate::{
     HeaderKey,
     error_::MessagingError,
-    headers_::{K_MP_NIL, TrHeadersIter, read_headers_async_, write_headers_async_},
+    headers_::{K_MP_NIL, read_headers_async_, write_headers_async_},
     io_::{decode_value_async_, encode_value_async_, format_config_, write_all_async_},
     x_deps::{abs_buff, abs_cancel},
 };
@@ -496,8 +496,7 @@ pub trait XtWritePrefixAsync: TrBuffWrite<u8> + Sized {
         prefix: &'f P,
     ) -> WriteRequestPrefixAsync<'f, 'f, P, Self>
     where
-        P: 'f + TrRequestPrefix,
-        P::Headers<'f>: TrHeadersIter;
+        P: 'f + TrRequestPrefix;
 
     /// 按 `status → headers` 写出回复前缀。
     ///
@@ -509,8 +508,7 @@ pub trait XtWritePrefixAsync: TrBuffWrite<u8> + Sized {
         prefix: &'f P,
     ) -> WriteResponsePrefixAsync<'f, 'f, P, Self>
     where
-        P: 'f + TrResponsePrefix,
-        P::Headers<'f>: TrHeadersIter;
+        P: 'f + TrResponsePrefix;
 }
 
 impl<W> XtWritePrefixAsync for W
@@ -523,7 +521,6 @@ where
     ) -> WriteRequestPrefixAsync<'f, 'f, P, Self>
     where
         P: 'f + TrRequestPrefix,
-        P::Headers<'f>: TrHeadersIter,
     {
         WriteRequestPrefixAsync::new(prefix, self)
     }
@@ -534,7 +531,6 @@ where
     ) -> WriteResponsePrefixAsync<'f, 'f, P, Self>
     where
         P: 'f + TrResponsePrefix,
-        P::Headers<'f>: TrHeadersIter,
     {
         WriteResponsePrefixAsync::new(prefix, self)
     }
@@ -684,7 +680,6 @@ async fn write_request_prefix_async_<'f, P, W, K>(
 ) -> Result<(), MessagingError>
 where
     P: TrRequestPrefix,
-    P::Headers<'f>: TrHeadersIter,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
@@ -839,7 +834,6 @@ async fn write_response_prefix_async_<'f, P, W, K>(
 ) -> Result<(), MessagingError>
 where
     P: TrResponsePrefix,
-    P::Headers<'f>: TrHeadersIter,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {

@@ -10,11 +10,14 @@
 //! progress. Directional state lives in `MptpSession` / `ServingSession`; the boundary,
 //! views and teardown primitives are implemented once.
 
-use core::alloc::AllocatorClone;
-
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::TrCancellationToken;
-use mptp_wire::{RequestPrefix, chunked::ChunkedReader, limited::LimitedReader};
+use abs_mptp::messaging::TrRequestPrefix;
+use mptp_wire::{
+    chunked::ChunkedReader,
+    limited::LimitedReader,
+    x_deps::abs_mptp,
+};
 
 use crate::{
     body_::{BodyPlan, BodyState},
@@ -24,14 +27,15 @@ use crate::{
 };
 
 /// 一次会话的共享核心。
-pub(crate) struct SessionCore<Tx, Rx, A>
+pub(crate) struct SessionCore<P, Tx, Rx>
 where
-    A: AllocatorClone,
+    P: TrRequestPrefix,
+    // A: AllocatorClone,
 {
     /// 本次请求的前缀。服务端只用体边界，不读前缀，因此允许在 `server`-only 构建里
     /// 保留这个字段。
     #[allow(dead_code)]
-    request_: Option<RequestPrefix<A>>,
+    req_prefix: Option<P>,
 
     /// 请求体的边界；服务端在构造时定下，客户端在发出前缀后定下。
     body_plan_: Option<BodyPlan>,
@@ -46,11 +50,20 @@ where
     body_: BodyState,
 }
 
-impl<Tx, Rx, A: AllocatorClone> SessionCore<Tx, Rx, A> {
+impl<P, Tx, Rx> SessionCore<P, Tx, Rx>
+where
+    P: TrRequestPrefix,
+    // A: AllocatorClone,
+{
     /// 由「请求前缀 + 体边界 + 两个半边」构造。
-    pub(crate) fn new_(request: RequestPrefix<A>, body_plan: BodyPlan, tx: Tx, rx: Rx) -> Self {
+    pub(crate) fn new_(
+        req_prefix: P,
+        body_plan: BodyPlan,
+        tx: Tx,
+        rx: Rx,
+    ) -> Self {
         SessionCore {
-            request_: Option::Some(request),
+            req_prefix: Option::Some(req_prefix),
             body_plan_: Option::Some(body_plan),
             tx_: Option::Some(tx),
             rx_: Option::Some(rx),
@@ -60,8 +73,8 @@ impl<Tx, Rx, A: AllocatorClone> SessionCore<Tx, Rx, A> {
 
     /// 请求前缀。
     #[cfg(feature = "client")]
-    pub(crate) fn request_(&self) -> Option<&RequestPrefix<A>> {
-        self.request_.as_ref()
+    pub(crate) fn request_(&self) -> Option<&P> {
+        self.req_prefix.as_ref()
     }
 
     /// 请求体的边界。

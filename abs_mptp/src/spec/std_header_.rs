@@ -35,7 +35,7 @@ pub trait TrHeaders {
     /// The header key type. It may be numeric, string-based, or otherwise user-defined;
     /// standard-header lookups go through [`TrHeaders::try_get_std_header`], so the key
     /// type need not be constructible from [`StdHeaderKey`].
-    type Key: TrNumOrStr<NumType: Into<StdHeaderKey>>;
+    type Key: TrNumOrStr<NumType: Copy + Into<StdHeaderKey>>;
 
     /// 头的值类型。
     ///
@@ -43,7 +43,7 @@ pub trait TrHeaders {
     ///
     /// The header value type. Simple standard-header values are numbers; complex values
     /// travel as a MessagePack-encoded byte stream inside a [`TrTypedEnvelope`].
-    type Val: TrNumOrObj<NumType: Into<StdHeaderVal>>;
+    type Val: TrNumOrObj<NumType: Copy + Into<StdHeaderVal>>;
 
     /// 一次查询 / 遍历交出的条目类型：它同时能借出键与值。
     ///
@@ -71,6 +71,24 @@ pub trait TrHeaders {
     fn try_get_header<K>(&self, key: K) -> Option<&Self::Val>
     where
         K: Borrow<Self::Key>;
+
+    /// 条目数（线上 map 头的 entry 数）。
+    ///
+    /// The number of entries (the wire map header's entry count).
+    fn len(&self) -> usize;
+
+    /// 按条目借出键与值，顺序即线上写出顺序。
+    ///
+    /// Borrow every key/value pair in iteration order; this is also the order the wire
+    /// writer emits them in.
+    fn iter(&self) -> impl Iterator<Item = (&Self::Key, &Self::Val)>;
+
+    /// 头表是否为空（默认按 [`len`](Self::len) 判断）。
+    ///
+    /// Whether the header map is empty (defaults to `len == 0`).
+    fn is_empty(&self) -> bool {
+        self.len() == 0usize
+    }
 }
 
 /// 可变的 MPTP 头表：在 [`TrHeaders`] 之上补出增、改、删。
@@ -95,11 +113,7 @@ where
     /// 添加或者替换键值对，返回被替代的 Key 和 val （如果存在）
     ///
     /// Insert or replace, returning the replaced key/value pair when there was one.
-    fn add_or_set_header<K, V>(
-        &mut self,
-        key: K,
-        val: V,
-    ) -> Option<(Self::Key, Self::Val)>
+    fn add_or_set_header<K, V>(&mut self, key: K, val: V) -> Option<(Self::Key, Self::Val)>
     where
         K: Into<Self::Key>,
         V: Into<Self::Val>;
@@ -107,10 +121,7 @@ where
     /// 删除一个键，返回被删掉的键值对（如果存在）。
     ///
     /// Remove a key, returning the removed pair when there was one.
-    fn remove_header<K>(
-        &mut self,
-        key: K,
-    ) -> Option<(Self::Key, Self::Val)>
+    fn remove_header<K>(&mut self, key: K) -> Option<(Self::Key, Self::Val)>
     where
         K: Borrow<Self::Key>;
 }

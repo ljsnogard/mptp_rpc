@@ -48,6 +48,7 @@ use bumplist_alloc::{
     MostFullFirst, PageSize, TrBumpListAlloc,
 };
 use gen_mcf2::gen_may_cancel_future;
+use mptp_wire::XtWritePrefixAsync;
 
 use super::{
     config::{self, ChannelHandle, Dock, TrConfig},
@@ -281,7 +282,10 @@ where
 {
     type Config = C;
 
-    type Roundtrip<'f> = MptpSession<C, A> where Self: 'f;
+    type Roundtrip<'f, R> = MptpSession<C, A, R>
+    where
+        R: 'f + TrRequestPrefix,
+        Self: 'f;
 
     type Err = ClientError;
 
@@ -362,10 +366,10 @@ where
 #[gen_may_cancel_future(AcceptSend, pub(crate), new(pub(super)))]
 async fn accept_send_async_<'h, C, R, A, P, B, K>(
     handle: &'h mut ChannelHandle<C>,
-    prefix: R,
+    req_prefix: R,
     prepare: P,
     cancel: K,
-) -> Result<MptpSession<C, A>, ClientError>
+) -> Result<MptpSession<C, A, R>, ClientError>
 where
     C: 'h + TrConfig<A>,
     R: 'h + TrRequestPrefix,
@@ -392,7 +396,8 @@ where
         }
     };
     // 前缀必须**一次写完**：顺序由 `messaging` 负责，调用者不背顺序。
-    if let Result::Err(err) = messaging::write_request_prefix_async(&prefix, &mut tx)
+    if let Result::Err(err) = tx
+        .write_request_prefix_async(&req_prefix)
         .may_cancel_with(cancel.child_token())
         .await
     {
@@ -400,8 +405,7 @@ where
             err,
         )));
     }
-
-    MptpSession::new_(prefix, tx, rx, alloc)
+    MptpSession::new_(req_prefix, tx, rx, alloc)
 }
 
 /// 缺省路径的 step 函数：目标垛口取配置声明的默认服务垛口。
