@@ -12,12 +12,18 @@ categories = ["no-std", "parser-implementations"]
 [features]
 # 默认构建不依赖 alloc，也不依赖任何第三方 crate。
 default = []
-# 打开后才会引入 alloc 与 abs_str，提供 TrStringView 分析、owned URI 与组装。
+# 打开后才会引入 alloc 与 abs_str，提供 TrStringView 分析、owned URI 与显式
+# percent-encoding；这部分不需要 nightly。
 alloc = ["dep:abs_str"]
+# 启用需要 nightly 工具链的能力；当前由 uri-build 消费（`allocator_ext` 的
+# `AllocatorClone`）。
+nightly = []
+# URI 组装 API。UriBuilder 需要 AllocatorClone，因此同时打开 alloc 与 nightly。
+uri-build = ["alloc", "nightly"]
 
 [dependencies]
 # `str_alloc` 同时打开 `use_alloc`：
-# - `abs_str::String<A>` 可用于组装与 owned 结果；
+# - `abs_str::String<A>` 可用于 owned 结果与（uri-build 下的）组装；
 # - `alloc::string::String` 因此获得 `TrStringView<str>` 实现，可直接交给通用分析入口。
 abs_str = { git = "https://gitee.com/lino_snsalias/abs_str-rs.git", default-features = false, features = [
     "str_alloc",

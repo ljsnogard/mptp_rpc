@@ -1,5 +1,5 @@
 use alloc::alloc::Global;
-use core::alloc::Allocator;
+use core::alloc::{Allocator, AllocatorClone};
 
 use abs_str::{TrStringView, str_alloc::String};
 
@@ -33,6 +33,8 @@ fn host_matches_(host: Host<'_>, expected: &str) -> bool {
 
 /// 把已经编码好的 RFC 3986 组件组装成 URI-reference。
 ///
+/// 本类型由 `uri-build` 特性提供，该特性隐含 `alloc` 与 `nightly`。
+///
 /// 每个 setter 只复制原始组件文本；真正的校验发生在 [`build`](UriBuilder::build)。
 /// `build` 会按规范语法把组件串起来，再解析一次并逐组件比对，确保组件没有因为
 /// 含有分隔符等原因被重新分界。因此 builder 接受的组件语义是“已编码的组件文本”，
@@ -41,6 +43,11 @@ fn host_matches_(host: Host<'_>, expected: &str) -> bool {
 ///
 /// 设置 host、userinfo 或 port 中任意一个都会让结果带上 authority；要构造空 authority
 /// 可以调用 `host("")`。
+///
+/// `A` 必须实现 [`core::alloc::AllocatorClone`]。builder 会为每个持有的组件串克隆
+/// allocator，并在 `build` 时再克隆一次生成结果串；这些克隆必须彼此等价，而且丢弃其中
+/// 一个 allocator 时不得使其它克隆已分配的内存失效。仅有 `Allocator + Clone` 不提供
+/// 这一保证。`AllocatorClone` 目前属于 nightly 的 `allocator_ext` 特性。
 ///
 /// # Examples
 ///
@@ -64,7 +71,7 @@ fn host_matches_(host: Host<'_>, expected: &str) -> bool {
 /// # Ok(())
 /// # }
 /// ```
-pub struct UriBuilder<A: Allocator + Clone> {
+pub struct UriBuilder<A: AllocatorClone> {
     alloc_: A,
     scheme_: Option<String<A>>,
     userinfo_: Option<String<A>>,
@@ -76,7 +83,7 @@ pub struct UriBuilder<A: Allocator + Clone> {
     fragment_: Option<String<A>>,
 }
 
-impl<A: Allocator + Clone> UriBuilder<A> {
+impl<A: AllocatorClone> UriBuilder<A> {
     /// 使用指定 allocator 创建空 builder。
     ///
     /// # Examples

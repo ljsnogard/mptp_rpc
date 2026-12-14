@@ -9,9 +9,14 @@
 //!
 //! 打开 `alloc` 特性后会引入 `alloc` 与 `abs_str`，额外提供：
 //!
-//! - 对任意 `TrStringView<str>` 的分析入口 [`UriSpans::parse_view`]；
-//! - 持有文本与区间的 [`OwnedUri`]；
-//! - 把组件组装成 URI 的 [`UriBuilder`]。
+//! - 对任意 `TrStringView<str>` 的分析入口 `UriSpans::parse_view`；
+//! - 持有文本与区间的 `OwnedUri`；
+//! - 显式 percent-encoding 辅助 `percent_encode_in`。
+//!
+//! 打开 `uri-build` 特性后额外提供把组件组装成 URI 的 `UriBuilder`。该特性隐含
+//! `alloc` 与 `nightly`，因为 `UriBuilder` 的 allocator 参数要求
+//! `core::alloc::AllocatorClone`（nightly 的 `allocator_ext`）。只启用 `alloc`
+//! 或默认构建不需要 nightly。
 //!
 //! 本库按 RFC 3986 做语法拆分与校验，不做 percent-decoding、大小写归一化、
 //! dot-segment 删除或 IDNA；WHATWG URL 语义不在本库范围内。
@@ -36,13 +41,18 @@
 //! ```
 
 #![no_std]
+// 当前只有 uri-build 需要 nightly 能力；单独启用 nightly 时不要打开未使用的不稳定 feature。
+#![cfg_attr(
+    all(feature = "nightly", feature = "uri-build"),
+    feature(allocator_ext)
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "uri-build")]
 mod build;
 mod error;
 mod grammar;
@@ -56,7 +66,7 @@ mod uri;
 #[cfg(feature = "alloc")]
 mod view;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "uri-build")]
 pub use build::UriBuilder;
 pub use error::{ErrorKind, ParseError};
 #[cfg(feature = "alloc")]
