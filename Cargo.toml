@@ -7,6 +7,7 @@ members = [
     "mptp_serving",
     "mptp_smux",
     "mptp_wire",
+    "nouri",
     "rpc_core_v1",
     # "rpc_svc_macro",
     # "mptp_smux_v1_demo",

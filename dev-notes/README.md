@@ -152,3 +152,8 @@
   （`UseAuthentication` / `UseAuthorization` / `[Authorize]` / `SignInAsync` / policy
   provider / result handler）、为什么不需要宏、服务端 / 客户端最小机制、收益与代价，
   以及唯一建议的可选宏改动：通用 `install_into_with_metadata` hook。
+- [`nouri-20261215-0645.md`](nouri-20261215-0645.md)：
+  **本地实施记录（待补 issue 定稿）**：`nouri` 作为默认 `no_std`、零依赖的 RFC 3986
+  URI-reference 库，单字节状态机内核算法的落点、`UriRef` / `Uri` / `UriSpans` 两层
+  表示、`alloc` 下的 `TrStringView` 分析 / `OwnedUri` / `UriBuilder` 与显式
+  percent-encoding 辅助，以及已确认的边界（不 decode、不归一化、不做 WHATWG/IDNA）。

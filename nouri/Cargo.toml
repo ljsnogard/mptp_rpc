@@ -1,0 +1,24 @@
+[package]
+name = "nouri"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "no_std RFC 3986 URI-reference parser and assembler"
+keywords = ["uri", "url", "rfc3986", "no-std", "parser"]
+categories = ["no-std", "parser-implementations"]
+
+[features]
+# 默认构建不依赖 alloc，也不依赖任何第三方 crate。
+default = []
+# 打开后才会引入 alloc 与 abs_str，提供 TrStringView 分析、owned URI 与组装。
+alloc = ["dep:abs_str"]
+
+[dependencies]
+# `str_alloc` 同时打开 `use_alloc`：
+# - `abs_str::String<A>` 可用于组装与 owned 结果；
+# - `alloc::string::String` 因此获得 `TrStringView<str>` 实现，可直接交给通用分析入口。
+abs_str = { git = "https://gitee.com/lino_snsalias/abs_str-rs.git", default-features = false, features = [
+    "str_alloc",
+], optional = true }
