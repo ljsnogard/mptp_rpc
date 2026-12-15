@@ -32,6 +32,7 @@
 #![no_std]
 
 pub mod client;
+pub mod cookies;
 pub mod messaging;
 pub mod serving;
 pub mod spec;

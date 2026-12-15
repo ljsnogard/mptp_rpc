@@ -1,10 +1,11 @@
+use abs_mm::res_man::TrStrongShared;
 use abs_smux::{
     chan::TrChannelHandle,
     conf::TrMuxConfig,
     conn::{TrConnection, TrDockBinding},
 };
 
-use crate::x_deps::abs_mm::res_man::TrStrongShared;
+use crate::{cookies::TrCookiesJar, x_deps::abs_mm};
 
 /// 一个 MPTP 客户端实现所需的全部配置。
 ///
@@ -15,6 +16,8 @@ pub trait TrConfig: 'static {
     ///
     /// 数据元素类型固定为 `u8`：MPTP 的报文前缀与报文体的线上编码都以字节为单位。
     type MuxConn: TrConnection<u8, Config: TrMuxConfig<u8>>;
+
+    type CookiesJar: TrCookiesJar;
 
     type SharedConn: TrStrongShared<Item = Self::MuxConn>;
 

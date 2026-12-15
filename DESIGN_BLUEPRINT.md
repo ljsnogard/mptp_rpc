@@ -25,10 +25,10 @@
 
 // 假设这里的代码都在一个叫做 goods 的 crate
 
-#[derive(TrEncodable, TrDecodable)]
+#[derive(Decode, Encode)]
 pub struct GoodsId(u64);
 
-#[derive(TrEncodable, TrDecodable)]
+#[derive(Decode, Encode)]
 pub struct GoodsInfo {
     // 省略
 }
