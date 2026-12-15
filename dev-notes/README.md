@@ -152,3 +152,16 @@
   （`UseAuthentication` / `UseAuthorization` / `[Authorize]` / `SignInAsync` / policy
   provider / result handler）、为什么不需要宏、服务端 / 客户端最小机制、收益与代价，
   以及唯一建议的可选宏改动：通用 `install_into_with_metadata` hook。
+- [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)：
+  **设计草案 v2（未定稿）**：带 authority 的 MPTP 结构化 Cookie 与
+  `mptp_wire::InMemCookiesJar`。MPTP cookie 的 key/value 与 header 同构（key 为数字或字符串，
+  value 为数字或带 `type_id` 的 MessagePack 对象），而不是 HTTP 文本；单值 `Headers` 决定用
+  复合 `Obj` 承载多个 cookie / 多条 Set-Cookie。v2 吸收评审意见：request target 可带 URI
+  authority，cookie 作用域纳入 host/host-only/Domain 匹配；不在 `abs_mptp` 抽象时间点/时钟，
+  Set-Cookie 过期建议只用相对寿命、jar 接收裸 elapsed；jar 改用 `abs_sync.rs` 家族的
+  协作式读写锁（`atomic_sync::rwlock::cooperative::CooperativeRwLock`）而非阻塞 `Mutex`；
+  在 `abs_mptp::cookies` 补充 `TrSetCookie`（指令/属性）、`TrCookieRequest`（host/path/secure）、
+  `TrCookieView`（host/host-only）等标准。另列出现有 trait 的其余缺口（`name/value: &str`、
+  `url` 参数、借用返回与 `Send + Sync`/异步锁冲突、`TrConfig::CookiesJar` 缺实例与挂点）、
+  InMemJar 的身份/作用域/过期/排序/容量/wire 形状、测试与待决问题，以及与旧会话 cookie 提案的
+  取代关系。
