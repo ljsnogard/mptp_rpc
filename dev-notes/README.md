@@ -178,3 +178,11 @@
   `"mptp.auth_token"` 标准 cookie key + `AuthToken{token: Bin}` 结构化值 + 强制
   `secure`/host-only/窄 Path/短 TTL/轮换/不记录等要求，并给出与 `Authorization` 头的
   优先级约定与待决问题。
+- [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)：
+  **研判草案（未定稿）**：公共 / 受保护资源场景下的认证挑战与无感验证。结论：客户端
+  无需预先知道哪些 API 要认证；服务端用 401 + 结构化 `AuthChallenge`（error/realm/
+  scopes/可选 login_location）引导，403 表示凭据有效但权限不足；有效 token 期间由
+  cookie jar 自动携带，服务端可在成功响应里用 `Set-Cookie` 主动轮换。token 过期后的
+  恢复不能只靠协议自动重试（MPTP 一条 channel 一次请求/回复、请求体与 suffix 流
+  不可重放、非幂等调用有副作用），推荐协议契约 + 客户端 AuthManager 仅对可重放的
+  请求重试一次；并记录多 token/多 realm、挑战头形状、幂等键与流式认证等待决项。

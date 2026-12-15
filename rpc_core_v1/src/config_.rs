@@ -39,21 +39,22 @@
 
 use core::marker::PhantomData;
 
+use abs_smux::{
+    conf::TrMuxConfig,
+    conn::TrConnection,
+    dock::{Dock, TrDock},
+};
+use mm_ptr::Shared;
+use mptp_smux::{
+    client::config as mptp_cli_cfg,
+    serving::config as mptp_srv_cfg,
+};
+
 use crate::{
     client::{DefaultRpcAllocConfig, TrRpcClientAllocConfig, TrRpcClientConfig},
     prep::{ClientPrepFactory, ServingPrepFactory},
     serving::{DefaultServingAllocConfig, TrServingAllocConfig, TrServingConfig},
-    x_deps::{
-        abs_mptp,
-        abs_smux::{
-            conf::TrMuxConfig,
-            conn::TrConnection,
-            dock::{Dock, TrDock},
-        },
-        mm_ptr::Shared,
-        mptp_smux::{self, client::config as mptp_cli_cfg, serving::config as mptp_srv_cfg},
-        mptp_wire,
-    },
+    x_deps::{abs_mptp, abs_smux, mm_ptr, mptp_smux, mptp_wire},
 };
 
 /// 使用者连接类型在配置里的约束。
@@ -193,8 +194,7 @@ where
     /// 共享连接对象的分配器来自分配约定，而不是本 crate 的固定选择。
     type SharedConn = Shared<TyConn, TyAllocCfg::SharedConnAlloc>;
 
-    type RespPrefix<'a>
-        = mptp_wire::ResponsePrefix<mptp_smux::DefaultBump>
+    type RespPrefix<'a> = mptp_wire::ResponsePrefix<mptp_smux::DefaultBump>
     where
         Self: 'a;
 }

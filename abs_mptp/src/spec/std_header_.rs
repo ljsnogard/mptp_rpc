@@ -190,6 +190,7 @@ where
 /// ranges; `0x00`–`0x9F` is reserved for user extensions, so these keys never collide
 /// with them.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(transparent)]
 pub struct StdHeaderKey(u16);
 
 #[rustfmt::skip]
