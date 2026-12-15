@@ -20,20 +20,24 @@ use crate::x_deps::funty;
 
 /// MPTP 的头表。
 ///
-/// 它是**值语义**的：查找只借出条目，`into_entries` 交出全部条目，因此实现者可以是一个
-/// 便宜的句柄（例如 `Arc<...>` 的包装），不必在这里做深拷贝。
+/// 同一个头键可以关联**多个值**，这与 HTTP 中同名头可以重复出现的语义一致。键的集合顺序
+/// 无语义，但同一键下的值保留插入 / 线上出现的顺序；遍历时每个值都作为独立的键值对交出。
 ///
-/// The MPTP header map. It is value-semantic: lookups lend an entry and `into_entries`
-/// hands over all entries, so an implementation may be a cheap handle rather than an
-/// owned map.
+/// 它是**值语义**的：查找只借出值，因此实现者可以是一个便宜的句柄（例如 `Arc<...>` 的
+/// 包装），不必在这里做深拷贝。
+///
+/// The MPTP header map. A key may be associated with **multiple values**, matching the
+/// ability of HTTP headers to repeat. Key order is insignificant, while the order of the
+/// values under one key is preserved; iteration yields every value as its own key/value
+/// pair.
 pub trait TrHeaders {
     /// 头的键类型。
     ///
     /// 它可以是数字键、字符串键或自定义键；按标准头查询走
-    /// [`TrHeaders::try_get_std_header`]，不要求键类型能由 [`StdHeaderKey`] 构造。
+    /// [`TrHeaders::try_get_std_headers`]，不要求键类型能由 [`StdHeaderKey`] 构造。
     ///
     /// The header key type. It may be numeric, string-based, or otherwise user-defined;
-    /// standard-header lookups go through [`TrHeaders::try_get_std_header`], so the key
+    /// standard-header lookups go through [`TrHeaders::try_get_std_headers`], so the key
     /// type need not be constructible from [`StdHeaderKey`].
     type Key: TrNumOrStr<NumType: Copy + Into<StdHeaderKey>>;
 
@@ -45,42 +49,74 @@ pub trait TrHeaders {
     /// travel as a MessagePack-encoded byte stream inside a [`TrTypedEnvelope`].
     type Val: TrNumOrObj<NumType: Copy + Into<StdHeaderVal>>;
 
-    /// 一次查询 / 遍历交出的条目类型：它同时能借出键与值。
+    /// 可变头表添加单个值时返回的条目类型：它同时能借出键与值。
     ///
-    /// The entry type handed out per lookup or iteration; it must borrow both key and
-    /// value.
+    /// The entry type returned when a mutable header map adds one value; it must borrow
+    /// both key and value.
     type Entry: Borrow<Self::Key> + Borrow<Self::Val>;
 
-    /// 按标准头键查询；键不存在时返回 `None`。
+    /// 按标准头键查询该键下的**全部值**；键不存在时返回 `None`。
     ///
-    /// 标准头属于协议保留键，与用户自定义键共存于同一张表。该查询独立于
-    /// [`TrHeaders::try_get_header`]，因为后者的 `Key` 类型不一定能表达标准键。
-    /// 实现者只需把 [`StdHeaderKey`] 映射到自己的键空间；无法表达标准键的实现
-    /// 返回 `None`。
+    /// 返回的迭代器按该键下值的存储顺序产出。标准头属于协议保留键，与用户自定义键共存于
+    /// 同一张表。该查询独立于 [`TrHeaders::try_get_headers`]，因为后者的 `Key` 类型不一定
+    /// 能表达标准键。实现者只需把 [`StdHeaderKey`] 映射到自己的键空间；无法表达标准键的
+    /// 实现返回 `None`。
     ///
-    /// Look a standard header value up; `None` when absent. Standard headers are protocol
-    /// reservations that coexist with user-defined keys. This lookup is separate from
-    /// [`TrHeaders::try_get_header`] because the `Key` type need not be able to express a
-    /// standard key. Implementations map [`StdHeaderKey`] into their key space; those that
-    /// cannot express standard keys return `None`.
-    fn try_get_std_header(&self, key: StdHeaderKey) -> Option<&Self::Val>;
+    /// Look up every value of a standard header key; `None` when the key is absent.
+    /// Standard headers are protocol reservations that coexist with user-defined keys.
+    /// This lookup is separate from [`TrHeaders::try_get_headers`] because the `Key` type
+    /// need not be able to express a standard key. Implementations map [`StdHeaderKey`]
+    /// into their key space; those that cannot express standard keys return `None`.
+    fn try_get_std_headers(&self, key: StdHeaderKey) -> Option<impl Iterator<Item = &Self::Val>>;
 
-    /// 按键取一个值；键不存在时返回 `None`。
+    /// 按键查询该键下的**全部值**；键不存在时返回 `None`。
     ///
-    /// Look one value up by key; `None` when the key is absent.
-    fn try_get_header<K>(&self, key: K) -> Option<&Self::Val>
+    /// 返回的迭代器按该键下值的存储顺序产出。
+    ///
+    /// Look up every value of a key; `None` when the key is absent. The iterator yields
+    /// values in stored order.
+    fn try_get_headers<K>(&self, key: K) -> Option<impl Iterator<Item = &Self::Val>>
     where
         K: Borrow<Self::Key>;
 
-    /// 条目数（线上 map 头的 entry 数）。
+    /// 按标准头键取第一个值；键不存在时返回 `None`。
     ///
-    /// The number of entries (the wire map header's entry count).
+    /// 这是单值便利入口；需要全部值请用 [`TrHeaders::try_get_std_headers`]。重复的单值语义
+    /// 标准头由上层决定如何处理，本方法固定取第一个。
+    ///
+    /// Look up the first value of a standard header key; `None` when the key is absent.
+    /// Use [`TrHeaders::try_get_std_headers`] for all values. Duplicate single-valued
+    /// standard headers are handled by the caller; this method always takes the first.
+    fn try_get_std_header(&self, key: StdHeaderKey) -> Option<&Self::Val> {
+        let mut values = self.try_get_std_headers(key)?;
+        values.next()
+    }
+
+    /// 按键取第一个值；键不存在时返回 `None`。
+    ///
+    /// Look up the first value of a key; `None` when the key is absent.
+    fn try_get_header<K>(&self, key: K) -> Option<&Self::Val>
+    where
+        K: Borrow<Self::Key>,
+    {
+        let mut values = self.try_get_headers(key)?;
+        values.next()
+    }
+
+    /// 头表中的**键值对总数**：同键多个值时每个值各计一条，与线上 map 的 entry 数一致。
+    ///
+    /// The total number of key/value pairs: every value under a repeated key counts once,
+    /// matching the wire map's entry count.
     fn len(&self) -> usize;
 
-    /// 按条目借出键与值，顺序即线上写出顺序。
+    /// 按线上写出顺序遍历全部键值对。
+    ///
+    /// 同一键下的多个值会依次作为独立的键值对产出，键在每一对中重复出现。键的顺序与值在
+    /// 同一键下的顺序共同决定线上顺序。
     ///
     /// Borrow every key/value pair in iteration order; this is also the order the wire
-    /// writer emits them in.
+    /// writer emits them in. Every value under a repeated key is emitted as its own pair,
+    /// repeating the key.
     fn iter(&self) -> impl Iterator<Item = (&Self::Key, &Self::Val)>;
 
     /// 头表是否为空（默认按 [`len`](Self::len) 判断）。
@@ -91,17 +127,25 @@ pub trait TrHeaders {
     }
 }
 
-/// 可变的 MPTP 头表：在 [`TrHeaders`] 之上补出增、改、删。
+/// 可变的 MPTP 头表：在 [`TrHeaders`] 之上补出追加、替换、删除。
 ///
-/// A mutable MPTP header map: [`TrHeaders`] plus insert / replace / remove.
+/// A mutable MPTP header map: [`TrHeaders`] plus append / replace / remove.
 pub trait TrHeadersMut
 where
     Self: TrHeaders,
 {
-    /// 如果没有键冲突，返回 Ok 以及成功添加的值，否则返回 Err 和冲突键对应的值
+    /// 替换或删除某个键时交出的全部旧值。
     ///
-    /// Insert without overwriting: `Ok` carries the stored entry, `Err` carries the key
-    /// that was already present.
+    /// The owned old values handed over when a key is replaced or removed.
+    type OwnedValues: IntoIterator<Item = Self::Val>;
+
+    /// 若该键尚不存在，添加一个值；成功返回新条目，键已存在时返回 `Err` 与冲突键。
+    ///
+    /// 它用于要求键唯一的场合；允许同键多值请用 [`TrHeadersMut::add_header`]。
+    ///
+    /// Add one value only when the key is absent; `Ok` carries the new entry and `Err`
+    /// carries the conflicting key. Use [`TrHeadersMut::add_header`] when repeated keys
+    /// are allowed.
     fn try_add_header<K>(
         &mut self,
         key: K,
@@ -110,18 +154,29 @@ where
     where
         K: Borrow<Self::Key>;
 
-    /// 添加或者替换键值对，返回被替代的 Key 和 val （如果存在）
+    /// 向该键追加一个值：同键已有值时保留旧值，新值追加到该键值序列末尾。
     ///
-    /// Insert or replace, returning the replaced key/value pair when there was one.
-    fn add_or_set_header<K, V>(&mut self, key: K, val: V) -> Option<(Self::Key, Self::Val)>
+    /// Append one value to a key, keeping any existing values and appending the new one
+    /// at the end of that key's sequence.
+    fn add_header<K, V>(&mut self, key: K, val: V)
     where
         K: Into<Self::Key>,
         V: Into<Self::Val>;
 
-    /// 删除一个键，返回被删掉的键值对（如果存在）。
+    /// 用单个值替换该键的全部旧值，返回被替换的全部旧值（若该键原本存在）。
     ///
-    /// Remove a key, returning the removed pair when there was one.
-    fn remove_header<K>(&mut self, key: K) -> Option<(Self::Key, Self::Val)>
+    /// Replace every existing value of a key with one value, returning all replaced old
+    /// values when the key existed.
+    fn set_header<K, V>(&mut self, key: K, val: V) -> Option<Self::OwnedValues>
+    where
+        K: Into<Self::Key>,
+        V: Into<Self::Val>;
+
+    /// 删除该键及其全部值，返回被删除的全部旧值（若该键原本存在）。
+    ///
+    /// Remove a key and every value under it, returning all removed values when the key
+    /// existed.
+    fn remove_header<K>(&mut self, key: K) -> Option<Self::OwnedValues>
     where
         K: Borrow<Self::Key>;
 }

@@ -2,7 +2,8 @@
 //!
 //! 头表是前缀里**唯一的开放部分**：方法与状态是固定取值，`location` 是一段文本，而头表允许
 //! 两端在标准键之外携带自定义键。本模块把这张表实现成一个便宜的句柄
-//! （`BTreeMap<HeaderKey<A>, HeaderVal<A>, A>`），map 自身与每个键 / 值都由 `A` 分配；
+//! （`BTreeMap<HeaderKey<A>, LinkedList<HeaderVal<A>, A>, A>`），同一个键可以保存多个值，
+//! 值的顺序保留插入 / 线上顺序；map 自身、每个键 / 值以及值链表的节点都由 `A` 分配；
 //! `A` 是调用方选择的 [`Allocator`]。
 //!
 //! # 键与值
@@ -25,11 +26,16 @@
 //!
 //! # `headers_`: the MPTP header map
 //!
-//! The header map is a cheap handle over an allocator-aware `BTreeMap`. Keys stay
+//! The header map is a cheap handle over an allocator-aware `BTreeMap` whose values are
+//! `LinkedList`s, so one key may carry multiple values in insertion order. Keys stay
 //! numeric-or-textual; values are either numbers or a two-element MessagePack array
 //! `[type_id(u32), bin]`. Every string / byte container is allocated by `A: Allocator`.
 
-use alloc::{alloc::Global, collections::BTreeMap, vec::Vec};
+use alloc::{
+    alloc::Global,
+    collections::{BTreeMap, LinkedList, btree_map::Entry},
+    vec::Vec,
+};
 use core::{
     alloc::{Allocator, AllocatorClone},
     borrow::Borrow,
@@ -388,16 +394,14 @@ impl<A: Allocator> Borrow<HeaderVal<A>> for HeaderEntry<A> {
     }
 }
 
-/// MPTP 头表：`HeaderKey<A>` → [`HeaderVal<A>`]。
+/// MPTP 头表：`HeaderKey<A>` → [`HeaderVal<A>`] 的**有序值序列**。
 ///
-/// # 为什么内部是 `Arc<BTreeMap<.., A>, A>`
+/// 一个键可以保存多个值；同一键下的值按追加顺序排列，`set` 会用单个值替换该键的全部旧值，
+/// `add` 则把新值追加到末尾。键的集合顺序由 `BTreeMap` 决定，遍历时每个值都作为独立的
+/// 键值对交出（键在每一对中重复）。
 ///
-/// `abs_mptp` 的 [`TrHeadersMut`] 把所有修改入口都定义成按值收 `self`，却只交出旧值；修改
-/// 只可能发生在**共享状态**里，否则就丢了。因此这一档实现是一个句柄，而不是一个独占的 map。
-///
-/// `Arc::make_mut` 是它的写时复制版本：唯一持有者时修改**就地生效**；多持有者时修改落在
-/// 临时副本上。框架只在把请求交给 handler 之前克隆一次头表，之后的修改路径不共享句柄。
-/// map 与 `Arc` 自己都用 `A` 分配。
+/// 内部 map 与其值链表都由 `A` 分配；值为 [`LinkedList`] 以保持同键多值的插入顺序，
+/// 且不需要在删除其中一个值时搬移其它键值对。
 ///
 /// # Examples
 ///
@@ -419,7 +423,7 @@ pub struct Headers<A>
 where
     A: AllocatorClone,
 {
-    map_: BTreeMap<HeaderKey<A>, HeaderVal<A>, A>,
+    map_: BTreeMap<HeaderKey<A>, LinkedList<HeaderVal<A>, A>, A>,
 }
 
 impl<A> fmt::Debug for Headers<A>
@@ -441,9 +445,9 @@ impl<A: AllocatorClone> PartialEq for Headers<A> {
 impl<A: AllocatorClone> Eq for Headers<A> {}
 
 impl<A: AllocatorClone> Headers<A> {
-    /// 造一张空头表；map 与 `Arc` 都由 `alloc` 分配。
+    /// 造一张空头表；map 由 `alloc` 分配。
     ///
-    /// Build an empty header map; both the map and the `Arc` are allocated by `alloc`.
+    /// Build an empty header map; the map is allocated by `alloc`.
     pub fn new_in(alloc: A) -> Self {
         Headers {
             map_: BTreeMap::new_in(alloc),
@@ -474,8 +478,10 @@ impl<A: AllocatorClone> Headers<A> {
     /// ```
     pub fn realloc_in<B: AllocatorClone>(&self, alloc: B) -> Headers<B> {
         let mut out = Headers::new_in(alloc.clone());
-        for (key, val) in self.map_.iter() {
-            out.set(key.realloc_in(alloc.clone()), val.realloc_in(alloc.clone()));
+        for (key, values) in self.map_.iter() {
+            for val in values {
+                out.add(key.realloc_in(alloc.clone()), val.realloc_in(alloc.clone()));
+            }
         }
         out
     }
@@ -487,6 +493,14 @@ impl<A: AllocatorClone> Headers<A> {
     pub fn set_text(&mut self, key: StdHeaderKey, text: impl AsRef<str>) {
         let alloc = self.map_.allocator().clone();
         self.set(key, HeaderVal::from_text(text.as_ref(), alloc));
+    }
+
+    /// 按标准键追加一个文本值（保留已有值）；文本写成带 `str` 类型标识的 MessagePack 载荷。
+    ///
+    /// Append a textual value under a standard key, keeping existing values.
+    pub fn add_text(&mut self, key: StdHeaderKey, text: impl AsRef<str>) {
+        let alloc = self.map_.allocator().clone();
+        self.add(key, HeaderVal::from_text(text.as_ref(), alloc));
     }
 
     /// 按**文本键名**写一个文本值；键与值都由本头表自身的 allocator 分配。
@@ -515,37 +529,94 @@ impl<A: AllocatorClone> Headers<A> {
         );
     }
 
+    /// 按**文本键名**追加一个文本值（保留同键已有值）。
+    ///
+    /// Append a textual value under a textual key, keeping existing values.
+    pub fn add_text_named(&mut self, name: &str, text: impl AsRef<str>) {
+        let alloc = self.map_.allocator().clone();
+        self.add(
+            HeaderKey::from_text(name, alloc.clone()),
+            HeaderVal::from_text(text.as_ref(), alloc),
+        );
+    }
+
     /// 按标准键写一个数字值（覆盖已有值）。
     pub fn set_num(&mut self, key: StdHeaderKey, num: u16) {
         self.set(HeaderKey::from(key), HeaderVal::from_u16(num));
     }
 
-    /// 按任意头键写一个值（覆盖已有值）。
+    /// 按标准键追加一个数字值（保留已有值）。
+    pub fn add_num(&mut self, key: StdHeaderKey, num: u16) {
+        self.add(HeaderKey::from(key), HeaderVal::from_u16(num));
+    }
+
+    /// 按任意头键写一个值（覆盖该键的全部旧值）。
     pub fn set<K>(&mut self, key: K, val: HeaderVal<A>)
     where
         K: Into<HeaderKey<A>>,
     {
-        self.map_.insert(key.into(), val);
+        let _ = self.replace_values_(key.into(), val);
     }
 
-    /// 删除一个标准键，返回被删掉的值。
-    pub fn remove(&mut self, key: StdHeaderKey) -> Option<HeaderVal<A>> {
+    /// 按任意头键追加一个值；同键已有值时保留旧值，新值追加到末尾。
+    pub fn add<K>(&mut self, key: K, val: HeaderVal<A>)
+    where
+        K: Into<HeaderKey<A>>,
+    {
+        let alloc = self.map_.allocator().clone();
+        match self.map_.entry(key.into()) {
+            Entry::Occupied(mut entry) => entry.get_mut().push_back(val),
+            Entry::Vacant(entry) => {
+                let mut values = LinkedList::new_in(alloc);
+                values.push_back(val);
+                entry.insert(values);
+            }
+        }
+    }
+
+    /// 删除一个标准键及其全部值，返回被删除的值序列。
+    pub fn remove(&mut self, key: StdHeaderKey) -> Option<LinkedList<HeaderVal<A>, A>> {
         self.remove_key(HeaderKey::from(key))
     }
 
-    /// 删除一个任意头键，返回被删掉的值。
-    pub fn remove_key<K>(&mut self, key: K) -> Option<HeaderVal<A>>
+    /// 删除一个任意头键及其全部值，返回被删除的值序列。
+    pub fn remove_key<K>(&mut self, key: K) -> Option<LinkedList<HeaderVal<A>, A>>
     where
         K: Borrow<HeaderKey<A>>,
     {
-        self.map_.remove_entry(key.borrow()).map(|(_, val)| val)
+        self.remove_values_(key)
+    }
+
+    /// 用单个值替换某个键下的全部值，返回旧值序列。
+    fn replace_values_<K>(
+        &mut self,
+        key: K,
+        val: HeaderVal<A>,
+    ) -> Option<LinkedList<HeaderVal<A>, A>>
+    where
+        K: Into<HeaderKey<A>>,
+    {
+        let alloc = self.map_.allocator().clone();
+        let mut values = LinkedList::new_in(alloc);
+        values.push_back(val);
+        self.map_.insert(key.into(), values)
+    }
+
+    /// 删除某个键及其全部值，返回旧值序列。
+    fn remove_values_<K>(&mut self, key: K) -> Option<LinkedList<HeaderVal<A>, A>>
+    where
+        K: Borrow<HeaderKey<A>>,
+    {
+        self.map_
+            .remove_entry(key.borrow())
+            .map(|(_, values)| values)
     }
 }
 
 impl<A: AllocatorClone> Headers<A> {
-    /// 头表里有多少条。
+    /// 头表里的键值对总数（同键多值时每个值各计一条，与线上 map 的 entry 数一致）。
     pub fn len(&self) -> usize {
-        self.map_.len()
+        self.map_.values().map(LinkedList::len).sum()
     }
 
     /// 头表是否为空。
@@ -553,20 +624,35 @@ impl<A: AllocatorClone> Headers<A> {
         self.map_.is_empty()
     }
 
-    /// 按标准键查一个值。
+    /// 按标准键查第一个值。
     pub fn try_get_val(&self, key: StdHeaderKey) -> Option<&HeaderVal<A>> {
         self.try_get(HeaderKey::from(key))
     }
 
-    /// 按任意头键查一个值。
+    /// 按任意头键查第一个值。
     pub fn try_get<K>(&self, key: K) -> Option<&HeaderVal<A>>
     where
         K: Borrow<HeaderKey<A>>,
     {
-        self.map_.get(key.borrow())
+        self.map_
+            .get(key.borrow())
+            .and_then(|values| values.front())
     }
 
-    /// 按文本键名查一个值；不需要为查询构造一个带 allocator 的 `HeaderKey`。
+    /// 按标准键查全部值（按该键下的值顺序）。
+    pub fn try_get_vals(&self, key: StdHeaderKey) -> Option<impl Iterator<Item = &HeaderVal<A>>> {
+        self.try_get_all(HeaderKey::from(key))
+    }
+
+    /// 按任意头键查全部值（按该键下的值顺序）。
+    pub fn try_get_all<K>(&self, key: K) -> Option<impl Iterator<Item = &HeaderVal<A>>>
+    where
+        K: Borrow<HeaderKey<A>>,
+    {
+        self.map_.get(key.borrow()).map(|values| values.iter())
+    }
+
+    /// 按文本键名查第一个值；不需要为查询构造一个带 allocator 的 `HeaderKey`。
     ///
     /// 只匹配字符串形态的键；数字键请走 [`Headers::try_get_val`] 或
     /// [`Headers::try_get_std_header`]。
@@ -588,27 +674,36 @@ impl<A: AllocatorClone> Headers<A> {
     /// );
     /// ```
     pub fn try_get_str(&self, name: &str) -> Option<&HeaderVal<A>> {
+        self.try_get_str_all(name)
+            .and_then(|mut values| values.next())
+    }
+
+    /// 按文本键名查全部值；不需要为查询构造一个带 allocator 的 `HeaderKey`。
+    pub fn try_get_str_all(&self, name: &str) -> Option<impl Iterator<Item = &HeaderVal<A>>> {
         self.map_
             .iter()
-            .find_map(|(key, val)| match key.as_u16_or_str() {
-                U16OrStr::Str(text) if **text == *name => Option::Some(val),
+            .find_map(|(key, values)| match key.as_u16_or_str() {
+                U16OrStr::Str(text) if **text == *name => Option::Some(values.iter()),
                 _ => Option::None,
             })
     }
 
-    /// 遍历全部条目。
+    /// 按线上顺序遍历全部键值对；同键多值时键会重复出现。
     pub fn iter(&self) -> impl Iterator<Item = (&HeaderKey<A>, &HeaderVal<A>)> + '_ {
-        self.map_.iter()
+        self.map_
+            .iter()
+            .flat_map(|(key, values)| values.iter().map(move |val| (key, val)))
     }
 
-    /// 只遍历数字键，并还原成本端的 [`StdHeaderKey`]。
+    /// 只遍历数字键，并还原成本端的 [`StdHeaderKey`]；同键多值同样逐值展开。
     pub fn iter_std(&self) -> impl Iterator<Item = (StdHeaderKey, &HeaderVal<A>)> + '_ {
         self.map_
             .iter()
-            .filter_map(|(key, val)| match key.as_u16_or_str() {
-                U16OrStr::U16(code) => Option::Some((StdHeaderKey::new(*code), val)),
+            .filter_map(|(key, values)| match key.as_u16_or_str() {
+                U16OrStr::U16(code) => Option::Some((StdHeaderKey::new(*code), values)),
                 U16OrStr::Str(_) => Option::None,
             })
+            .flat_map(|(key, values)| values.iter().map(move |val| (key, val)))
     }
 
     /// `Body_Size` 头声明的长度；只有数字形态才是长度声明。
@@ -644,27 +739,29 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
 
     type Entry = HeaderEntry<A>;
 
-    fn try_get_std_header(&self, key: StdHeaderKey) -> Option<&Self::Val> {
-        self.try_get_val(key)
+    fn try_get_std_headers(&self, key: StdHeaderKey) -> Option<impl Iterator<Item = &Self::Val>> {
+        self.try_get_vals(key)
     }
 
-    fn try_get_header<K>(&self, key: K) -> Option<&Self::Val>
+    fn try_get_headers<K>(&self, key: K) -> Option<impl Iterator<Item = &Self::Val>>
     where
         K: Borrow<Self::Key>,
     {
-        self.map_.get(key.borrow())
+        self.try_get_all(key)
     }
 
     fn len(&self) -> usize {
-        self.map_.len()
+        Headers::len(self)
     }
 
     fn iter(&self) -> impl Iterator<Item = (&Self::Key, &Self::Val)> {
-        self.map_.iter()
+        Headers::iter(self)
     }
 }
 
 impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
+    type OwnedValues = LinkedList<HeaderVal<A>, A>;
+
     fn try_add_header<K>(
         &mut self,
         key: K,
@@ -678,26 +775,33 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
             return Result::Err(key);
         }
         let val_ = factory(key);
-        self.map_.insert(key_.clone(), val_.clone());
+        let mut values = LinkedList::new_in(self.map_.allocator().clone());
+        values.push_back(val_.clone());
+        self.map_.insert(key_.clone(), values);
         Result::Ok(HeaderEntry::from_kv(key_, val_))
     }
 
-    fn add_or_set_header<K, V>(&mut self, key: K, val: V) -> Option<(Self::Key, Self::Val)>
+    fn add_header<K, V>(&mut self, key: K, val: V)
     where
         K: Into<Self::Key>,
         V: Into<Self::Val>,
     {
-        let key_ = key.into();
-        self.map_
-            .insert(key_.clone(), val.into())
-            .map(|old| (key_, old))
+        self.add(key, val.into());
     }
 
-    fn remove_header<K>(&mut self, key: K) -> Option<(Self::Key, Self::Val)>
+    fn set_header<K, V>(&mut self, key: K, val: V) -> Option<Self::OwnedValues>
+    where
+        K: Into<Self::Key>,
+        V: Into<Self::Val>,
+    {
+        self.replace_values_(key, val.into())
+    }
+
+    fn remove_header<K>(&mut self, key: K) -> Option<Self::OwnedValues>
     where
         K: Borrow<Self::Key>,
     {
-        self.map_.remove_entry(key.borrow())
+        self.remove_values_(key)
     }
 }
 
@@ -997,7 +1101,7 @@ where
         } else {
             return Result::Err(MessagingError::BadTag { tag });
         };
-        headers.set(key, val);
+        headers.add(key, val);
     }
     Result::Ok(Option::Some(headers))
 }
@@ -1088,16 +1192,16 @@ mod tests_ {
         assert_eq!(both.body_size(), Option::Some(8usize));
     }
 
-    /// 测试自定义数字键与标准键共存，且删除返回旧值。
+    /// 测试自定义数字键与标准键共存，且删除返回旧值序列。
     /// Test that custom numeric keys coexist with standard keys and removal returns the old
-    /// value.
+    /// values.
     ///
     /// - 手段：用 `StdHeaderKey::new(0x01)` 写一条自定义头，再删除它。
-    /// - 判断：`try_get_val` 读得到，删除返回原值，表随之为空。
+    /// - 判断：`try_get_val` 读得到，删除返回只含原值的一项序列，表随之为空。
     ///
     /// - Means: write a custom header under `StdHeaderKey::new(0x01)` and remove it.
-    /// - Verdict: the lookup finds it, removal hands the old value back, and the map is empty
-    ///   afterwards.
+    /// - Verdict: the lookup finds it, removal hands back a one-item sequence with the old
+    ///   value, and the map is empty afterwards.
     #[test]
     fn custom_numeric_key_roundtrips_() {
         let key = StdHeaderKey::new(0x01);
@@ -1108,10 +1212,12 @@ mod tests_ {
             headers.try_get_val(key),
             Option::Some(&HeaderVal::from_u16(0x1234u16))
         );
-        assert_eq!(
-            headers.remove(key),
-            Option::Some(HeaderVal::from_u16(0x1234u16))
-        );
+        let removed: Vec<HeaderVal<Global>> = headers
+            .remove(key)
+            .expect("自定义头应当存在")
+            .into_iter()
+            .collect();
+        assert_eq!(removed, alloc::vec![HeaderVal::from_u16(0x1234u16)]);
         assert!(headers.is_empty());
     }
 
@@ -1139,10 +1245,12 @@ mod tests_ {
         assert_eq!(headers.len(), 1usize);
         assert_eq!(headers.iter().count(), 1usize);
         assert_eq!(headers.iter_std().count(), 0usize);
-        assert_eq!(
-            headers.remove_key(&key),
-            Option::Some(HeaderVal::from_u16(7u16))
-        );
+        let removed: Vec<HeaderVal<Global>> = headers
+            .remove_key(&key)
+            .expect("字符串键应当存在")
+            .into_iter()
+            .collect();
+        assert_eq!(removed, alloc::vec![HeaderVal::from_u16(7u16)]);
         assert!(headers.is_empty());
     }
 
@@ -1260,18 +1368,67 @@ mod tests_ {
         }
     }
 
-    /// 测试 `TrHeadersMut` 在空表与非空表上的回报符合契约。
-    /// Test that `TrHeadersMut` reports what the contract says on empty and filled maps.
+    /// 测试同键多值按追加顺序保存，且 `set` 会替换全部旧值。
+    /// Test that repeated keys keep insertion order and `set` replaces every old value.
     ///
-    /// - 手段：在空表上 `try_add_header`、`remove_header`、`add_or_set_header`；再在已有键上
-    ///   重复添加一次。
-    /// - 判断：空表的添加成功、删除与覆盖式加都返回 `None`；重复添加返回 `Err` 并交回冲突
-    ///   键，且表长不变。
+    /// - 手段：向 `Cookie` 键 `add_num` 两次，再用 `try_get_val` / `try_get_vals` / `iter`
+    ///   读取，最后 `set_num` 一次。
+    /// - 判断：`len` 按值计为 2，第一个值仍是首项，全部值与遍历都按 1、2 的顺序出现；
+    ///   `set_num` 后只剩一个新值。
     ///
-    /// - Means: call `try_add_header`, `remove_header` and `add_or_set_header` on an empty
-    ///   map, then try to add an existing key again.
-    /// - Verdict: the first add succeeds, removal and upsert report `None`, and the duplicate
-    ///   add returns `Err` with the conflicting key while the length stays put.
+    /// - Means: call `add_num` twice under `Cookie`, read through `try_get_val` /
+    ///   `try_get_vals` / `iter`, then call `set_num` once.
+    /// - Verdict: `len` counts values (2), the first lookup stays on the first item, all
+    ///   values and iteration appear in 1, 2 order, and `set_num` leaves exactly one value.
+    #[test]
+    fn duplicate_key_keeps_values_in_order_() {
+        let mut headers = Headers::new_in(Global);
+        headers.add_num(StdHeaderKey::Cookie, 1u16);
+        headers.add_num(StdHeaderKey::Cookie, 2u16);
+
+        assert_eq!(headers.len(), 2usize);
+        assert_eq!(
+            headers.try_get_val(StdHeaderKey::Cookie),
+            Option::Some(&HeaderVal::from_u16(1u16))
+        );
+        let values: Vec<&HeaderVal<Global>> = headers
+            .try_get_vals(StdHeaderKey::Cookie)
+            .expect("重复键应当存在")
+            .collect();
+        assert_eq!(
+            values,
+            alloc::vec![&HeaderVal::from_u16(1u16), &HeaderVal::from_u16(2u16)]
+        );
+        let pairs: Vec<u16> = headers
+            .iter()
+            .filter_map(|(key, val)| match key.as_u16_or_str() {
+                U16OrStr::U16(code) if *code == u16::from(StdHeaderKey::Cookie) => val.as_num(),
+                _ => Option::None,
+            })
+            .collect();
+        assert_eq!(pairs, alloc::vec![1u16, 2u16]);
+
+        headers.set_num(StdHeaderKey::Cookie, 3u16);
+        assert_eq!(headers.len(), 1usize);
+        assert_eq!(
+            headers.try_get_val(StdHeaderKey::Cookie),
+            Option::Some(&HeaderVal::from_u16(3u16))
+        );
+    }
+
+    /// 测试 `TrHeadersMut` 的追加、替换、删除契约以及唯一键添加的冲突回报。
+    /// Test the `TrHeadersMut` append / replace / remove contract and unique-key add conflict.
+    ///
+    /// - 手段：在空表上 `try_add_header`，再对已有键重复调用 `try_add_header`；随后用
+    ///   `add_header` 追加，`set_header` 替换，`remove_header` 删除。
+    /// - 判断：`try_add_header` 对已有键返回 `Err`；`add_header` 保留旧值并追加；
+    ///   `set_header` 返回全部旧值且只留下新值；`remove_header` 返回全部值并清空表。
+    ///
+    /// - Means: call `try_add_header` on an empty map and again on an existing key; then
+    ///   append with `add_header`, replace with `set_header`, and remove with `remove_header`.
+    /// - Verdict: `try_add_header` returns `Err` for an existing key; `add_header` keeps old
+    ///   values; `set_header` returns all old values and leaves only the new one;
+    ///   `remove_header` returns every value and empties the map.
     #[test]
     fn tr_headers_mut_reports_contract_() {
         let accept = std_key_(StdHeaderKey::Accept);
@@ -1280,23 +1437,103 @@ mod tests_ {
         let added = headers.try_add_header(accept.clone(), |_| HeaderVal::from_u16(1));
         assert!(added.is_ok(), "空表上添加应当成功");
 
-        let mut empty = Headers::new_in(Global);
-        assert_eq!(empty.remove_header(accept.clone()), Option::None);
-
-        let mut empty = Headers::new_in(Global);
-        assert_eq!(
-            empty.add_or_set_header(accept.clone(), HeaderVal::from_u16(2)),
-            Option::None
-        );
-
-        let mut non_empty = Headers::new_in(Global);
-        non_empty.set_num(StdHeaderKey::Accept, 1);
-        let duplicate = non_empty.try_add_header(accept.clone(), |_| HeaderVal::from_u16(2));
+        let duplicate = headers.try_add_header(accept.clone(), |_| HeaderVal::from_u16(2));
         assert!(
             matches!(duplicate, Result::Err(key) if key == accept),
-            "已有键上重复添加必须交回冲突键"
+            "已有键上唯一添加必须交回冲突键"
         );
-        assert_eq!(non_empty.len(), 1usize);
+        assert_eq!(headers.len(), 1usize);
+
+        headers.add_header(accept.clone(), HeaderVal::from_u16(2));
+        assert_eq!(headers.len(), 2usize);
+        assert_eq!(
+            headers.try_get_val(StdHeaderKey::Accept),
+            Option::Some(&HeaderVal::from_u16(1u16))
+        );
+
+        let old: Vec<HeaderVal<Global>> = headers
+            .set_header(accept.clone(), HeaderVal::from_u16(3))
+            .expect("已有值应当被替换")
+            .into_iter()
+            .collect();
+        assert_eq!(
+            old,
+            alloc::vec![HeaderVal::from_u16(1u16), HeaderVal::from_u16(2u16)]
+        );
+        assert_eq!(headers.len(), 1usize);
+
+        let removed: Vec<HeaderVal<Global>> = headers
+            .remove_header(accept.clone())
+            .expect("已有值应当被删除")
+            .into_iter()
+            .collect();
+        assert_eq!(removed, alloc::vec![HeaderVal::from_u16(3u16)]);
+        assert!(headers.is_empty());
+        assert_eq!(headers.remove_header(accept), Option::None);
+    }
+
+    /// 测试同键多值可以跨 allocator 复制并保留顺序。
+    /// Test that repeated values are copied across allocators in order.
+    ///
+    /// - 手段：在 `Global` 上向同一键追加两个值，再 `realloc_in(&Global)` 复制。
+    /// - 判断：目标表 `len` 为 2，`try_get_vals` 按原顺序返回两个值。
+    ///
+    /// - Means: append two values under one key on `Global`, then copy through
+    ///   `realloc_in(&Global)`.
+    /// - Verdict: the target has `len == 2` and `try_get_vals` yields both values in the
+    ///   original order.
+    #[test]
+    fn duplicate_values_survive_realloc_() {
+        let mut source = Headers::new_in(Global);
+        source.add_num(StdHeaderKey::Cookie, 4u16);
+        source.add_num(StdHeaderKey::Cookie, 5u16);
+
+        let other = Global;
+        let copied: Headers<&Global> = source.realloc_in(&other);
+        let values: Vec<u16> = copied
+            .try_get_vals(StdHeaderKey::Cookie)
+            .expect("重复键应当被复制")
+            .filter_map(HeaderVal::as_num)
+            .collect();
+        assert_eq!(values, alloc::vec![4u16, 5u16]);
+        assert_eq!(copied.len(), 2usize);
+    }
+
+    /// 测试头表 wire 允许同一键出现多次，并按出现顺序解码为值序列。
+    /// Test that the header wire allows repeated keys and decodes them into an ordered
+    /// sequence of values.
+    ///
+    /// - 手段：编码同键两个 `Body_Size` 值，断言线上字节为重复 map 项；再解码一段等价的
+    ///   手写字节，读取两个值。
+    /// - 判断：线上字节中同一键出现两次；解码后 `len == 2`，第一个值与全部值顺序正确。
+    ///
+    /// - Means: encode two `Body_Size` values under the same key and assert the wire bytes
+    ///   repeat the map key; then decode equivalent hand-written bytes and read both values.
+    /// - Verdict: the key appears twice on the wire; after decoding `len == 2`, and the first
+    ///   value plus the full value sequence match the input order.
+    #[test]
+    fn duplicate_key_roundtrips_over_wire_() {
+        let mut headers = Headers::new_in(Global);
+        headers.add_num(StdHeaderKey::Body_Size, 1u16);
+        headers.add_num(StdHeaderKey::Body_Size, 2u16);
+        assert_eq!(
+            encode_headers_(&headers),
+            alloc::vec![0x82, 0xcc, 0xa1, 0x01, 0xcc, 0xa1, 0x02]
+        );
+
+        let decoded = decode_headers_(&[0x82, 0xcc, 0xa1, 0x01, 0xcc, 0xa1, 0x02])
+            .expect("重复键的头表应当可解码");
+        assert_eq!(decoded.len(), 2usize);
+        assert_eq!(
+            decoded.try_get_val(StdHeaderKey::Body_Size),
+            Option::Some(&HeaderVal::from_u16(1u16))
+        );
+        let values: Vec<u16> = decoded
+            .try_get_vals(StdHeaderKey::Body_Size)
+            .expect("重复键应当存在")
+            .filter_map(HeaderVal::as_num)
+            .collect();
+        assert_eq!(values, alloc::vec![1u16, 2u16]);
     }
 
     /// 只编码头表，返回写出的字节。
