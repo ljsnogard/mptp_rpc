@@ -153,7 +153,7 @@
   provider / result handler）、为什么不需要宏、服务端 / 客户端最小机制、收益与代价，
   以及唯一建议的可选宏改动：通用 `install_into_with_metadata` hook。
 - [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)：
-  **设计草案 v3（未定稿）**：带 authority 的 MPTP 结构化 Cookie 与
+  **设计草案 v4（未定稿）**：带 authority 的 MPTP 结构化 Cookie 与
   `mptp_wire::InMemCookiesJar`。MPTP cookie 的 key/value 与 header 同构（key 为数字或字符串，
   value 为数字或带 `type_id` 的 MessagePack 对象），而不是 HTTP 文本。v2 吸收评审意见：
   request target 可带 URI
@@ -163,7 +163,18 @@
   在 `abs_mptp::cookies` 补充 `TrSetCookie`（指令/属性）、`TrCookieRequest`（host/path/secure）、
   `TrCookieView`（host/host-only）等标准。v3 按 `TrHeaders` / `TrHeadersMut` 同键多值改造
   调整 wire 假设：`Set-Cookie` 可重复同名头，每个头值一条指令；请求 `Cookie` 仍推荐单个聚合
-  有序数组。另列出现有 trait 的其余缺口（`name/value: &str`、
+  有序数组。v4 补充 `nouri` / `matchit_route` 调研结论：`nouri` 可作为 RFC 3986 request
+  target 解析器，但 host/path 的大小写、percent-decoding、IDNA、dot-segment、IPv6 规范化
+  仍需 cookie 层补；`matchit_route` 只适合服务端路由，不用于 RFC 6265 path-match。
+  另列出现有 trait 的其余缺口（`name/value: &str`、
   `url` 参数、借用返回与 `Send + Sync`/异步锁冲突、`TrConfig::CookiesJar` 缺实例与挂点）、
   InMemJar 的身份/作用域/过期/排序/容量/wire 形状、测试与待决问题，以及与旧会话 cookie 提案的
   取代关系。
+- [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)：
+  **规范草案（未定稿）**：MPTP AuthToken Cookie 表示。调研结论是 HTTP 没有统一的
+  AuthToken cookie RFC；相关规范只有 RFC 9110 的认证框架、RFC 6750 Bearer token
+  （禁止明文 cookie 存 bearer token、要求 TLS/短寿命/audience）、RFC 8959
+  `secret-token` URI、RFC 6265/6265bis 与 RFC 10017 的 cookie 安全建议。草案提出
+  `"mptp.auth_token"` 标准 cookie key + `AuthToken{token: Bin}` 结构化值 + 强制
+  `secure`/host-only/窄 Path/短 TTL/轮换/不记录等要求，并给出与 `Authorization` 头的
+  优先级约定与待决问题。
