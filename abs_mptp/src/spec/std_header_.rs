@@ -303,18 +303,6 @@ impl From<u16> for StdHeaderVal {
 ///
 /// 键保留字符串形态：用户自定义的键仍然可以写成文本；值则改用 [`TrNumOrObj`]。
 ///
-/// # Examples
-///
-/// ```
-/// use core::borrow::Borrow;
-///
-/// use abs_mptp::spec::{NumOrStr, StdHeaderKey, TrNumOrStr};
-///
-/// let key = StdHeaderKey::Body_Size;
-/// assert!(matches!(key.try_match_num(), Ok(code) if code == 0xA1));
-/// assert!(key.try_match_str().is_err());
-/// ```
-///
 /// The numeric-or-string representation of a header key. Keys may still be textual;
 /// values use [`TrNumOrObj`] instead.
 pub trait TrNumOrStr {

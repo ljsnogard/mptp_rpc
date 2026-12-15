@@ -59,7 +59,7 @@ use crate::{
     error_::MessagingError,
     headers_::{K_MP_NIL, read_headers_async_, write_headers_async_},
     io_::{decode_value_async_, encode_value_async_, format_config_, write_all_async_},
-    x_deps::{abs_buff, abs_cancel},
+    x_deps::{abs_buff, abs_cancel, gen_mcf2},
 };
 
 /// 请求前缀：`access_method + location + headers`。

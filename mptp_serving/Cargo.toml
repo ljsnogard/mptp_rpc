@@ -12,14 +12,14 @@ license.workspace = true
 [dependencies]
 # 请求级 bump：BigPage + SegregatedFit 能分配任意大小，替代旧的 arena/Global 兜底。
 bumplist_alloc = { git = "https://gitee.com/lino_snsalias/bumplist_alloc.rs.git" }
-# 路径树匹配：复用 matchit_route（no_std + bumpalo），不新造第二套匹配算法。
-matchit_route = { path = "../matchit_route" }
 # 服务端会话与单一 handler 契约；本 crate 的分层 router 实现 `TrServeHandler`。
 mptp_smux = { path = "../mptp_smux" }
 # 克隆 `location` 用带分配器的 String（no_std 纪律：String 一律 abs_str::String<A>）。
-abs_str = { git = "https://gitee.com/lino_snsalias/abs_str-rs.git", default-features = false, features = [
+abs_str = { git = "https://gitee.com/lino_snsalias/str_util_rs.git", default-features = false, features = [
     "str_alloc",
 ] }
+# 路径树匹配：复用独立的 matchit_route 仓库（no_std + bumpalo），不新造第二套匹配算法。
+matchit_route = { git = "https://gitee.com/lino_snsalias/str_util_rs.git" }
 # 具体取消源 / 令牌：`RequestCancel` 直接复用它的 `Copy` 令牌与具体取消 future。
 cantok_rs = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 

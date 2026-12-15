@@ -1,8 +1,8 @@
 [package]
 name = "mptp_smux_v1_demo"
 version = "0.1.0"
-edition.workspace = true
-authors.workspace = true
+edition = "2024"
+authors = ["lino <lino_snsalias@outlook.com>"]
 
 description = "mptp_smux 的场景压测 demo：目录发现 + 每行星 Pull 后缀流 + Bevy 太阳系客户端。"
 readme = "README.md"

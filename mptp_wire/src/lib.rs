@@ -75,8 +75,7 @@ pub use prefix::{
 pub mod x_deps {
     pub use abs_denco;
     pub use abs_mptp;
-    pub use abs_mptp::x_deps::{abs_buff, abs_cancel, abs_mm, abs_smux, anylr, funty};
+    pub use abs_mptp::x_deps::{abs_buff, abs_cancel, abs_mm, abs_smux, anylr, funty, gen_mcf2};
     pub use abs_str;
-    pub use gen_mcf2;
     pub use mp_denco;
 }
