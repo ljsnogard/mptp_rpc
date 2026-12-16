@@ -43,9 +43,12 @@ pub use crate::stream::{TrHasTypeId, TypeIdEntry, check_unique, denco_type_ids};
 pub use crate::{
     ClientConfig, ServingConfig, TrDefaultDock, TrUserConn,
     client::{
-        ClientProxy, DefaultRpcAllocConfig, ServiceSelector, TrRpcClientConfig, TrRpcClientExt,
-        call_endpoint_async, call_endpoint_no_body_async, call_endpoint_typed_async,
-        call_endpoint_typed_with_headers_async, open_pull_async, open_push_async,
+        AttemptPlan, AuthManager, ClientPolicy, ClientProxy, CredentialRequest,
+        DefaultRpcAllocConfig, OperationCapabilities, PolicyCallOutcome, ServiceSelector,
+        TrCredentialProvider, TrRpcClientConfig, TrRpcClientExt, call_endpoint_async,
+        call_endpoint_no_body_async, call_endpoint_typed_async,
+        call_endpoint_typed_with_headers_async, call_endpoint_typed_with_policy_async,
+        open_pull_async, open_push_async,
     },
     messaging::{RpcError, RpcResult, TrRpcInterface},
     serving::{

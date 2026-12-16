@@ -79,6 +79,9 @@ where
     /// 请求头表的可变副本；handler 的修改不写回前缀。
     headers_: Headers<B>,
 
+    /// 挂起的回复头；写任意回复前缀前合并（Set-Cookie 追加，其余键只补缺）。
+    pending_headers_: Headers<B>,
+
     /// 已经写出的回复前缀。
     resp_prefix_: Option<ResponsePrefix<B>>,
 
@@ -111,11 +114,13 @@ where
             .headers()
             .map(|headers| headers.realloc_in(alloc.clone()))
             .unwrap_or_else(|| Headers::new_in(alloc.clone()));
+        let pending_headers_ = Headers::new_in(alloc.clone());
         Result::Ok(ServingSession {
             core_: SessionCore::new_(prefix, plan, tx, rx),
             method_,
             location_,
             headers_,
+            pending_headers_,
             resp_prefix_: Option::None,
             state_: ServingState::ReqPrefixReady,
             responded_: false,
@@ -128,7 +133,10 @@ where
         self.method_
     }
 
-    /// 本次请求的位置。
+    /// 本次请求的位置（资源路径）。
+    ///
+    /// 这是请求前缀带来的路径字符串；会话层不解析也不规范化它，MPTP 不把它解释为
+    /// RFC 3986 request target。
     pub fn location(&self) -> &str {
         &self.location_
     }
@@ -146,6 +154,19 @@ where
     /// 可变请求头表。
     pub fn headers_mut(&mut self) -> &mut Headers<B> {
         &mut self.headers_
+    }
+
+    /// 挂起的回复头（只读）。
+    ///
+    /// 它们会在写出任意回复前缀（包括 401/403 短路与框架兜底 500）前合并：
+    /// `Set-Cookie` 追加，其余键在前缀未包含该键时补充。
+    pub fn pending_headers(&self) -> &Headers<B> {
+        &self.pending_headers_
+    }
+
+    /// 挂起的回复头（可变）。
+    pub fn pending_headers_mut(&mut self) -> &mut Headers<B> {
+        &mut self.pending_headers_
     }
 
     /// 已经写出的回复前缀。
@@ -416,6 +437,33 @@ where
         self
     }
 
+    /// 追加一个回复头，保留同键已有值。
+    ///
+    /// 用于需要重复出现的头（例如多条 `Set-Cookie`）；单值头请用 [`Self::header`]。
+    pub fn add_header(
+        &mut self,
+        key: impl Into<HeaderKey<B>>,
+        val: HeaderVal<B>,
+    ) -> &mut Self {
+        self.prefix_
+            .headers_mut(self.session_.allocator().clone())
+            .add(key, val);
+        self
+    }
+
+    /// 追加一个文本形态的回复头，保留同键已有值。
+    pub fn add_header_text(
+        &mut self,
+        key: impl Into<HeaderKey<B>>,
+        text: impl AsRef<str>,
+    ) -> &mut Self {
+        let alloc = self.session_.allocator().clone();
+        self.prefix_
+            .headers_mut(alloc.clone())
+            .add(key, HeaderVal::from_text(text.as_ref(), alloc));
+        self
+    }
+
     /// 无回复体。
     pub fn no_body_async(self) -> ResponseNoBodyAsync<'b, 'b, C, B>
     where
@@ -549,10 +597,31 @@ where
     Result::Ok(())
 }
 
+/// 把挂起的回复头合并进待写前缀。
+///
+/// `Set-Cookie` 按追加语义处理；其余键只在前缀未包含该键时补充，因此回复自身的显式
+/// 头优先。合并后调用方会清空挂起表，避免同一会话重复写出。
+fn merge_pending_headers_<B>(
+    pending: &Headers<B>,
+    prefix: &mut ResponsePrefix<B>,
+    alloc: B,
+) where
+    B: AllocatorClone,
+{
+    let prefix_headers = prefix.headers_mut(alloc);
+    let set_cookie_key = HeaderKey::<B>::from(StdHeaderKey::Set_Cookie);
+    for (key, val) in pending.iter() {
+        if key != &set_cookie_key && prefix_headers.try_get_all(key).is_some() {
+            continue;
+        }
+        prefix_headers.add(key.clone(), val.clone());
+    }
+}
+
 /// 写回复前缀，并标记为已回复。
 async fn write_response_prefix_inner_<C, B, K>(
     session: &mut ServingSession<C, B>,
-    prefix: ResponsePrefix<B>,
+    mut prefix: ResponsePrefix<B>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
@@ -560,6 +629,9 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
+    let alloc = session.allocator();
+    merge_pending_headers_(&session.pending_headers_, &mut prefix, alloc.clone());
+    session.pending_headers_ = Headers::new_in(alloc);
     {
         let tx = session.core_.tx_mut_()?;
         tx.write_response_prefix_async(&prefix)
@@ -1021,7 +1093,7 @@ where
 
 #[cfg(test)]
 mod tests_ {
-    use alloc::alloc::Global;
+    use alloc::{alloc::Global, vec::Vec};
 
     use super::*;
 
@@ -1131,6 +1203,54 @@ mod tests_ {
         ] {
             assert!(ensure_body_allowed_(method).is_ok(), "{method:?}");
         }
+    }
+
+    /// 测试挂起回复头合并：`Set-Cookie` 追加，其余键不覆盖已存在的显式头。
+    /// Test pending response header merging: `Set-Cookie` appends while other keys do
+    /// not overwrite headers already present in the response.
+    ///
+    /// - 手段：挂起两条 `Set-Cookie`、一条 `Body_Type` 与一条 `Auth_Challenge`；回复前缀
+    ///   预先写入另一条 `Body_Type`，再调用 `merge_pending_headers_`。
+    /// - 判断：两条 `Set-Cookie` 按顺序追加；`Body_Type` 保持前缀原值；原先不存在的
+    ///   `Auth_Challenge` 被补充。
+    ///
+    /// - Means: queue two `Set-Cookie` values, one `Body_Type` and one `Auth_Challenge`;
+    ///   pre-populate the response prefix with a different `Body_Type`, then merge.
+    /// - Verdict: both `Set-Cookie` values append in order; `Body_Type` keeps the prefix
+    ///   value; the absent `Auth_Challenge` is added.
+    #[test]
+    fn pending_headers_merge_appends_set_cookie_() {
+        let mut pending = Headers::new_in(Global);
+        pending.add_num(StdHeaderKey::Set_Cookie, 1u16);
+        pending.add_num(StdHeaderKey::Set_Cookie, 2u16);
+        pending.add_num(StdHeaderKey::Body_Type, 9u16);
+        pending.add_num(StdHeaderKey::Auth_Challenge, 5u16);
+
+        let mut prefix = ResponsePrefix::new(Status::Ok);
+        prefix
+            .headers_mut(Global)
+            .set_num(StdHeaderKey::Body_Type, 7u16);
+        merge_pending_headers_(&pending, &mut prefix, Global);
+
+        let headers = prefix.headers().expect("合并后应有头表");
+        let set_cookie: Vec<u16> = headers
+            .try_get_vals(StdHeaderKey::Set_Cookie)
+            .expect("Set-Cookie 应存在")
+            .filter_map(|val| val.as_num())
+            .collect();
+        assert_eq!(set_cookie, alloc::vec![1u16, 2u16]);
+        assert_eq!(
+            headers
+                .try_get_val(StdHeaderKey::Body_Type)
+                .and_then(|val| val.as_num()),
+            Some(7u16)
+        );
+        assert_eq!(
+            headers
+                .try_get_val(StdHeaderKey::Auth_Challenge)
+                .and_then(|val| val.as_num()),
+            Some(5u16)
+        );
     }
 
     /// 测试后缀写错误被映射成后缀专用的协议错误，而不是回复体错误。

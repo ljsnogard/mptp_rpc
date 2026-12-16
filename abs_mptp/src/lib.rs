@@ -31,6 +31,7 @@
 #![feature(unboxed_closures)]
 #![no_std]
 
+pub mod auth;
 pub mod client;
 pub mod cookies;
 pub mod messaging;
@@ -41,4 +42,5 @@ pub mod x_deps {
     pub use abs_buff::x_deps::{anylr, funty, gen_mcf2};
     pub use abs_smux;
     pub use abs_smux::x_deps::{abs_buff, abs_cancel, abs_mm};
+    pub use nouri;
 }

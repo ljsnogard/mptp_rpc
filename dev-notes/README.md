@@ -15,7 +15,59 @@
 
 （新增 issue 时在此登记；关闭的保留编号并标注状态）
 
-- 暂无。
+- [#1 协议标准：MPTP 结构化 Cookie、AuthToken、AuthChallenge 与 401/403 语义](https://github.com/ljsnogard/mptp_rpc/issues/1)：
+  已定稿并实现、验收通过（2026-12-16，已关闭；用户确认按推荐方案）。覆盖 cookie key/value 同构与命名空间隔离、
+  `Cookie` 聚合数组 / `Set-Cookie` 重复头、`Expiration` 相对寿命、AuthToken 标准 cookie key、
+  新增 `Auth_Challenge` 标准响应头、401/403 语义与 `abs_mptp` 标准 trait。
+  关联：[`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)、
+  [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)、
+  [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)。
+- [#2 InMemCookiesJar：host/path/Secure/过期匹配与异步协作锁](https://github.com/ljsnogard/mptp_rpc/issues/2)：
+  已定稿并实现、验收通过（2026-12-16，已关闭；用户确认按推荐方案）。覆盖 nouri request target 解析与 host/path
+  规范化、域匹配与路径匹配、无 authority 时的 host 语义、Secure/显式 Cookie/响应状态策略、
+  `InMemCookiesJar` 的异步协作锁、快照、排序、容量与测试矩阵。
+- [#3 服务端认证/授权/挑战/响应收尾中间件与 pending response headers](https://github.com/ljsnogard/mptp_rpc/issues/3)：
+  已定稿并实现、验收通过（2026-12-16，已关闭；用户确认按推荐方案）。覆盖 `RequireAuth` 元数据、`TrAuthVerifier`、
+  `AuthMiddleware`、401/403 短路、pending response headers、AuthToken 签发/注销/轮换 helper，
+  以及登录/登出不进入 `#[rpc]` 宏的边界。
+- [#4 客户端操作策略框架：AttemptController、结果分类与 AuthManager](https://github.com/ljsnogard/mptp_rpc/issues/4)：
+  已定稿并实现新入口、验收通过（2026-12-16，已关闭；用户确认按推荐方案，暂不改 `rpc_svc_macro`；
+  `ClientProxy::with_policy` 与宏的通用 policy 透传留待后续）。覆盖客户端操作层策略
+  框架、单一 `AttemptController`、认证挑战有限重试、singleflight、登录绕过、取消/预算、
+  cookie jar 在操作层的接线与 `TrConfig::CookiesJar` 基线修复。
+- [#5 服务端路由与 request target authority 的衔接](https://github.com/ljsnogard/mptp_rpc/issues/5)：
+  已定稿并收尾、验收通过（2026-12-16，已关闭；用户确认按推荐方案；文档/测试收尾由
+  #6 canonical path 共用与 #7 客户端 cookie target 路径语义落地）。维持 `location` 为资源路径，
+  服务端路由不解析 RFC 3986 request target，也不为 authority 改动路由；`matchit_route`
+  保持纯 path router（[str_util_rs#1](https://github.com/ljsnogard/str_util_rs/issues/1)），
+  路径规范化由协议/请求入口统一定义，路由与 Cookie/Auth 共用。若未来协议扩展 authority，
+  在 `abs_mptp` / `mptp_wire` 的通用 request-target 层用 `nouri` 解析一次，不交给路由模式。
+  关联：[`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)、
+  [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)。
+- [#6 统一 canonical path 规范化入口：路由与 Cookie/Auth 共用同一份 path](https://github.com/ljsnogard/mptp_rpc/issues/6)：
+  已定稿并实现（2026-12-16，用户确认按推荐方案，已关闭）。在 `mptp_wire::path` 新增中性
+  `normalize_path`（`cookies::normalize_path` 与 crate 根保留兼容 re-export）；服务端请求入口
+  (`mptp_serving::serve_handler_`) 规范化一次，路由、`MptpContext` 与 cookie 目标共用。
+  规则：补前导 `/`、删除 dot-segment、折叠重复 `/`、保留尾 `/`；不做 percent-decoding，
+  不剥离 `?` / `#`。`rpc_core_v1::messaging::concat_location` 保持拼接职责并更新文档。
+- [#7 ClientPolicy::cookie_request_target 按路径语义收敛（authority 解析边界）](https://github.com/ljsnogard/mptp_rpc/issues/7)：
+  已定稿并实现（2026-12-16，用户确认按推荐方案，已关闭）。`ClientPolicy::cookie_request_target`
+  只按 canonical path 与默认 host 构造目标，不再从 `location` 解析 authority；
+  `CookieRequestTarget::from_target` 保留为通用解析能力并在文档中注明边界。
+- [#8 端到端真实连接集成测试基线（客户端策略 + 服务端认证/Cookie）](https://github.com/ljsnogard/mptp_rpc/issues/8)：
+  已定稿并实现（2026-12-16，用户确认方案 A，已关闭）。在 `rpc_core_v1/tests/policy_e2e.rs`
+  新增真实 tokio TCP + `smux_core` 夹具；`rpc_core_v1` 仅新增 path dev-dependency
+  `mptp_serving`。覆盖公共/受保护资源、401/403 短路与挑战、pending response headers /
+  `Set-Cookie`、cookie 自动携带与更新/轮换、可重放 unary 认证重试一次、403 不重试、
+  取消/预算、同认证域 singleflight 与 canonical path 路由。
+- [#9 mptp_smux 请求体 drain 使用 exactly(4096)，小分块体在短路响应收尾时失败](https://github.com/ljsnogard/mptp_rpc/issues/9)：
+  已修复（2026-12-16，已关闭）。`mptp_smux::copy_::drain_to_end_async_` /
+  `drain_to_eof_async_` 改用 `Demand::no_more_than(4096)`，并让 drain 真正搬走借出的段以推进
+  消费量；新增小分块/小定长 drain 单元测试与 401 短路端到端用例。
+- [#10 mptp_smux: 复用 abs_buff::pipelining::PipeJoin 替代 copy_all_async_ 的重复搬运循环](https://github.com/ljsnogard/mptp_rpc/issues/10)：
+  已实现并关闭（2026-12-16）。`copy_all_async_` 改为 `PipeJoin` 适配层，保留 `CopyError`
+  错误映射、预取消检查与 `TrConsumerState` / `TrProducerState` 缺失回退；`copy_sized_async_`
+  保留限长实现。排空扩展拟议见 [buffex.rs#2](https://github.com/ljsnogard/buffex.rs/issues/2)。
 
 ---
 

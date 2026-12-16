@@ -45,8 +45,11 @@ pub trait TrRpcInterface {
 
 /// 拼出 `/{interface}/{service}`，并消掉两端多余的首尾斜杠。
 ///
-/// 该方法只做**段边界**上的规范化：连续 `/` 不会被折叠，空段也不会被删除——注册与
-/// 匹配两侧都依赖同一套段规则，隐藏的折叠会让线上路径与注册路径对不上。
+/// 该方法只负责拼接与首尾斜杠处理：内部连续 `/`、空段与 dot-segment 在这里原样保留。
+/// canonical path 规则（前导 `/`、dot-segment、重复斜杠、保留尾 `/`、不做
+/// percent-decoding）由协议 / 请求入口统一定义（见
+/// [`mptp_wire::path::normalize_path`](mptp_wire::path::normalize_path)），服务端路由与
+/// 客户端 cookie 目标共用同一份结果；这里不做第二套规范化。
 ///
 /// # Examples
 ///

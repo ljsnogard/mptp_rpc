@@ -127,7 +127,10 @@ where
         self.bump_.clone()
     }
 
-    /// 本次请求的位置。
+    /// 本次请求的位置（canonical path）。
+    ///
+    /// 来自请求前缀的资源路径，由请求入口按协议统一规范化后交给路由与中间件；
+    /// MPTP 的 `location` 不是 RFC 3986 request target，不解析其中的 scheme / authority。
     pub fn location(&self) -> &str {
         self.location_
     }
@@ -151,6 +154,22 @@ where
     /// 「中间件把规范化后的头交给后续处理器」这类请求内改写。
     pub fn headers_mut(&mut self) -> &mut mptp_smux::Headers<BumpListAlloc> {
         self.session_.headers_mut()
+    }
+
+    /// 挂起的回复头（只读）。
+    ///
+    /// 这些头会在任意回复前缀写出前合并（含 401/403 短路与框架兜底 500）：
+    /// `Set-Cookie` 追加，其余键只在前缀未包含该键时补充。
+    pub fn pending_headers(&self) -> &mptp_smux::Headers<BumpListAlloc> {
+        self.session_.pending_headers()
+    }
+
+    /// 挂起的回复头（可变）。
+    ///
+    /// 中间件可在业务 handler 执行前暂存挑战头或 `Set-Cookie`，即使随后短路成 401/403
+    /// 也会被写出。
+    pub fn pending_headers_mut(&mut self) -> &mut mptp_smux::Headers<BumpListAlloc> {
+        self.session_.pending_headers_mut()
     }
 
     /// 本次请求是否已经写出回复前缀（即回复已经开始）。

@@ -47,20 +47,33 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+extern crate std;
+
 mod error_;
 mod headers_;
 mod io_;
 mod num_or_str_;
+mod object_wire_;
 pub mod prefix;
 
+pub mod auth;
 pub mod chunked;
+pub mod cookies;
 pub mod limited;
+pub mod path;
 pub mod read;
 
 pub use error_::MessagingError;
 pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope};
 pub use io_::ReadExactError;
+pub use auth::{AuthChallenge, AuthError};
+pub use cookies::{
+    AuthToken, CookieError, CookieHeader, CookieKey, CookieLimits, CookiePair, CookieRequestTarget,
+    CookieValue, InMemCookiesJar, SetCookieDirective, StoredCookie,
+};
 pub use num_or_str_::U16OrStr;
+pub use path::normalize_path;
 pub use prefix::{
     ReadRequestPrefixInAsync, ReadRequestPrefixWithAsync, ReadResponsePrefixInAsync,
     ReadResponsePrefixWithAsync, RequestPrefix, ResponsePrefix, WriteRequestPrefixAsync,

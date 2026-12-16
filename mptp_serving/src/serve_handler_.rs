@@ -4,6 +4,10 @@
 //! 实现该 trait：匹配 → 调用端点 handler；`405` 与根兜底都在这里收口，收尾仍由 servlet
 //! 兜底。
 //!
+//! `location` 按资源路径处理：请求入口在这里统一做一次 canonical path 规范化，
+//! 路由器与 `MptpContext` 共用这份结果；路由器不解析 RFC 3986 request target，
+//! 带 authority / scheme 的形态不会被当作 `/path` 命中。
+//!
 //! # `serve_handler_`: the router as a single handler
 //!
 //! This makes [`RadixRouter`] a [`TrServeHandler`] so it can be handed to `MptpServlet`.
@@ -14,8 +18,8 @@ use core::alloc::Allocator;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
-use abs_str::str_alloc::String as AbsString;
 use gen_mcf2::gen_may_cancel_future;
+use mptp_wire::path::normalize_path;
 use mptp_smux::{
     HeaderKey, HeaderVal, ResponsePrefix, ServeError,
     serving::{K_TMP_ALLOW_HEADER_KEY, ServingSession, TrServeHandler, config::TrConfig},
@@ -75,9 +79,11 @@ where
     let bump = new_request_bump_().map_err(|err| ServeError::Target {
         detail: alloc::format!("请求级 bump 初始化失败：{err}"),
     })?;
-    // 克隆 location：匹配结果的 params 借用 location，而调用 handler 需要 `&mut session`；
-    // 两者不能同时借 session，因此把 location 放到请求级 bump 上（带分配器的 String）。
-    let location = AbsString::from_str_in(session.location(), bump.clone());
+    // 克隆并规范化 location：匹配结果的 params 借用 location，而调用 handler 需要
+    // `&mut session`；两者不能同时借 session，因此把 canonical path 放到请求级 bump
+    // 上（带分配器的 String）。路由入口统一规范化一次，路由、上下文与中间件共用。
+    // location 是路径字符串；不解析 scheme / authority。
+    let location = normalize_path(session.location(), bump.clone());
     // 请求级运行期状态：中间件 stash、处理器读；随本次请求结束整体释放。
     let mut request_state = Box::new_in(R::default(), bump.clone());
 

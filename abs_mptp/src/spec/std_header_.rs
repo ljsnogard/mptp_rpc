@@ -268,6 +268,17 @@ impl StdHeaderKey {
 
     /// 指明响应内容的过期日期和时间，如：`Expires: Wed, 21 Oct 2023 07:28:00 GMT`
     pub const Expires      : StdHeaderKey = StdHeaderKey::new(Self::Server.0 + 0x06);
+
+    /// 结构化认证挑战：服务端在 401/403 响应中引导客户端重新认证或补充权限。
+    ///
+    /// 值应为 `HeaderVal::Obj`，载荷是 MessagePack 编码的 `AuthChallenge`：包含错误分类
+    /// （`MissingToken` / `InvalidToken` / `InsufficientScope`）、可选 `realm` / `scheme` /
+    /// `login_location` 与 `scopes` 列表。挑战中不得包含 token、密码或内部存储 id。
+    ///
+    /// Structured authentication challenge carried in 401/403 responses. Its value is an
+    /// object header whose MessagePack payload describes the error class, optional realm,
+    /// scheme, login location and required scopes; it never contains a token.
+    pub const Auth_Challenge: StdHeaderKey = StdHeaderKey::new(Self::Expires.0 + 0x01);
 }
 
 impl StdHeaderKey {
@@ -388,13 +399,61 @@ pub trait TrNumOrStr {
 /// # Examples
 ///
 /// ```
-/// use abs_mptp::spec::{NumOrObj, ObjEnvelope, TrNumOrObj, TrTypedEnvelope};
+/// use abs_mptp::spec::{TrNumOrObj, TrTypedEnvelope};
 ///
-/// let num: NumOrObj<u16, &[u8]> = NumOrObj::Num(7);
-/// assert_eq!(num.as_num_or_obj().try_match_num().ok(), Some(7u16));
+/// struct Envelope {
+///     type_id_: u32,
+///     data_: &'static [u8],
+/// }
 ///
-/// let obj: NumOrObj<u16, &[u8]> = NumOrObj::Obj(ObjEnvelope::new(0x1234, &[0xC0]));
-/// assert_eq!(obj.as_num_or_obj().try_match_obj().ok().map(|e| e.type_id()), Some(0x1234));
+/// impl TrTypedEnvelope for Envelope {
+///     fn type_id(&self) -> u32 { self.type_id_ }
+///     fn data(&self) -> &[u8] { self.data_ }
+/// }
+///
+/// enum Value {
+///     Num(u16),
+///     Obj(Envelope),
+/// }
+///
+/// impl TrNumOrObj for Value {
+///     type NumType = u16;
+///     type ObjType = Envelope;
+///
+///     fn try_as_num(&self) -> Result<&u16, &Envelope> {
+///         match self {
+///             Value::Num(num) => Ok(num),
+///             Value::Obj(obj) => Err(obj),
+///         }
+///     }
+///
+///     fn try_as_obj(&self) -> Result<&Envelope, &u16> {
+///         match self {
+///             Value::Num(num) => Err(num),
+///             Value::Obj(obj) => Ok(obj),
+///         }
+///     }
+///
+///     fn try_match_num(self) -> Result<u16, Envelope> {
+///         match self {
+///             Value::Num(num) => Ok(num),
+///             Value::Obj(obj) => Err(obj),
+///         }
+///     }
+///
+///     fn try_match_obj(self) -> Result<Envelope, u16> {
+///         match self {
+///             Value::Num(num) => Err(num),
+///             Value::Obj(obj) => Ok(obj),
+///         }
+///     }
+/// }
+///
+/// let num = Value::Num(7);
+/// assert_eq!(num.try_match_num().ok(), Some(7u16));
+///
+/// let obj = Value::Obj(Envelope { type_id_: 0x1234, data_: &[0xC0] });
+/// assert_eq!(obj.try_match_obj().ok().map(|e| e.type_id()), Some(0x1234));
 /// ```
 ///
 /// The numeric-or-object representation of a header value. Simple standard-header values
@@ -428,9 +487,19 @@ pub trait TrNumOrObj {
 /// # Examples
 ///
 /// ```
-/// use abs_mptp::spec::{ObjEnvelope, TrTypedEnvelope};
+/// use abs_mptp::spec::TrTypedEnvelope;
 ///
-/// let envelope = ObjEnvelope::new(42, &[0x81, 0xA1, 0x78, 0x01][..]);
+/// struct Envelope {
+///     type_id_: u32,
+///     data_: &'static [u8],
+/// }
+///
+/// impl TrTypedEnvelope for Envelope {
+///     fn type_id(&self) -> u32 { self.type_id_ }
+///     fn data(&self) -> &[u8] { self.data_ }
+/// }
+///
+/// let envelope = Envelope { type_id_: 42, data_: &[0x81, 0xA1, 0x78, 0x01] };
 /// assert_eq!(envelope.type_id(), 42);
 /// assert_eq!(envelope.data(), &[0x81, 0xA1, 0x78, 0x01][..]);
 /// ```
