@@ -64,6 +64,10 @@
   已修复（2026-12-16，已关闭）。`mptp_smux::copy_::drain_to_end_async_` /
   `drain_to_eof_async_` 改用 `Demand::no_more_than(4096)`，并让 drain 真正搬走借出的段以推进
   消费量；新增小分块/小定长 drain 单元测试与 401 短路端到端用例。
+- [#10 mptp_smux: 复用 abs_buff::pipelining::PipeJoin 替代 copy_all_async_ 的重复搬运循环](https://github.com/ljsnogard/mptp_rpc/issues/10)：
+  已实现并关闭（2026-12-16）。`copy_all_async_` 改为 `PipeJoin` 适配层，保留 `CopyError`
+  错误映射、预取消检查与 `TrConsumerState` / `TrProducerState` 缺失回退；`copy_sized_async_`
+  保留限长实现。排空扩展拟议见 [buffex.rs#2](https://github.com/ljsnogard/buffex.rs/issues/2)。
 
 ---
 
