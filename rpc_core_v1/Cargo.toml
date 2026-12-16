@@ -54,6 +54,9 @@ cantok_rs = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 # 用例届时按当前后端分派入口，避免 feature 并集导致运行时与 crate 自己的判断不一致。
 compio = { version = "0.19.*", features = ["fs", "macros", "time", "net", "runtime"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "time"] }
+# 端到端真实连接测试在客户端策略所在 crate 装配服务端路由与认证中间件。
+# `mptp_serving` 对 `rpc_core_v1` 只有测试期 dev-dependency，Cargo 允许这种测试期双向依赖。
+mptp_serving = { path = "../mptp_serving" }
 
 # 真实多流连接使用本机同级的 `smux_v1`（`abs_smux` 契约的现成实现），socket 侧读写适配器用
 # `buffex_tokio_adapt`。两者只在测试里出现——库本身仍然不选传输（见 `src/config_.rs`）。
