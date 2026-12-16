@@ -1595,18 +1595,16 @@ impl<M> ClientPolicy<M> {
 
     /// 为一次操作位置构造 cookie 请求目标。
     ///
-    /// 没有 authority 且未配置默认 host 时返回 `None`（不猜 host）；非法 target 也返回
-    /// `None`，不影响 RPC 本身继续执行。
+    /// 当前 MPTP 的 `location` 是资源路径，不是 RFC 3986 request target：这里只把
+    /// `location` 当作 canonical path 处理（见 [`mptp_wire::path::normalize_path`]），
+    /// host 只来自 [`cookie_default_host`](Self::cookie_default_host) 或未来的显式连接
+    /// 字段，不会从 `location` 解析 authority。未配置默认 host（或 host 非法）时返回
+    /// `None`（不猜 host）；path 规范化不会失败，也不影响 RPC 本身继续执行。
     pub fn cookie_request_target(&self, location: &str) -> Option<CookieRequestTarget<Global>> {
-        let target = CookieRequestTarget::from_target(location, self.cookie_secure_, Global)
-            .ok()?;
-        if target.host_str().is_some() {
-            return Option::Some(target);
-        }
         let default_host = self.cookie_default_host_.as_deref()?;
         CookieRequestTarget::from_parts(
             Option::Some(default_host),
-            target.path_str(),
+            location,
             self.cookie_secure_,
             Global,
         )
@@ -1891,19 +1889,23 @@ mod tests_ {
         assert!(operation.extra_headers().is_none());
     }
 
-    /// 测试策略构建器共享 cookie jar、默认 host/secure 与目标构造。
-    /// Test that the policy builder shares the cookie jar and respects default host/secure
-    /// when building cookie request targets.
+    /// 测试策略构建器共享 cookie jar、默认 host/secure 与路径语义的 cookie 目标构造。
+    /// Test that the policy builder shares the cookie jar and builds cookie request
+    /// targets from path semantics with the default host and secure flag.
     ///
-    /// - 手段：用 `ClientPolicy::new` 装配 jar、默认 host 与 secure，再构造带/不带
-    ///   authority 的目标；无默认 host 时再构造一次。
-    /// - 判断：jar 是同一实例；带 authority 时直接采用 authority host；无 authority 时
-    ///   采用默认 host；都没有时返回 `None`。
+    /// - 手段：用 `ClientPolicy::new` 装配 jar、默认 host 与 secure，再构造普通路径、
+    ///   带 authority 形态的路径与含 dot-segment 的路径；无默认 host 时再构造一次；
+    ///   同时验证 `CookieRequestTarget::from_target` 的通用解析能力仍可用。
+    /// - 判断：jar 是同一实例；host 始终来自默认 host（不采用 authority 形态里的
+    ///   host）；path 经 canonical 规则规范化；无默认 host 时返回 `None`。
     ///
     /// - Means: build a policy with a shared jar, default host and secure flag, then build
-    ///   targets with and without authority; repeat without a default host.
-    /// - Verdict: the jar is the same instance; authority hosts win; path-only targets use
-    ///   the default host; with neither the target is `None`.
+    ///   targets for a plain path, an authority-shaped path and a dot-segment path; repeat
+    ///   without a default host; also check that `CookieRequestTarget::from_target` still
+    ///   provides the generic parser.
+    /// - Verdict: the jar is the same instance; the host always comes from the default host
+    ///   (never from an authority-shaped path); the path is canonicalized; without a default
+    ///   host the target is `None`.
     #[test]
     fn policy_cookie_targets_and_builder_() {
         let jar = Arc::new(InMemCookiesJar::new(Global));
@@ -1915,24 +1917,40 @@ mod tests_ {
         assert_eq!(policy.cookie_default_host(), Some("api.example.com"));
         assert!(policy.cookie_secure());
 
-        let authority = policy
-            .cookie_request_target("//other.example.com/api/v1")
-            .expect("带 authority 应能构造目标");
-        assert_eq!(authority.host_str(), Some("other.example.com"));
-        assert_eq!(authority.path_str(), "/api/v1");
-        assert!(authority.is_secure());
-
         let path_only = policy
             .cookie_request_target("/api/v1")
             .expect("有默认 host 应能构造目标");
         assert_eq!(path_only.host_str(), Some("api.example.com"));
         assert_eq!(path_only.path_str(), "/api/v1");
 
+        let authority_shaped = policy
+            .cookie_request_target("//other.example.com/api/v1")
+            .expect("路径形态仍应能构造目标");
+        assert_eq!(authority_shaped.host_str(), Some("api.example.com"));
+        assert_eq!(
+            authority_shaped.path_str(),
+            "/other.example.com/api/v1"
+        );
+
+        let dot_segments = policy
+            .cookie_request_target("/api//x/../v1/")
+            .expect("dot-segment 路径应能构造目标");
+        assert_eq!(dot_segments.host_str(), Some("api.example.com"));
+        assert_eq!(dot_segments.path_str(), "/api/v1/");
+        assert!(dot_segments.is_secure());
+
         assert!(ClientPolicy::new().cookie_request_target("/api/v1").is_none());
+        assert!(ClientPolicy::new()
+            .cookie_request_target("//other.example.com/api/v1")
+            .is_none());
 
         let policy_with_auth = policy.with_auth(NoCredentialManager);
         assert!(Arc::ptr_eq(policy_with_auth.cookie_jar(), &jar));
-        let _ = CookieRequestTarget::from_target("/api", false, Global);
+
+        let generic = CookieRequestTarget::from_target("//other.example.com/api/v1", false, Global)
+            .expect("通用 request-target 解析能力仍可用");
+        assert_eq!(generic.host_str(), Some("other.example.com"));
+        assert_eq!(generic.path_str(), "/api/v1");
     }
 
     /// 测试默认无凭据管理器立即返回 `Unavailable` 且版本为 0。
