@@ -8,7 +8,6 @@ members = [
     "mptp_wire",
     "rpc_core_v1",
     # "rpc_svc_macro",
-    # "mptp_smux_v1_demo",
 ]
 
 [workspace.package]
