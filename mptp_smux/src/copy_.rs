@@ -251,7 +251,10 @@ where
     TyTok: TrCancellationToken,
 {
     let mut dropped = 0usize;
-    let demand = Demand::exactly(4096usize);
+    let demand = Demand::no_more_than(4096usize);
+    // 借出的段必须**真正搬走**才会推进消费量；只 `iter_slices()` 看一眼就 drop
+    // 会把同一段永远读回来（空转）。收尾时数据已经没人要，搬进栈上暂存再丢弃。
+    let mut sink = [core::mem::MaybeUninit::<u8>::uninit(); 4096usize];
     loop {
         if cancel.is_cancelled() {
             return Result::Err(ProtocolError::DrainBody {
@@ -263,12 +266,14 @@ where
             .may_cancel_with(cancel.child_token())
             .await;
         match some_of.into_inner() {
-            SomeLR::Left(segm) | SomeLR::Both(segm, _) => {
-                dropped += segm
-                    .iter_slices()
-                    .into_iter()
-                    .map(<[u8]>::len)
-                    .sum::<usize>();
+            SomeLR::Left(mut segm) | SomeLR::Both(mut segm, _) => {
+                while segm.least_count() > 0usize {
+                    let moved = segm.move_items_to(&mut sink[..]);
+                    if moved == 0usize {
+                        break;
+                    }
+                    dropped += moved;
+                }
             }
             SomeLR::Right(err) => {
                 if matches!(err.err_tag(), ReadErrTag::Closing) {
@@ -297,7 +302,7 @@ where
     use core::mem::MaybeUninit;
 
     let mut dropped = 0usize;
-    let demand = Demand::exactly(4096usize);
+    let demand = Demand::no_more_than(4096usize);
     // 借出的段必须**真正搬走**才会推进消费量；只 `iter_slices()` 看一眼就 drop
     // 会把同一段永远读回来（空转）。收尾时数据已经没人要，搬进栈上暂存再丢弃。
     let mut sink = [MaybeUninit::<u8>::uninit(); 4096usize];
@@ -400,5 +405,36 @@ mod tests_ {
             .expect("后缀搬运应当成功");
         assert_eq!(moved, 3usize);
         assert_eq!(&dst_buf[..3], &src_bytes);
+    }
+
+    /// 测试 drain 能读完小于 4096 字节的分块体与定长体，而不是因需求交集为空报错或提前结束。
+    /// Test that draining reads small chunked and sized bodies instead of failing or
+    /// stopping early because the narrowed demand is empty.
+    ///
+    /// - 手段：构造一个含 5 字节块的 `ChunkedReader` 与额度为 5 的 `LimitedReader`，分别调用
+    ///   `drain_to_end_async_`。
+    /// - 判断：两者都返回 `Ok(5)`；修复前前者报 `Unsatisfied`，后者因 `Exhausted` 提前返回 0。
+    ///
+    /// - Means: build a 5-byte-chunk `ChunkedReader` and a 5-byte `LimitedReader` and call
+    ///   `drain_to_end_async_` on each.
+    /// - Verdict: both return `Ok(5)`; before the fix the former returned `Unsatisfied` and
+    ///   the latter stopped early with `Exhausted` (0 bytes).
+    #[tokio::test]
+    async fn drain_reads_small_body_() {
+        let frame = [0u8, 5u8, b'h', b'e', b'l', b'l', b'o', 0u8, 0u8];
+        let mut chunked_src = abs_buff::SliceBuffRead::new(&frame[..]);
+        let mut chunked = mptp_wire::chunked::ChunkedReader::new(&mut chunked_src);
+        let dropped = drain_to_end_async_(&mut chunked, NonCancellableToken::new())
+            .await
+            .expect("小分块体应能读完");
+        assert_eq!(dropped, 5usize);
+
+        let sized_bytes = b"hello";
+        let mut sized_src = abs_buff::SliceBuffRead::new(&sized_bytes[..]);
+        let mut limited = mptp_wire::limited::LimitedReader::new(&mut sized_src, 5usize);
+        let dropped = drain_to_end_async_(&mut limited, NonCancellableToken::new())
+            .await
+            .expect("小定长体应能读完");
+        assert_eq!(dropped, 5usize);
     }
 }
