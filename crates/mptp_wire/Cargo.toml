@@ -13,16 +13,16 @@ readme = "README.md"
 #=== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
 # 序列化相关依赖 denco 家族
 #=== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
-abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0", features = [
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
     "type-id",
     # 前缀的每个值都走 denco 的 sans-io 状态机；`driver-buffex` 提供
     # 「一条完整消息」的异步驱动，本 crate 只在头表的动态分派处预喂首字节。
     "driver-buffex",
 ] }
-denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0", features = [
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
     "type-id",
 ] }
-mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev/v0.2.0" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 
 #=== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
 # MPTP 协议基础，可以 x_deps 导出 abs_buff, abs_cancel, abs_smux 等，勿额外依赖
@@ -30,7 +30,7 @@ mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git", branch = "dev
 abs_mptp = { path = "../abs_mptp" }
 
 # 头键 / location 的字符串一律由 `A: Allocator` 分配：`abs_str::String<A>`。
-abs_str = { git = "https://gitee.com/lino_snsalias/str_util_rs.git", default-features = false, features = [
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
     "str_alloc",
 ] }
 
@@ -39,7 +39,7 @@ thiserror = { version = "2.0.20", default-features = false }
 
 # InMemCookiesJar 的异步协作式读写锁：只依赖 core::task::Waker，不绑定运行时。
 # 等待队列默认使用 Global 分配器，与 cookie 数据自己的 allocator 解耦。
-atomic_sync = { git = "https://gitee.com/lino_snsalias/abs_sync.rs.git" }
+atomic_sync = { git = "https://github.com/ljsnogard/abs_sync.rs.git" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

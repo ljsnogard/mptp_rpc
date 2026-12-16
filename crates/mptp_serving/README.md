@@ -58,7 +58,7 @@ mptp_wire / abs_mptp / smux_v1
 - [`dev-notes/mptp-api-plan-20261112-1850.md`](../dev-notes/mptp-api-plan-20261112-1850.md)
 
 [`mptp_smux`]: ../mptp_smux
-[`matchit_route`]: https://gitee.com/lino_snsalias/matchit_route
+[`matchit_route`]: https://github.com/ljsnogard/str_util_rs
 [`Endpoint`]: crate::Endpoint
 [`EndpointMetadata`]: crate::EndpointMetadata
 [`TrEndpointHandler`]: crate::TrEndpointHandler
