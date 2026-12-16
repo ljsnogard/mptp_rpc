@@ -18,9 +18,9 @@ abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git" }
 # abs_art-facade = { path = "../../../abs_art/abs_art-facade" }
 
 # RPC body 编解码直接使用 denco 的异步抽象。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
 
 # body 的 ring 读写。RPC 层只提供字节源/汇，不在会话状态机上另开一条路径；错误体的
 # 小段字节也直接走段拷贝，不再经过 `abs_buff_stdio_adapt`。
@@ -51,7 +51,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi
 
 # 真实多流连接使用本机同级的 `smux_v1`（`abs_smux` 契约的现成实现），socket 侧读写适配器用
 # `buffex_tokio_adapt`。两者只在测试里出现——库本身仍然不选传输（见 `src/config_.rs`）。
-smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "25220ce2cd4e5733a4226b44dd299a88c159ef16", default-features = false }
+smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "1fa3e582c6c10ac5efdf12c347cdccbe2bf52114", default-features = false }
 # `TrLocalScope`（把连接循环投到本线程本地队列上）在 `abs_art` 里；门面只转发运行时值，
 # 不转发这个 trait。
 abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }

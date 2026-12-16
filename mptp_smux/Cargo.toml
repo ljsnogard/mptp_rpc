@@ -22,9 +22,9 @@ abs_mptp = { path = "../abs_mptp" }
 # 三个 `denco` crate 一律取默认分支：squash 后的 `main`（9550d95）已包含
 # `feat/bump-alloc` 的全部内容，不必再钉在特性分支上。下游 manifest 也都不写
 # `branch`，否则 Cargo 会把同一份代码解析成两个 `abs_denco` source。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4", features = ["alloc-collections"] }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739", features = ["alloc-collections"] }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
 
 # 派生代码会直接引用 `abs_cancel` 与 `gen_mcf2`；两者都取 `cancel_rs` 这一份，
 # 与 `abs_buff` / `mp_denco` 的依赖来源一致，避免同名不同源的 trait 实例。

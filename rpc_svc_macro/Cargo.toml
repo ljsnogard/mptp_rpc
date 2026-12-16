@@ -22,10 +22,10 @@ syn = { version = "2", features = ["full", "visit", "visit-mut"] }
 [dev-dependencies]
 # 集成测试要真实编译生成代码，因此需要 core 运行时与它用到的 denco / 取消令牌。
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
 gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
 rpc_core_v1 = { path = "../rpc_core_v1", default-features = false }
 # 集成测试会实例化具体 router；实现已从 core 拆到本 crate。
 rpc_router_trie = { path = "../rpc_router_trie", default-features = false }

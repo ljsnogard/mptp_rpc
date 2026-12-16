@@ -25,14 +25,14 @@ abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev
 # 业务体序列化：`abs_denco` 是抽象层，`mp_denco` 是 MessagePack 实现，`denco_macro` 提供派生。
 # 前缀头表由 `mptp_smux::messaging` 拥有，本 crate 只派生自己的业务类型。
 # 派生代码还会直接引用 `abs_cancel` 与 `gen_mcf2`，因此两者也必须是本 crate 的直接依赖。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590441dae4b49b2b0822348b403c2587b4" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
 gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
-smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "25220ce2cd4e5733a4226b44dd299a88c159ef16", default-features = false }
+smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "1fa3e582c6c10ac5efdf12c347cdccbe2bf52114", default-features = false }
 mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
 
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
