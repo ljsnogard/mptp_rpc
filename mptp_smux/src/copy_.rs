@@ -13,9 +13,10 @@
 use alloc::string::ToString;
 
 use abs_buff::{
-    Demand, TrBuffRead, TrBuffWrite,
+    Demand, TrBuffRead, TrBuffTryRead, TrBuffTryWrite, TrBuffWrite,
     buffer::{TrConsumerState, TrProducerState, TrSegmMut, TrSegmRef, TrSegmView},
-    error::{ReadErrTag, TrTaggedError},
+    error::{ReadErrTag, TrTaggedError, WriteErrTag},
+    pipelining::{PipeJoin, PipeJoinIoResult},
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use anylr::{SomeOf, some_of::SomeLR};
@@ -62,6 +63,107 @@ fn pick_left_<L, R>(value: SomeOf<L, R>) -> Result<L, R> {
     match value.into_inner() {
         SomeLR::Left(left) | SomeLR::Both(left, _) => Result::Ok(left),
         SomeLR::Right(right) => Result::Err(right),
+    }
+}
+
+/// 为没有报告 [`TrConsumerState`] 的源提供「可读、未关闭」的默认状态。
+///
+/// `TrConsumerState` 的默认实现返回 `None`；[`PipeJoin`] 会把它当成「已排空」直接
+/// 结束。旧搬运循环不依赖状态、一直读到 `Closing`，因此这里在状态缺失时补一个可继续
+/// 的状态，保持两者语义一致。
+struct StatefulRead_<'a, R> {
+    /// 被包装的读端。
+    inner_: &'a mut R,
+}
+
+impl<R> TrBuffTryRead<u8> for StatefulRead_<'_, R>
+where
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    type SegmRef<'f>
+        = <R as TrBuffTryRead<u8>>::SegmRef<'f>
+    where
+        Self: 'f;
+
+    type Err = <R as TrBuffTryRead<u8>>::Err;
+
+    fn try_read<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
+        <R as TrBuffTryRead<u8>>::try_read(&mut *self.inner_, demand)
+    }
+}
+
+impl<R> TrBuffRead<u8> for StatefulRead_<'_, R>
+where
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    type ReadAsync<'f>
+        = <R as TrBuffRead<u8>>::ReadAsync<'f>
+    where
+        Self: 'f;
+
+    fn read_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::ReadAsync<'f> {
+        <R as TrBuffRead<u8>>::read_async(&mut *self.inner_, demand)
+    }
+}
+
+impl<R> TrConsumerState for StatefulRead_<'_, R>
+where
+    R: TrBuffRead<u8> + TrConsumerState,
+{
+    fn consumer_state(&self) -> Option<(usize, bool)> {
+        self.inner_
+            .consumer_state()
+            .or(Option::Some((1usize, false)))
+    }
+}
+
+/// 为没有报告 [`TrProducerState`] 的目标提供「可写、未关闭」的默认状态。
+///
+/// 与 [`StatefulRead_`] 对称；[`PipeJoin`] 在状态为 `None` 时会判为目标不可写，旧循环
+/// 则直接调用 `write_async`，这里补默认状态以保持一致。
+struct StatefulWrite_<'a, W> {
+    /// 被包装的写端。
+    inner_: &'a mut W,
+}
+
+impl<W> TrBuffTryWrite<u8> for StatefulWrite_<'_, W>
+where
+    W: TrBuffWrite<u8> + TrProducerState,
+{
+    type SegmMut<'f>
+        = <W as TrBuffTryWrite<u8>>::SegmMut<'f>
+    where
+        Self: 'f;
+
+    type Err = <W as TrBuffTryWrite<u8>>::Err;
+
+    fn try_write<'f>(&'f mut self, demand: &Demand<usize>) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
+        <W as TrBuffTryWrite<u8>>::try_write(&mut *self.inner_, demand)
+    }
+}
+
+impl<W> TrBuffWrite<u8> for StatefulWrite_<'_, W>
+where
+    W: TrBuffWrite<u8> + TrProducerState,
+{
+    type WriteAsync<'f>
+        = <W as TrBuffWrite<u8>>::WriteAsync<'f>
+    where
+        Self: 'f;
+
+    fn write_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::WriteAsync<'f> {
+        <W as TrBuffWrite<u8>>::write_async(&mut *self.inner_, demand)
+    }
+}
+
+impl<W> TrProducerState for StatefulWrite_<'_, W>
+where
+    W: TrBuffWrite<u8> + TrProducerState,
+{
+    fn producer_state(&self) -> Option<(usize, bool)> {
+        self.inner_
+            .producer_state()
+            .or(Option::Some((1usize, false)))
     }
 }
 
@@ -157,6 +259,9 @@ where
 }
 
 /// 把源里的字节原样搬到目标，直到源结束（`Closing`）；返回搬走的字节数。
+///
+/// 搬运内核复用 [`abs_buff::pipelining::PipeJoin`]；本函数只负责预取消检查、
+/// [`CopyError`] 错误映射，以及 `TrConsumerState` / `TrProducerState` 缺失时的状态回退。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(CopyAll, pub(crate), new(pub(crate)))]
 pub(crate) async fn copy_all_async_<'f, R, W, K>(
@@ -169,73 +274,54 @@ where
     W: TrBuffWrite<u8> + TrProducerState,
     K: TrCancellationToken,
 {
-    // 额度用不完：这条流没有长度声明，读到源结束为止。
-    let mut limited = LimitedWriter::new(dst, usize::MAX);
-    let mut total = 0usize;
-    loop {
-        if cancel.is_cancelled() {
-            return Result::Err(CopyError::Cancelled);
-        }
-        let demand = Demand::at_least(1usize);
-        let res = src
-            .read_async(&demand)
-            .may_cancel_with(cancel.child_token())
-            .await;
-        let segm = match pick_left_(res) {
-            Result::Ok(segm) => segm,
-            Result::Err(err) => {
-                if matches!(err.err_tag(), ReadErrTag::Closing) {
-                    return Result::Ok(total);
-                }
-                return Result::Err(CopyError::Read {
+    if cancel.is_cancelled() {
+        return Result::Err(CopyError::Cancelled);
+    }
+    // 复用 `abs_buff` 的读→写搬运内核；这里只负责 `CopyError` 映射与状态缺失回退。
+    let mut src = StatefulRead_ { inner_: src };
+    let mut dst = StatefulWrite_ { inner_: dst };
+    let outcome = {
+        let mut join = PipeJoin::new(&mut dst, &mut src);
+        join.pipe_async().may_cancel_with(cancel).await
+    };
+    match outcome {
+        PipeJoinIoResult::RxDrained(count) => Result::Ok(count),
+        PipeJoinIoResult::NoOps => Result::Ok(0usize),
+        PipeJoinIoResult::RxErr { count, err } => {
+            let tag = err.err_tag();
+            if matches!(tag, ReadErrTag::Closing) {
+                Result::Ok(count)
+            } else if matches!(tag, ReadErrTag::Cancelled) {
+                Result::Err(CopyError::Cancelled)
+            } else {
+                Result::Err(CopyError::Read {
                     detail: err.to_string(),
-                });
+                })
             }
-        };
-        let want = segm
-            .iter_slices()
-            .into_iter()
-            .map(<[u8]>::len)
-            .sum::<usize>();
-        if want == 0usize {
-            continue;
         }
-
-        let write_demand = Demand::no_more_than(want);
-        let wres = limited
-            .write_async(&write_demand)
-            .may_cancel_with(cancel.child_token())
-            .await;
-        let target = match pick_left_(wres) {
-            Result::Ok(target) => target,
-            Result::Err(err) => {
-                return Result::Err(CopyError::Write {
+        PipeJoinIoResult::TxErr { err, .. } => {
+            if matches!(err.err_tag(), WriteErrTag::Cancelled) {
+                Result::Err(CopyError::Cancelled)
+            } else {
+                Result::Err(CopyError::Write {
                     detail: err.to_string(),
-                });
+                })
             }
-        };
-        // 逐个连续片搬运：`move_items_to_segm` 只接受具体 `SegmMut`，而两端的
-        // 外层段都是 GAT 投影。目标段在块结束时 drop，写入量随之结算。
-        let moved = {
-            let mut source = segm;
-            let mut target = target;
-            let mut moved = 0usize;
-            while let Option::Some(mut src_child) = source.first_segm_ref() {
-                let Option::Some(mut dst_child) = target.first_segm_mut() else {
-                    break;
-                };
-                let step = src_child.move_items_to_segm(&mut dst_child);
-                if step == 0usize {
-                    break;
-                }
-                moved += step;
-            }
-            moved
-        };
-        if moved == 0usize {
-            return Result::Err(CopyError::EmptySegment);
         }
-        total += moved;
+        PipeJoinIoResult::TxBlocked(count) => {
+            // 目标在检查点已满/关闭；若源此刻也已排空，则旧循环会先读到 `Closing`
+            // 并成功返回，这里保持一致。其余情况仍按写失败处理。
+            if matches!(src.inner_.consumer_state(), Option::Some((0usize, true))) {
+                Result::Ok(count)
+            } else {
+                Result::Err(CopyError::Write {
+                    detail: alloc::format!("目标写端已关闭或不可写（已搬运 {count} 字节）"),
+                })
+            }
+        }
+        PipeJoinIoResult::SizeLimit(count) => Result::Err(CopyError::Write {
+            detail: alloc::format!("搬运长度达到上限（已搬运 {count} 字节）"),
+        }),
     }
 }
 
@@ -406,6 +492,157 @@ mod tests_ {
         assert_eq!(moved, 3usize);
         assert_eq!(&dst_buf[..3], &src_bytes);
     }
+
+    /// 目标恰好装满时 `copy_all_async_` 仍以源结束为准成功返回。
+    /// Test that `copy_all_async_` succeeds with a full destination when the source has
+    /// also ended.
+    ///
+    /// - 手段：源与目标各 3 字节，调用 `copy_all_async_`。
+    /// - 判断：返回 `Ok(3)`，目标内容与源一致。
+    ///
+    /// - Means: a 3-byte source and a 3-byte destination; call `copy_all_async_`.
+    /// - Verdict: it returns `Ok(3)` and the destination equals the source.
+    #[tokio::test]
+    async fn copy_all_exact_fit_() {
+        let src_bytes = [4u8, 5, 6];
+        let mut src = abs_buff::SliceBuffRead::new(&src_bytes[..]);
+        let mut dst_buf = [0u8; 3];
+        let mut dst = abs_buff::SliceBuffWrite::new(&mut dst_buf[..]);
+        let moved = copy_all_async_(&mut src, &mut dst, NonCancellableToken::new())
+            .await
+            .expect("恰好装满的目标也应成功");
+        assert_eq!(moved, 3usize);
+        assert_eq!(&dst_buf, &src_bytes);
+    }
+
+    /// 源与目标都没有报告 `TrConsumerState`/`TrProducerState` 时仍按旧行为搬完。
+    /// Test that sources and destinations without `TrConsumerState`/`TrProducerState`
+    /// still copy to the end like the old loop.
+    ///
+    /// - 手段：用默认状态实现（返回 `None`）的 `NoStateRead_` / `NoStateWrite_` 包装
+    ///   `SliceBuffRead` / `SliceBuffWrite`，调用 `copy_all_async_`。
+    /// - 判断：返回 `Ok(4)`，目标前 4 字节与源一致。
+    ///
+    /// - Means: wrap `SliceBuffRead`/`SliceBuffWrite` in `NoStateRead_`/`NoStateWrite_`
+    ///   whose state methods use the default `None`, then call `copy_all_async_`.
+    /// - Verdict: it returns `Ok(4)` and the first four destination bytes equal the source.
+    #[tokio::test]
+    async fn copy_all_handles_missing_state_() {
+        let src_bytes = [1u8, 2, 3, 4];
+        let mut src = NoStateRead_ {
+            inner_: abs_buff::SliceBuffRead::new(&src_bytes[..]),
+        };
+        let mut dst_buf = [0u8; 4];
+        let mut dst = NoStateWrite_ {
+            inner_: abs_buff::SliceBuffWrite::new(&mut dst_buf[..]),
+        };
+        let moved = copy_all_async_(&mut src, &mut dst, NonCancellableToken::new())
+            .await
+            .expect("状态缺失时仍应按源结束搬完");
+        assert_eq!(moved, 4usize);
+        assert_eq!(&dst_buf, &src_bytes);
+    }
+
+    /// 已取消的令牌在搬运开始前直接返回 `CopyError::Cancelled`。
+    /// Test that an already-cancelled token returns `CopyError::Cancelled` before copying.
+    ///
+    /// - 手段：用 `CancelledToken` 调用 `copy_all_async_`。
+    /// - 判断：返回 `Err(CopyError::Cancelled)`，目标保持为空。
+    ///
+    /// - Means: call `copy_all_async_` with a `CancelledToken`.
+    /// - Verdict: it returns `Err(CopyError::Cancelled)` and the destination stays empty.
+    #[tokio::test]
+    async fn copy_all_cancelled_before_start_() {
+        let src_bytes = [1u8, 2, 3];
+        let mut src = abs_buff::SliceBuffRead::new(&src_bytes[..]);
+        let mut dst_buf = [0u8; 8];
+        let mut dst = abs_buff::SliceBuffWrite::new(&mut dst_buf[..]);
+        let result = copy_all_async_(&mut src, &mut dst, abs_cancel::CancelledToken::new()).await;
+        assert!(matches!(result, Result::Err(CopyError::Cancelled)));
+        assert_eq!(dst_buf, [0u8; 8]);
+    }
+
+    /// 测试用包装：把 `SliceBuffRead` 的状态隐藏为默认 `None`。
+    struct NoStateRead_<'a> {
+        /// 被包装的读端。
+        inner_: abs_buff::SliceBuffRead<'a, u8>,
+    }
+
+    impl<'a> TrBuffTryRead<u8> for NoStateRead_<'a> {
+        type SegmRef<'f>
+            = <abs_buff::SliceBuffRead<'a, u8> as TrBuffTryRead<u8>>::SegmRef<'f>
+        where
+            Self: 'f;
+
+        type Err = <abs_buff::SliceBuffRead<'a, u8> as TrBuffTryRead<u8>>::Err;
+
+        fn try_read<'f>(
+            &'f mut self,
+            demand: &Demand<usize>,
+        ) -> SomeOf<Self::SegmRef<'f>, Self::Err> {
+            <abs_buff::SliceBuffRead<'a, u8> as TrBuffTryRead<u8>>::try_read(
+                &mut self.inner_,
+                demand,
+            )
+        }
+    }
+
+    impl<'a> TrBuffRead<u8> for NoStateRead_<'a> {
+        type ReadAsync<'f>
+            = <abs_buff::SliceBuffRead<'a, u8> as TrBuffRead<u8>>::ReadAsync<'f>
+        where
+            Self: 'f;
+
+        fn read_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::ReadAsync<'f> {
+            <abs_buff::SliceBuffRead<'a, u8> as TrBuffRead<u8>>::read_async(
+                &mut self.inner_,
+                demand,
+            )
+        }
+    }
+
+    impl TrConsumerState for NoStateRead_<'_> {}
+
+    /// 测试用包装：把 `SliceBuffWrite` 的状态隐藏为默认 `None`。
+    struct NoStateWrite_<'a> {
+        /// 被包装的写端。
+        inner_: abs_buff::SliceBuffWrite<'a, u8>,
+    }
+
+    impl<'a> TrBuffTryWrite<u8> for NoStateWrite_<'a> {
+        type SegmMut<'f>
+            = <abs_buff::SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::SegmMut<'f>
+        where
+            Self: 'f;
+
+        type Err = <abs_buff::SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::Err;
+
+        fn try_write<'f>(
+            &'f mut self,
+            demand: &Demand<usize>,
+        ) -> SomeOf<Self::SegmMut<'f>, Self::Err> {
+            <abs_buff::SliceBuffWrite<'a, u8> as TrBuffTryWrite<u8>>::try_write(
+                &mut self.inner_,
+                demand,
+            )
+        }
+    }
+
+    impl<'a> TrBuffWrite<u8> for NoStateWrite_<'a> {
+        type WriteAsync<'f>
+            = <abs_buff::SliceBuffWrite<'a, u8> as TrBuffWrite<u8>>::WriteAsync<'f>
+        where
+            Self: 'f;
+
+        fn write_async<'f>(&'f mut self, demand: &'f Demand<usize>) -> Self::WriteAsync<'f> {
+            <abs_buff::SliceBuffWrite<'a, u8> as TrBuffWrite<u8>>::write_async(
+                &mut self.inner_,
+                demand,
+            )
+        }
+    }
+
+    impl TrProducerState for NoStateWrite_<'_> {}
 
     /// 测试 drain 能读完小于 4096 字节的分块体与定长体，而不是因需求交集为空报错或提前结束。
     /// Test that draining reads small chunked and sized bodies instead of failing or
