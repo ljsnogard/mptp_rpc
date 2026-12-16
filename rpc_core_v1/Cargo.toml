@@ -18,9 +18,9 @@ abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git" }
 # abs_art-facade = { path = "../../../abs_art/abs_art-facade" }
 
 # RPC body 编解码直接使用 denco 的异步抽象。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 
 # body 的 ring 读写。RPC 层只提供字节源/汇，不在会话状态机上另开一条路径；错误体的
 # 小段字节也直接走段拷贝，不再经过 `abs_buff_stdio_adapt`。
