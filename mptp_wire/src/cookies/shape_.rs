@@ -423,6 +423,16 @@ impl<A: Allocator> fmt::Debug for CookieHeader<A> {
     }
 }
 
+/// `SetCookieDirective` 拆出后的内部部件。
+pub(crate) type SetCookieParts<A> = (
+    CookieKey<A>,
+    CookieValue<A>,
+    Option<String<A>>,
+    Option<String<A>>,
+    Option<u64>,
+    bool,
+);
+
 /// 响应中的一条 Set-Cookie 指令。
 ///
 /// 属性尚未与请求 host 结合。`Debug` 不输出 value 载荷。
@@ -524,16 +534,7 @@ impl<A: Allocator> SetCookieDirective<A> {
     }
 
     /// 拆出内部部件；供 jar 在不复制值的情况下接管指令。
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        CookieKey<A>,
-        CookieValue<A>,
-        Option<String<A>>,
-        Option<String<A>>,
-        Option<u64>,
-        bool,
-    ) {
+    pub(crate) fn into_parts(self) -> SetCookieParts<A> {
         (
             self.key_,
             self.value_,

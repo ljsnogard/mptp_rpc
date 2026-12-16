@@ -223,14 +223,13 @@ async fn jar_scope_secure_and_expiry_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取");
-    assert_eq!(cookies.into_iter().count(), 1usize);
+    assert_eq!(cookies.count(), 1usize);
 
     let cookies = jar
         .get_cookies_async(&secure_target, Duration::from_secs(60))
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .count();
     assert_eq!(cookies, 0usize);
 
@@ -253,7 +252,6 @@ async fn jar_scope_secure_and_expiry_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .filter_map(|cookie| cookie.key().as_text().map(|text| text.to_string()))
         .collect();
     assert_eq!(keys, alloc::vec!["dom".to_string()]);
@@ -264,7 +262,6 @@ async fn jar_scope_secure_and_expiry_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .count();
     assert_eq!(count, 0usize);
 
@@ -290,7 +287,6 @@ async fn jar_scope_secure_and_expiry_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .filter(|cookie| cookie.key().as_text() == Some("sec"))
         .count();
     assert_eq!(secure_count, 1usize);
@@ -299,7 +295,6 @@ async fn jar_scope_secure_and_expiry_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .filter(|cookie| cookie.key().as_text() == Some("sec"))
         .count();
     assert_eq!(insecure_count, 0usize);
@@ -366,7 +361,6 @@ async fn jar_domain_delete_and_prune_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .count();
     assert_eq!(count, 0usize);
 
@@ -385,7 +379,6 @@ async fn jar_domain_delete_and_prune_() {
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("应能读取")
-        .into_iter()
         .count();
     assert_eq!(count, 0usize);
     let pruned = jar
@@ -561,7 +554,6 @@ fn jar_concurrent_set_get_() {
             .may_cancel_with(NonCancellableToken::new()),
     )
     .expect("应能读取")
-    .into_iter()
     .count();
     assert_eq!(count, 160usize);
 }

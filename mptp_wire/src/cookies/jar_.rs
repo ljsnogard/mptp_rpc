@@ -696,7 +696,6 @@ mod tests_ {
             Err(CookieError::Lock(CoopRwLockError::Cancelled))
         ));
         drop(guard);
-        drop(session);
         jar.set_cookie_async(&target, Duration::ZERO, directive_("a"))
             .may_cancel_with(NonCancellableToken::new())
             .await
@@ -737,13 +736,11 @@ mod tests_ {
             Err(CookieError::Lock(CoopRwLockError::Cancelled))
         ));
         drop(guard);
-        drop(session);
         let count = jar
             .get_cookies_async(&target, Duration::ZERO)
             .may_cancel_with(NonCancellableToken::new())
             .await
             .expect("释放写锁后应可读取")
-            .into_iter()
             .count();
         assert_eq!(count, 1usize);
     }

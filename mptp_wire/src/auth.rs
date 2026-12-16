@@ -93,7 +93,7 @@ impl<A: Allocator> AuthChallenge<A> {
         AuthChallenge {
             error_: error.code(),
             realm_: None,
-            scopes_: scopes_,
+            scopes_,
             scheme_: None,
             login_location_: None,
         }

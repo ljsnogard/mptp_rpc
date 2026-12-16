@@ -58,8 +58,8 @@ impl<A: Allocator + Clone> CookieRequestTarget<A> {
         };
         let path_ = normalize_path(path, alloc);
         Ok(CookieRequestTarget {
-            host_: host_,
-            path_: path_,
+            host_,
+            path_,
             secure_: secure,
         })
     }
@@ -80,8 +80,8 @@ impl<A: Allocator + Clone> CookieRequestTarget<A> {
         };
         let path_ = normalize_path(uri.path(), alloc);
         Ok(CookieRequestTarget {
-            host_: host_,
-            path_: path_,
+            host_,
+            path_,
             secure_: secure,
         })
     }
