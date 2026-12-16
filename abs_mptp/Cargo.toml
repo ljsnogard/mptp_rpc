@@ -10,7 +10,7 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
-abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
 abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
 abs_smux = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "25220ce2cd4e5733a4226b44dd299a88c159ef16" }
 thiserror = "2.0.20"

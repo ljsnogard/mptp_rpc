@@ -11,7 +11,7 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
-abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
 # 协议层的形状全在这里：本 crate 只实现它规定的 trait，不重复定义协议。
 abs_mptp = { path = "../abs_mptp" }
 

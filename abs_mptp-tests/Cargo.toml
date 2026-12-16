@@ -14,8 +14,8 @@ license.workspace = true
 [dev-dependencies]
 # 被测对象与被它透传的缓冲层。`abs_mptp` 自身不带任何 `rt-*`，后端由本仓显式选（见下）。
 abs_mptp = { path = "../abs_mptp" }
-abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
-abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
 
 # **本仓就是「应用」**：后端由这里唯一决定，正是 `abs_mptp` 不该替使用者做的事。
 #

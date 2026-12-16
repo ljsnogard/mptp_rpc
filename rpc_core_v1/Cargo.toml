@@ -24,11 +24,11 @@ mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "5044e8590
 
 # body 的 ring 读写。RPC 层只提供字节源/汇，不在会话状态机上另开一条路径；错误体的
 # 小段字节也直接走段拷贝，不再经过 `abs_buff_stdio_adapt`。
-# abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+# abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
 
 # body 的「编码进 ring，读半边交给 send_req_body_async」需要 SPSC ring。buffex 是
 # `abs_buff` 的上层（ring / 链式缓冲），与本 workspace 共用同一份本地 `abs_buff`。
-buffex = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+buffex = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
 
 # 宏生成代码依赖的抽象服务端契约。本 crate 提供具体实现（`RpcCallCtx` / `RpcRouter`），
 # 但不把抽象契约定义在这里，避免宏展开与核心实现互相绑定。
@@ -55,7 +55,7 @@ smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "25220ce2
 # `TrLocalScope`（把连接循环投到本线程本地队列上）在 `abs_art` 里；门面只转发运行时值，
 # 不转发这个 trait。
 abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }
-buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
 anyhow = "1"
 # 集成测试自己写 step 函数时要直接用到取消令牌与生成宏；与主依赖同一个源。
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
