@@ -36,9 +36,12 @@
   框架、单一 `AttemptController`、认证挑战有限重试、singleflight、登录绕过、取消/预算、
   cookie jar 在操作层的接线与 `TrConfig::CookiesJar` 基线修复。
 - [#5 服务端路由与 request target authority 的衔接](https://github.com/ljsnogard/mptp_rpc/issues/5)：
-  待决（2026-12-16 发现）。`CookieRequestTarget` 已支持带 authority 的 request target
-  解析，但 `mptp_serving` 路由仍按 `location` 整串匹配；需要决定服务端是否按解析后的
-  path 路由，或明确 authority 不属于 location。关联：[`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)、
+  已定稿（2026-12-16，用户确认按推荐方案；待文档/测试收尾）。维持 `location` 为资源路径，
+  服务端路由不解析 RFC 3986 request target，也不为 authority 改动路由；`matchit_route`
+  保持纯 path router（[str_util_rs#1](https://github.com/ljsnogard/str_util_rs/issues/1)），
+  路径规范化由协议/请求入口统一定义，路由与 Cookie/Auth 共用。若未来协议扩展 authority，
+  在 `abs_mptp` / `mptp_wire` 的通用 request-target 层用 `nouri` 解析一次，不交给路由模式。
+  关联：[`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)、
   [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)。
 
 ---
