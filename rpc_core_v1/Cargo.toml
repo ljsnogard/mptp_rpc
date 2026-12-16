@@ -14,28 +14,28 @@ readme = "README.md"
 # **后端门面**：本 crate 只认 `abs_art_facade::Runtime`，不再直接依赖 `abs_art-bridge`。
 # 门面是全家族唯一决定「当前后端」的地方；下游点亮 `abs_art-facade/rt-tokio`，全图就都是
 # tokio，不需要逐层转发。
-abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git" }
+abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git", branch = "chore/github-deps-60cce846" }
 # abs_art-facade = { path = "../../../abs_art/abs_art-facade" }
 
 # RPC body 编解码直接使用 denco 的异步抽象。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
 
 # body 的 ring 读写。RPC 层只提供字节源/汇，不在会话状态机上另开一条路径；错误体的
 # 小段字节也直接走段拷贝，不再经过 `abs_buff_stdio_adapt`。
-# abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+# abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 
 # body 的「编码进 ring，读半边交给 send_req_body_async」需要 SPSC ring。buffex 是
 # `abs_buff` 的上层（ring / 链式缓冲），与本 workspace 共用同一份本地 `abs_buff`。
-buffex = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+buffex = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 
 # 宏生成代码依赖的抽象服务端契约。本 crate 提供具体实现（`RpcCallCtx` / `RpcRouter`），
 # 但不把抽象契约定义在这里，避免宏展开与核心实现互相绑定。
 abs_rpc_serv = { path = "../abs_rpc_serv" }
 mptp_smux = { path = "../mptp_smux" }
 # abs_smux = { path = "../../../abs_smux" }
-mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "chore/github-deps-f5201d1b" }
 
 # 同一 task 内 join「编码进 ring」与「从 ring 搬运」两条分支；不替使用者选运行时。
 futures = "0.3"
@@ -51,15 +51,15 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi
 
 # 真实多流连接使用本机同级的 `smux_v1`（`abs_smux` 契约的现成实现），socket 侧读写适配器用
 # `buffex_tokio_adapt`。两者只在测试里出现——库本身仍然不选传输（见 `src/config_.rs`）。
-smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "1fa3e582c6c10ac5efdf12c347cdccbe2bf52114", default-features = false }
+smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", branch = "chore/github-deps-c31bebe", default-features = false }
 # `TrLocalScope`（把连接循环投到本线程本地队列上）在 `abs_art` 里；门面只转发运行时值，
 # 不转发这个 trait。
-abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }
-buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+abs_art = { git = "https://github.com/ljsnogard/abs_art.git", branch = "chore/github-deps-60cce846" }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 anyhow = "1"
 # 集成测试自己写 step 函数时要直接用到取消令牌与生成宏；与主依赖同一个源。
-abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
-gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
 
 [features]
 # 缺省后端是 **tokio**：Phase 2 的真实多流测试走 `buffex_tokio_adapt` + `smux_v1` 的 tokio

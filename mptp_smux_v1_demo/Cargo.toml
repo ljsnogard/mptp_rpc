@@ -16,24 +16,24 @@ abs_mptp = { path = "../abs_mptp" }
 
 
 # 连接侧的读写适配器（环 ↔ socket）。
-buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 
-abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 # 读体时把段接口临时暴露成 `Read`（只搬原始字节，不参与序列化）。
-abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 
 # 业务体序列化：`abs_denco` 是抽象层，`mp_denco` 是 MessagePack 实现，`denco_macro` 提供派生。
 # 前缀头表由 `mptp_smux::messaging` 拥有，本 crate 只派生自己的业务类型。
 # 派生代码还会直接引用 `abs_cancel` 与 `gen_mcf2`，因此两者也必须是本 crate 的直接依赖。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
 
-abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
 abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
-smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "1fa3e582c6c10ac5efdf12c347cdccbe2bf52114", default-features = false }
-mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
+smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", branch = "chore/github-deps-c31bebe", default-features = false }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "chore/github-deps-f5201d1b" }
 
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 anyhow = "1"

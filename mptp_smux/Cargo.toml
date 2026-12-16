@@ -11,7 +11,7 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
-abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
 # 协议层的形状全在这里：本 crate 只实现它规定的 trait，不重复定义协议。
 abs_mptp = { path = "../abs_mptp" }
 
@@ -22,16 +22,16 @@ abs_mptp = { path = "../abs_mptp" }
 # 三个 `denco` crate 一律取默认分支：squash 后的 `main`（9550d95）已包含
 # `feat/bump-alloc` 的全部内容，不必再钉在特性分支上。下游 manifest 也都不写
 # `branch`，否则 Cargo 会把同一份代码解析成两个 `abs_denco` source。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739", features = ["alloc-collections"] }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe", features = ["alloc-collections"] }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
 
 # 派生代码会直接引用 `abs_cancel` 与 `gen_mcf2`；两者都取 `cancel_rs` 这一份，
 # 与 `abs_buff` / `mp_denco` 的依赖来源一致，避免同名不同源的 trait 实例。
-abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
-gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
 
-mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "chore/github-deps-f5201d1b" }
 
 thiserror = "2.0.20"
 # 顶层 `Router` 的 interface 列表用类型级 TList，不再按元组长度展开宏。

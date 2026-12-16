@@ -16,20 +16,20 @@ mptp_smux = { path = "../mptp_smux" }
 abs_mptp = { path = "../abs_mptp" }
 
 # UDS + smux_v1。
-smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", rev = "1fa3e582c6c10ac5efdf12c347cdccbe2bf52114", default-features = false }
-buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
-abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }
+smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", branch = "chore/github-deps-c31bebe", default-features = false }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
+abs_art = { git = "https://github.com/ljsnogard/abs_art.git", branch = "chore/github-deps-60cce846" }
 
 # body 编解码：与 mptp_smux_v1_demo 同一套 denco / MessagePack 基础设施。
-abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
-abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", rev = "eb908224ac14b16baae5bac3d048908f1c257fcc" }
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", rev = "9bcb7a818e29a19d0c69aed351bde8d4ccfec739" }
-abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
-gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
+abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git", branch = "chore/github-deps-bc22a12d" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "chore/github-deps-5694eafe" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git", branch = "chore/github-deps-42f472ac" }
 abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
-mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "chore/github-deps-f5201d1b" }
 
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 anyhow = "1"
