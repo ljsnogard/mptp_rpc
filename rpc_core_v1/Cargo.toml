@@ -44,6 +44,9 @@ mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2
 # async-await 特性，保持 no_std。
 futures = { version = "0.3", default-features = false }
 
+# AuthManager 的 singleflight 门闩：协作式异步读写锁，不绑定运行时。
+atomic_sync = { git = "https://gitee.com/lino_snsalias/abs_sync.rs.git" }
+
 [dev-dependencies]
 # Phase 0 删除了旧的协议 / 冒烟测试；这些依赖留给 Phase 2 的真实多流集成测试。
 # 用例届时按当前后端分派入口，避免 feature 并集导致运行时与 crate 自己的判断不一致。

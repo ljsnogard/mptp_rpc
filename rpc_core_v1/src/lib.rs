@@ -38,6 +38,9 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+extern crate std;
+
 pub mod client;
 pub mod messaging;
 pub mod preludes;
