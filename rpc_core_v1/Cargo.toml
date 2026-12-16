@@ -46,6 +46,8 @@ futures = { version = "0.3", default-features = false }
 
 # AuthManager 的 singleflight 门闩：协作式异步读写锁，不绑定运行时。
 atomic_sync = { git = "https://gitee.com/lino_snsalias/abs_sync.rs.git" }
+# AuthManager 的 singleflight 通知源：一个进行中的登录对应一个取消源，等待者可取消地等待。
+cantok_rs = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 
 [dev-dependencies]
 # Phase 0 删除了旧的协议 / 冒烟测试；这些依赖留给 Phase 2 的真实多流集成测试。

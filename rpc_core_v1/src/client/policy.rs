@@ -27,13 +27,14 @@ use core::{
     time::Duration,
 };
 
-use abs_cancel::{TrCancellationToken, TrMayCancel};
+use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
 use abs_mptp::{
     auth::AuthChallengeError,
     client::{TrMptpClient, TrRoundtripSession},
     spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
 };
 use atomic_sync::rwlock::cooperative::{CoopRwLockError, CooperativeRwLockOwned};
+use cantok_rs::CancellationSource;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_smux::client::MptpClient;
 use mptp_wire::{
@@ -116,6 +117,11 @@ impl OperationCapabilities {
     /// 流式 / 带 suffix 操作：默认不可重放、不自动重试。
     pub const fn streaming_operation() -> Self {
         OperationCapabilities::new(false, false, true, true, true, false)
+    }
+
+    /// 登录 / 刷新凭据的 unary：绕过认证策略，避免重新认证递归。
+    pub const fn unary_login() -> Self {
+        OperationCapabilities::new(true, true, false, false, true, true)
     }
 
     /// 是否可重放。
@@ -759,6 +765,10 @@ pub trait TrCredentialManager: Send + Sync + 'static {
 }
 
 /// 凭据提供者：实际执行登录 / 刷新，并把新凭据写入共享存储（例如 cookie jar）。
+///
+/// 提供者发起的登录请求应使用 [`OperationCapabilities::unary_login`]（`bypass_auth`）或
+/// 独立的不带凭据管理器的策略，避免重新认证递归。登录响应中的 `Set-Cookie` 由同一策略化
+/// 入口消费到共享 jar，提供者不需要手动拼装凭据。
 pub trait TrCredentialProvider: Send + Sync + 'static {
     /// 执行一次登录 / 刷新。
     fn login_async<'f>(
@@ -785,17 +795,98 @@ impl TrCredentialManager for NoCredentialManager {
     }
 }
 
+/// 一次认证域的 singleflight 状态。
+struct AuthState_ {
+    /// 当前进行中的登录轮次与通知源。
+    in_flight_: Option<(u64, Arc<CancellationSource>)>,
+
+    /// 最近完成轮次的结果，供同一轮的等待者复用。
+    last_round_: Option<(u64, Result<(), CredentialError>)>,
+
+    /// 下一轮的序号。
+    next_round_: u64,
+}
+
+enum StateDecision_ {
+    /// 可以直接返回。
+    Done(Result<(), CredentialError>),
+
+    /// 等待进行中的轮次。
+    Wait(u64, Arc<CancellationSource>),
+
+    /// 由本调用发起新一轮登录。
+    BecomeLeader,
+}
+
+enum AcquireStep_ {
+    /// 流程结束。
+    Done(Result<(), CredentialError>),
+
+    /// 等待轮次通知后重试状态检查。
+    Wait(Arc<CancellationSource>),
+
+    /// 本调用是新一轮的 leader。
+    Lead(u64),
+}
+
+fn decide_auth_state_(
+    state: &AuthState_,
+    current_epoch: u64,
+    seen_epoch: u64,
+    waited_round: Option<u64>,
+) -> StateDecision_ {
+    if current_epoch > seen_epoch {
+        return StateDecision_::Done(Result::Ok(()));
+    }
+    if let Some(round) = waited_round
+        && let Some((last_round, result)) = &state.last_round_
+        && *last_round == round
+    {
+        return StateDecision_::Done(result.clone());
+    }
+    if let Some((flight_round, source)) = &state.in_flight_ {
+        return StateDecision_::Wait(*flight_round, Arc::clone(source));
+    }
+    StateDecision_::BecomeLeader
+}
+
+/// 等待进行中轮次的通知，同时响应调用方自己的取消令牌。
+async fn wait_for_source_<K>(
+    source: Arc<CancellationSource>,
+    cancel: &K,
+) -> Result<(), CredentialError>
+where
+    K: TrCancellationToken,
+{
+    let token = source.child_token();
+    let leader_fut = token.cancellation();
+    let cancel_token = cancel.child_token();
+    let cancel_fut = cancel_token.cancellation();
+    let mut leader_fut = core::pin::pin!(leader_fut);
+    let mut cancel_fut = core::pin::pin!(cancel_fut);
+    core::future::poll_fn(|cx| {
+        if core::future::Future::poll(cancel_fut.as_mut(), cx).is_ready() {
+            return core::task::Poll::Ready(Result::Err(CredentialError::Cancelled));
+        }
+        if core::future::Future::poll(leader_fut.as_mut(), cx).is_ready() {
+            return core::task::Poll::Ready(Result::Ok(()));
+        }
+        core::task::Poll::Pending
+    })
+    .await
+}
+
 /// 带 singleflight 与凭据版本的认证管理者。
 ///
-/// 同一认证域的并发获取通过协作式异步写锁串行化；拿到门闩后再次比较版本，若已有其他任务
-/// 完成登录则跳过。门闩是异步协作锁，等待可取消，且不阻塞运行时线程；它只在登录期间持有，
-/// 不保护 cookie 数据本身（cookie jar 有自己的读写锁）。
+/// 同一认证域的并发获取共用一个进行中的通知源：只创建一个登录任务，其余等待者等待该
+/// 通知源后又重新检查 epoch 与轮次结果。状态锁只在同步检查/更新时短暂持有，**不在持锁
+/// 期间 await**；等待通知或等待登录本身都不持锁，并可被调用方的取消令牌中止。
 pub struct AuthManager<P> {
     /// 凭据提供者。
     provider_: P,
 
-    /// 单飞门闩。
-    gate_: CooperativeRwLockOwned<()>,
+    /// singleflight 状态锁。
+    state_: CooperativeRwLockOwned<AuthState_>,
 
     /// 凭据版本。
     epoch_: AtomicU64,
@@ -806,7 +897,11 @@ impl<P> AuthManager<P> {
     pub fn new(provider: P) -> Self {
         AuthManager {
             provider_: provider,
-            gate_: CooperativeRwLockOwned::new_owned(()),
+            state_: CooperativeRwLockOwned::new_owned(AuthState_ {
+                in_flight_: Option::None,
+                last_round_: Option::None,
+                next_round_: 0u64,
+            }),
             epoch_: AtomicU64::new(0u64),
         }
     }
@@ -851,31 +946,76 @@ where
     P: TrCredentialProvider,
     K: TrCancellationToken,
 {
-    if manager.epoch_.load(Ordering::Acquire) > seen_epoch {
-        return Result::Ok(());
+    let mut waited_round: Option<u64> = None;
+    loop {
+        let step = {
+            let mut session = manager.state_.acquire_session();
+            let mut guard = session
+                .write_async()
+                .may_cancel_with(cancel.child_token())
+                .await
+                .map_err(|err| match err {
+                    CoopRwLockError::Cancelled => CredentialError::Cancelled,
+                    _ => CredentialError::Failed(String::from("auth state lock failed")),
+                })?;
+            let state = &mut *guard;
+            match decide_auth_state_(
+                state,
+                manager.epoch_.load(Ordering::Acquire),
+                seen_epoch,
+                waited_round,
+            ) {
+                StateDecision_::Done(result) => AcquireStep_::Done(result),
+                StateDecision_::Wait(round, source) => {
+                    waited_round = Option::Some(round);
+                    AcquireStep_::Wait(source)
+                }
+                StateDecision_::BecomeLeader => {
+                    let round = state.next_round_;
+                    state.next_round_ = state.next_round_.wrapping_add(1);
+                    let source = Arc::new(CancellationSource::new());
+                    state.in_flight_ = Option::Some((round, Arc::clone(&source)));
+                    AcquireStep_::Lead(round)
+                }
+            }
+        };
+        match step {
+            AcquireStep_::Done(result) => return result,
+            AcquireStep_::Wait(source) => {
+                wait_for_source_(source, &cancel).await?;
+            }
+            AcquireStep_::Lead(round) => {
+                let login_result = manager
+                    .provider_
+                    .login_async(request)
+                    .may_cancel_with(cancel.child_token())
+                    .await;
+                let cleanup_source = {
+                    let mut session = manager.state_.acquire_session();
+                    let mut guard = session
+                        .write_async()
+                        .may_cancel_with(NonCancellableToken::new())
+                        .await
+                        .map_err(|err| match err {
+                            CoopRwLockError::Cancelled => CredentialError::Cancelled,
+                            _ => CredentialError::Failed(String::from(
+                                "auth state cleanup failed",
+                            )),
+                        })?;
+                    let state = &mut *guard;
+                    if login_result.is_ok() {
+                        let _ = manager.epoch_.fetch_add(1u64, Ordering::AcqRel);
+                    }
+                    state.last_round_ = Option::Some((round, login_result.clone()));
+                    state.in_flight_.take().map(|(_, source)| source)
+                };
+                if let Option::Some(source) = cleanup_source {
+                    let _ = source.cancel();
+                }
+                return login_result;
+            }
+        }
     }
-    let mut session = manager.gate_.acquire_session();
-    let guard = session
-        .write_async()
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(|err| match err {
-            CoopRwLockError::Cancelled => CredentialError::Cancelled,
-            _ => CredentialError::Failed(String::from("singleflight gate failed")),
-        })?;
-    if manager.epoch_.load(Ordering::Acquire) > seen_epoch {
-        return Result::Ok(());
-    }
-    let result = manager
-        .provider_
-        .login_async(request)
-        .may_cancel_with(cancel.child_token())
-        .await;
-    if result.is_ok() {
-        let _ = manager.epoch_.fetch_add(1u64, Ordering::AcqRel);
-    }
-    drop(guard);
-    result
 }
 
 /// 尝试结果：RPC 结果 + 用于分类的观察。
@@ -1585,7 +1725,7 @@ mod tests_ {
         AttemptAction, AttemptObservation,
     };
     use crate::x_deps::abs_cancel::{
-        CancelledToken, NonCancellableToken, TrCancellationToken, TrMayCancel,
+        NonCancellableToken, TrCancellationToken, TrMayCancel,
     };
 
     fn challenge_(error: AuthChallengeError) -> AuthChallenge<Global> {
@@ -1914,37 +2054,54 @@ mod tests_ {
         assert_eq!(manager.epoch(), 2u64);
     }
 
-    /// 测试等待 singleflight 门闩时可被取消。
-    /// Test that waiting on the singleflight gate can be cancelled.
+    /// 测试等待进行中登录的通知源时可被取消，且不产生额外登录。
+    /// Test that waiting for the in-flight login notification can be cancelled without
+    /// starting an extra login.
     ///
-    /// - 手段：持有 `AuthManager` 的门闩写锁，再用已取消令牌调用 `acquire_async`。
-    /// - 判断：获取返回 `Cancelled`，没有调用提供者。
+    /// - 手段：让 leader 的登录延迟 50ms；另一个等待者用 10ms 后触发的取消源中止。
+    /// - 判断：leader 成功且 epoch 推进；等待者返回 `Cancelled`；提供者只被调用一次。
     ///
-    /// - Means: hold the `AuthManager` gate write lock, then call `acquire_async` with a
-    ///   cancelled token.
-    /// - Verdict: acquisition returns `Cancelled` without calling the provider.
+    /// - Means: make the leader's login take 50ms while a waiter is cancelled after 10ms.
+    /// - Verdict: the leader succeeds and advances the epoch; the waiter returns
+    ///   `Cancelled`; the provider is called once.
     #[tokio::test]
-    async fn auth_manager_gate_wait_can_be_cancelled_() {
+    async fn auth_manager_waiter_can_be_cancelled_() {
         let count = Arc::new(AtomicUsize::new(0usize));
         let manager = AuthManager::new(TestProvider {
             count_: Arc::clone(&count),
-            delay_: Duration::from_millis(1),
+            delay_: Duration::from_millis(50),
         });
-        let request =
-            CredentialRequest::new(AuthChallengeError::InvalidToken, None, &[], None, None);
-        let mut session = manager.gate_.acquire_session();
-        let guard = session
-            .write_async()
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("测试应能拿到门闩");
-        let result = manager
-            .acquire_async(&request, 0u64)
-            .may_cancel_with(CancelledToken::new())
-            .await;
-        assert_eq!(result, Err(CredentialError::Cancelled));
-        assert_eq!(count.load(Ordering::SeqCst), 0usize);
-        drop(guard);
+        let request = CredentialRequest::new(
+            AuthChallengeError::MissingToken,
+            Some("realm-a"),
+            &["read"],
+            Some("session"),
+            Some("/login"),
+        );
+        let cancel_source = cantok_rs::CancellationSource::new();
+        let cancel_token = cancel_source.child_token();
+
+        let leader = async {
+            manager
+                .acquire_async(&request, 0u64)
+                .may_cancel_with(NonCancellableToken::new())
+                .await
+        };
+        let waiter = async {
+            manager
+                .acquire_async(&request, 0u64)
+                .may_cancel_with(cancel_token)
+                .await
+        };
+        let canceller = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let _ = cancel_source.cancel();
+        };
+        let (leader_result, waiter_result, ()) = tokio::join!(leader, waiter, canceller);
+        leader_result.expect("leader 应成功");
+        assert_eq!(waiter_result, Err(CredentialError::Cancelled));
+        assert_eq!(count.load(Ordering::SeqCst), 1usize);
+        assert_eq!(manager.epoch(), 1u64);
     }
 
     /// 测试 `PolicyCallOutcome` 保留最终挑战与尝试次数。
