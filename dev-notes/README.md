@@ -15,7 +15,25 @@
 
 （新增 issue 时在此登记；关闭的保留编号并标注状态）
 
-- 暂无。
+- [#1 协议标准：MPTP 结构化 Cookie、AuthToken、AuthChallenge 与 401/403 语义](https://github.com/ljsnogard/mptp_rpc/issues/1)：
+  已定稿（2026-12-16，用户确认按推荐方案）。覆盖 cookie key/value 同构与命名空间隔离、
+  `Cookie` 聚合数组 / `Set-Cookie` 重复头、`Expiration` 相对寿命、AuthToken 标准 cookie key、
+  新增 `Auth_Challenge` 标准响应头、401/403 语义与 `abs_mptp` 标准 trait。
+  关联：[`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)、
+  [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)、
+  [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)。
+- [#2 InMemCookiesJar：host/path/Secure/过期匹配与异步协作锁](https://github.com/ljsnogard/mptp_rpc/issues/2)：
+  已定稿（2026-12-16，用户确认按推荐方案）。覆盖 nouri request target 解析与 host/path
+  规范化、域匹配与路径匹配、无 authority 时的 host 语义、Secure/显式 Cookie/响应状态策略、
+  `InMemCookiesJar` 的异步协作锁、快照、排序、容量与测试矩阵。
+- [#3 服务端认证/授权/挑战/响应收尾中间件与 pending response headers](https://github.com/ljsnogard/mptp_rpc/issues/3)：
+  已定稿（2026-12-16，用户确认按推荐方案）。覆盖 `RequireAuth` 元数据、`TrAuthVerifier`、
+  `AuthMiddleware`、401/403 短路、pending response headers、AuthToken 签发/注销/轮换 helper，
+  以及登录/登出不进入 `#[rpc]` 宏的边界。
+- [#4 客户端操作策略框架：AttemptController、结果分类与 AuthManager](https://github.com/ljsnogard/mptp_rpc/issues/4)：
+  已定稿（2026-12-16，用户确认按推荐方案；暂不改 `rpc_svc_macro`）。覆盖客户端操作层策略
+  框架、单一 `AttemptController`、认证挑战有限重试、singleflight、登录绕过、取消/预算、
+  cookie jar 在操作层的接线与 `TrConfig::CookiesJar` 基线修复。
 
 ---
 
