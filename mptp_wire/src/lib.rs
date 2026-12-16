@@ -61,6 +61,7 @@ pub mod auth;
 pub mod chunked;
 pub mod cookies;
 pub mod limited;
+pub mod path;
 pub mod read;
 
 pub use error_::MessagingError;
@@ -72,6 +73,7 @@ pub use cookies::{
     CookieValue, InMemCookiesJar, SetCookieDirective, StoredCookie,
 };
 pub use num_or_str_::U16OrStr;
+pub use path::normalize_path;
 pub use prefix::{
     ReadRequestPrefixInAsync, ReadRequestPrefixWithAsync, ReadResponsePrefixInAsync,
     ReadResponsePrefixWithAsync, RequestPrefix, ResponsePrefix, WriteRequestPrefixAsync,

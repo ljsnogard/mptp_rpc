@@ -30,7 +30,7 @@ use atomic_sync::rwlock::cooperative::CooperativeRwLockOwned;
 use gen_mcf2::gen_may_cancel_future;
 
 use super::{
-    request_target_::{default_path, domain_matches, is_ip_host, normalize_domain, normalize_path, path_matches},
+    request_target_::{default_path, domain_matches, is_ip_host, normalize_domain, path_matches},
     shape_::{
         CookieError, CookieHeader, CookieKey, CookieLimits, CookiePair, CookieValue,
         SetCookieDirective, StoredCookie, value_size_,
@@ -39,6 +39,7 @@ use super::{
 };
 use crate::{
     Headers,
+    path::normalize_path,
     x_deps::{
         abs_cancel::{TrCancellationToken, TrMayCancel},
         abs_cancel,

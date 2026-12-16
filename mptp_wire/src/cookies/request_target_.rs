@@ -2,7 +2,8 @@
 //!
 //! `nouri` 负责 RFC 3986 的 request target 解析；本模块补上 cookie 层明确要求的
 //! 规范化：host 的 ASCII 小写、percent-decoding、IP 文本规范化，path 的前导 `/` 与
-//! dot-segment 删除，以及 RFC 6265 的 domain-match / path-match / default-path。
+//! dot-segment 删除（canonical path 规则由 [`crate::path::normalize_path`] 统一定义），
+//! 以及 RFC 6265 的 domain-match / path-match / default-path。
 //! v1 不做 IDNA（非 ASCII host 会被拒绝），也不内置 Public Suffix List。
 //!
 //! # `request_target_`: request target parsing and cookie scope matching
@@ -26,6 +27,7 @@ use abs_mptp::{
 use abs_str::str_alloc::String;
 
 use super::shape_::CookieError;
+use crate::path::normalize_path;
 
 /// 一次请求目标解析并规范化后的 cookie 视图。
 ///
@@ -65,6 +67,9 @@ impl<A: Allocator + Clone> CookieRequestTarget<A> {
     }
 
     /// 解析 request target 字符串（可带 scheme / authority / path / query / fragment）。
+    ///
+    /// 这是通用的 request-target 解析能力；当前 MPTP 协议的 `location` 是资源路径，
+    /// 不承诺携带 authority（见 issue #5），也不表示路由必须接受 authority 形态。
     ///
     /// `secure` 由连接/传输层给出，不从 URI scheme 推导。
     pub fn from_target(target: &str, secure: bool, alloc: A) -> Result<Self, CookieError> {
@@ -149,38 +154,6 @@ pub fn normalize_domain<A: Allocator + Clone>(
         return Err(CookieError::InvalidHost);
     }
     normalize_host(trimmed, alloc)
-}
-
-/// 规范化 path：补前导 `/`、删除 dot-segment、保留末尾 `/`。
-///
-/// 不做 percent-decoding；重复斜杠按空 segment 丢弃（即折叠）。
-pub fn normalize_path<A: Allocator + Clone>(path: &str, alloc: A) -> String<A> {
-    let mut segments = Vec::<&str, A>::new_in(alloc.clone());
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                let _ = segments.pop();
-            }
-            other => segments.push(other),
-        }
-    }
-    let trailing = path.ends_with('/')
-        || path.ends_with("/.")
-        || path.ends_with("/..")
-        || path.is_empty();
-    let mut out = String::new_in(alloc);
-    out.push_str("/");
-    for (index, segment) in segments.iter().enumerate() {
-        if index > 0usize {
-            out.push_str("/");
-        }
-        out.push_str(segment);
-    }
-    if trailing && !segments.is_empty() {
-        out.push_str("/");
-    }
-    out
 }
 
 /// RFC 6265 §5.1.4 的 default-path。
@@ -355,25 +328,6 @@ mod tests_ {
         );
         assert!(normalize_host("例子.com", Global).is_err());
         assert!(normalize_host("[v1.fe80]", Global).is_err());
-    }
-
-    /// 测试 path 规范化补前导 `/`、删除 dot-segment 并保留末尾斜杠。
-    /// Test path normalization adds a leading slash, removes dot segments and preserves
-    /// the trailing slash.
-    ///
-    /// - 手段：对若干路径调用 `normalize_path`。
-    /// - 判断：`/a/../b` 变 `/b`，相对路径变 `/a/b`，`/a//b` 折叠为 `/a/b`，`/a/b/` 保留尾斜杠。
-    ///
-    /// - Means: call `normalize_path` on several inputs.
-    /// - Verdict: dot segments are removed, relative paths gain a leading slash, repeated
-    ///   slashes fold, and trailing slashes survive.
-    #[test]
-    fn normalize_path_cases_() {
-        assert_eq!(normalize_path("/a/../b", Global).as_str(), "/b");
-        assert_eq!(normalize_path("a/b", Global).as_str(), "/a/b");
-        assert_eq!(normalize_path("/a//b", Global).as_str(), "/a/b");
-        assert_eq!(normalize_path("/a/b/", Global).as_str(), "/a/b/");
-        assert_eq!(normalize_path("", Global).as_str(), "/");
     }
 
     /// 测试 domain-match 与 path-match 的边界语义。

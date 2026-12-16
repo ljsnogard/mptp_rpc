@@ -19,9 +19,10 @@ mod wire_;
 mod tests_;
 
 pub use jar_::InMemCookiesJar;
+pub use crate::path::normalize_path;
 pub use request_target_::{
     CookieRequestTarget, default_path, domain_matches, is_ip_host, normalize_domain,
-    normalize_host, normalize_path, path_matches,
+    normalize_host, path_matches,
 };
 pub use shape_::{
     AuthToken, CookieError, CookieHeader, CookieKey, CookieLimits, CookiePair, CookieValue,

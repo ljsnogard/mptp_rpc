@@ -8,6 +8,19 @@
 //! 连接作用域状态 `S`（每连接一份）由 router 以 `Arc<S>` 持有，匹配后经
 //! [`MptpContext::state`] 交给处理器 / 中间件（共享借用）。
 //!
+//! ## location 与路径规范化
+//!
+//! 路由只接收**资源路径**，不解析 RFC 3986 request target：`location` 中的
+//! scheme / authority / query / fragment 不会被识别，`//host/path`、
+//! `http://host/path` 等形态也不会被当作 `/path` 命中。路由模式里的
+//! `{id}` / `{*rest}` / `{{` / `}}` 是 `matchit_route` 的模式语言，不参与 URI 解析。
+//!
+//! 路径规范化（dot-segment、重复斜杠、percent-encoding、尾斜杠）由协议 / 请求入口
+//! 统一定义；[`super::serve_handler_`] 在请求入口调用
+//! [`mptp_wire::path::normalize_path`] 规范化一次，路由与 Cookie/Auth 共用同一份
+//! canonical path。本模块不自行定义另一套规范化规则，[`normalize_`] 只负责路由匹配时
+//! 忽略首尾 `/`。
+//!
 //! # `router_`: the layered router (P0)
 //!
 //! Each router owns a local table rooted at itself. Matching tries handler rules, then child
@@ -80,6 +93,11 @@ where
     A: Allocator,
 {
     /// 在「相对于本 router 根」的 `location` 上匹配。
+    ///
+    /// `location` 是资源路径，不是 RFC 3986 request target：路由不解析 scheme /
+    /// authority / query / fragment。匹配前只忽略首尾 `/`（路由表等价约定），不做
+    /// dot-segment、重复斜杠或 percent-encoding 规范化；这些属于请求入口的 canonical
+    /// path 规则。
     fn match_route<'f>(
         &'f self,
         method: AccessMethod,
@@ -560,7 +578,10 @@ fn strip_prefix_<'a>(prefix: &str, location: &'a str) -> Option<&'a str> {
     rest.strip_prefix('/')
 }
 
-/// 路径规范化：去掉首尾 `/`，与现有 `rpc_core_v1` 的约定一致。
+/// 路由匹配用的边界处理：去掉首尾 `/`，与现有 `rpc_core_v1` 的约定一致。
+///
+/// 这不是 canonical path 规范化：它不处理 dot-segment、重复斜杠或 percent-encoding，
+/// 路由模式与请求路径都不在这里做 URI 解析。
 fn normalize_(path: &str) -> &str {
     path.trim_matches('/')
 }
@@ -774,6 +795,82 @@ mod tests_ {
     fn normalize_trims_slashes_() {
         assert_eq!(normalize_("/feeds/"), "feeds");
         assert_eq!(normalize_("feeds"), "feeds");
+    }
+
+    /// 测试 canonical path 经路由边界处理后能命中已登记的路径模式。
+    /// Test that a canonical path matches a registered route pattern after the router's
+    /// boundary handling.
+    ///
+    /// - 手段：用 `mptp_wire::path::normalize_path` 规范化包含重复斜杠、dot-segment 与
+    ///   尾斜杠的 `/api//v1/../v1/`，再调用 `match_method_` 匹配 `api/v1`。
+    /// - 判断：规范化结果为 `/api/v1/`，且路由匹配返回 `Found`。
+    ///
+    /// - Means: canonicalize `/api//v1/../v1/` with `mptp_wire::path::normalize_path`,
+    ///   then match `api/v1` through `match_method_`.
+    /// - Verdict: the canonical path is `/api/v1/` and the route match returns `Found`.
+    #[test]
+    fn canonical_path_matches_route_() {
+        let mut trie = Trie::new();
+        trie.insert("api/v1", "endpoint").expect("登记规则");
+
+        let location = mptp_wire::path::normalize_path("/api//v1/../v1/", Global);
+        assert_eq!(location.as_str(), "/api/v1/");
+        let matched = match_method_(
+            &trie,
+            location.as_str(),
+            |_: &&'static str| Option::Some(&"endpoint"),
+            |_: &&'static str| MethodSet::VIEW,
+        );
+        assert!(
+            matches!(matched, Matched::Found { .. }),
+            "canonical path 应命中 api/v1"
+        );
+    }
+
+    /// 测试以 authority 形态给出的 location 不会按路径路由命中。
+    /// Test that an authority-shaped location does not match a path route.
+    ///
+    /// - 手段：登记 `api/v1`，分别用带 authority / scheme 的形态与纯路径调用
+    ///   `match_method_`。
+    /// - 判断：`//example.com/api/v1`、`http://example.com/api/v1` 与带 query 的
+    ///   authority 形态都返回 `Root`（不命中）；纯路径 `/api/v1` 仍命中。
+    ///
+    /// - Means: register `api/v1`, then call `match_method_` with authority/scheme
+    ///   forms and with the pure path.
+    /// - Verdict: `//example.com/api/v1`, `http://example.com/api/v1` and the
+    ///   authority form with a query all return `Root`; the pure path `/api/v1` matches.
+    #[test]
+    fn authority_shaped_location_does_not_match_() {
+        let mut trie = Trie::new();
+        trie.insert("api/v1", "endpoint").expect("登记规则");
+
+        for location in [
+            "//example.com/api/v1",
+            "http://example.com/api/v1",
+            "//example.com/api/v1?x=1",
+        ] {
+            let matched = match_method_(
+                &trie,
+                location,
+                |_: &&'static str| Option::Some(&"endpoint"),
+                |_: &&'static str| MethodSet::VIEW,
+            );
+            assert!(
+                matches!(matched, Matched::Root),
+                "authority 形态 {location} 不应被当作路径命中"
+            );
+        }
+
+        let pure = match_method_(
+            &trie,
+            "/api/v1",
+            |_: &&'static str| Option::Some(&"endpoint"),
+            |_: &&'static str| MethodSet::VIEW,
+        );
+        assert!(
+            matches!(pure, Matched::Found { .. }),
+            "纯路径 /api/v1 应正常命中"
+        );
     }
 
     /// 测试前缀剥离在完整路径段边界上工作。

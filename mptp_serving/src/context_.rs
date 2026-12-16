@@ -127,7 +127,10 @@ where
         self.bump_.clone()
     }
 
-    /// 本次请求的位置。
+    /// 本次请求的位置（canonical path）。
+    ///
+    /// 来自请求前缀的资源路径，由请求入口按协议统一规范化后交给路由与中间件；
+    /// MPTP 的 `location` 不是 RFC 3986 request target，不解析其中的 scheme / authority。
     pub fn location(&self) -> &str {
         self.location_
     }

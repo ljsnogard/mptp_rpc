@@ -133,7 +133,10 @@ where
         self.method_
     }
 
-    /// 本次请求的位置。
+    /// 本次请求的位置（资源路径）。
+    ///
+    /// 这是请求前缀带来的路径字符串；会话层不解析也不规范化它，MPTP 不把它解释为
+    /// RFC 3986 request target。
     pub fn location(&self) -> &str {
         &self.location_
     }
