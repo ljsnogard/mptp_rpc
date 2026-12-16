@@ -194,6 +194,9 @@ where
     /// 共享连接对象的分配器来自分配约定，而不是本 crate 的固定选择。
     type SharedConn = Shared<TyConn, TyAllocCfg::SharedConnAlloc>;
 
+    /// 默认 cookie jar：纯内存实现。自动携带/更新由 RPC 操作层策略持有实例。
+    type CookiesJar = mptp_wire::InMemCookiesJar;
+
     type RespPrefix<'a> = mptp_wire::ResponsePrefix<mptp_smux::DefaultBump>
     where
         Self: 'a;
