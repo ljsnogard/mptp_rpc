@@ -63,9 +63,9 @@ where
         request: &'f R,
         elapsed: Duration,
         cookie: Self::SetCookie,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), Self::Err>>
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), Self::Err>> + Send
     where
-        R: TrCookieRequest + ?Sized;
+        R: TrCookieRequest + Send + Sync + ?Sized;
 
     /// 取得匹配请求目标且未过期的 cookie 快照。
     ///
@@ -75,9 +75,9 @@ where
         &'f self,
         request: &'f R,
         elapsed: Duration,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<Self::Cookies, Self::Err>>
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<Self::Cookies, Self::Err>> + Send
     where
-        R: TrCookieRequest + ?Sized;
+        R: TrCookieRequest + Send + Sync + ?Sized;
 
     /// 删除与请求目标作用域匹配的全部 cookie，返回删除数量。
     ///
@@ -86,12 +86,12 @@ where
         &'f self,
         request: &'f R,
         elapsed: Duration,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, Self::Err>>
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, Self::Err>> + Send
     where
-        R: TrCookieRequest + ?Sized;
+        R: TrCookieRequest + Send + Sync + ?Sized;
 
     /// 清空 jar 中的全部 cookie，返回删除数量。
     fn clear_async<'f>(
         &'f self,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, Self::Err>>;
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, Self::Err>> + Send;
 }

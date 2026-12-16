@@ -14,9 +14,12 @@
 ///
 /// - [`AuthChallengeError::MissingToken`]：请求未带凭据；
 /// - [`AuthChallengeError::InvalidToken`]：token 过期、失效或被撤销；
-/// - [`AuthChallengeError::InsufficientScope`]：token 有效，但当前 scope 不足。
+/// - [`AuthChallengeError::InsufficientScope`]：token 有效，但当前 scope 不足；
+/// - [`AuthChallengeError::Unknown`]：对端给出了本端不认识的错误码。
 ///
 /// 前两者对应 401（请求未执行），后者对应 403；挑战中不得包含 token 或内部状态。
+/// 未知错误码由 [`AuthChallengeError::Unknown`] 保留，调用方不得把它当作可重试的
+/// 缺失/无效凭据。
 ///
 /// # Examples
 ///
@@ -25,6 +28,7 @@
 ///
 /// assert_eq!(AuthChallengeError::MissingToken.code(), 0);
 /// assert_eq!(AuthChallengeError::from_code(2), Some(AuthChallengeError::InsufficientScope));
+/// assert_eq!(AuthChallengeError::from_code(9), Some(AuthChallengeError::Unknown(9)));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthChallengeError {
@@ -36,6 +40,9 @@ pub enum AuthChallengeError {
 
     /// 凭据有效但权限 / scope 不足。
     InsufficientScope,
+
+    /// 对端给出了本端不认识的错误码；保留原始数值，默认不触发重试。
+    Unknown(u8),
 }
 
 impl AuthChallengeError {
@@ -47,6 +54,7 @@ impl AuthChallengeError {
             AuthChallengeError::MissingToken => 0u8,
             AuthChallengeError::InvalidToken => 1u8,
             AuthChallengeError::InsufficientScope => 2u8,
+            AuthChallengeError::Unknown(code) => code,
         }
     }
 
@@ -58,7 +66,7 @@ impl AuthChallengeError {
             0u8 => Some(AuthChallengeError::MissingToken),
             1u8 => Some(AuthChallengeError::InvalidToken),
             2u8 => Some(AuthChallengeError::InsufficientScope),
-            _ => None,
+            other => Some(AuthChallengeError::Unknown(other)),
         }
     }
 }
