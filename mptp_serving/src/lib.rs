@@ -48,6 +48,7 @@
 
 extern crate alloc;
 
+pub mod auth;
 mod bump_future_;
 mod context_;
 mod endpoint_;
@@ -74,6 +75,11 @@ pub type DefaultBump = bumplist_alloc::BumpListAlloc<
 /// future 而非 `Box<dyn Future>`，因此不带 `Send` / `'static` 擦除负担。
 pub use cantok_rs::CancellationToken as RequestCancel;
 pub use cantok_rs::{CancellationFuture, CancellationSource};
+pub use auth::{
+    AuthCredentialSource, AuthCredentials, AuthDecision, AuthExtraction, AuthIdentity,
+    AuthMiddleware, RequireAuth, SyncVerifier, TrAuthVerifier, clear_auth_token_cookie_header,
+    extract_credentials, issue_auth_token_cookie_header,
+};
 pub use context_::MptpContext;
 pub use endpoint_::Endpoint;
 pub use handler_::{HandlerFuture, TrEndpointHandler, box_future_};

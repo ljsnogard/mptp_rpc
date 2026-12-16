@@ -153,6 +153,22 @@ where
         self.session_.headers_mut()
     }
 
+    /// 挂起的回复头（只读）。
+    ///
+    /// 这些头会在任意回复前缀写出前合并（含 401/403 短路与框架兜底 500）：
+    /// `Set-Cookie` 追加，其余键只在前缀未包含该键时补充。
+    pub fn pending_headers(&self) -> &mptp_smux::Headers<BumpListAlloc> {
+        self.session_.pending_headers()
+    }
+
+    /// 挂起的回复头（可变）。
+    ///
+    /// 中间件可在业务 handler 执行前暂存挑战头或 `Set-Cookie`，即使随后短路成 401/403
+    /// 也会被写出。
+    pub fn pending_headers_mut(&mut self) -> &mut mptp_smux::Headers<BumpListAlloc> {
+        self.session_.pending_headers_mut()
+    }
+
     /// 本次请求是否已经写出回复前缀（即回复已经开始）。
     ///
     /// 供中间件 / 收尾逻辑判断「处理器是否真的回复了」：返回 `false` 说明还来得及写兜底
