@@ -52,7 +52,7 @@ use abs_mptp::spec::{
     StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
 };
 use abs_str::String;
-use denco_macro::{Decode, Encode};
+use denco_macro::{Decode, Encode, TrHasTypeId};
 
 use super::num_or_str_::U16OrStr;
 use crate::x_deps::{
@@ -453,6 +453,18 @@ impl<A: AllocatorClone> Headers<A> {
             map_: BTreeMap::new_in(alloc),
         }
     }
+
+    /// 返回本头表的分配器句柄副本。
+    ///
+    /// 供需要把别的对象重新分配到同一张头表时使用；它只克隆分配器句柄，不复制数据。
+    ///
+    /// The allocator handle of this header map, cloned; no data is copied.
+    pub fn allocator(&self) -> A
+    where
+        A: AllocatorClone,
+    {
+        self.map_.allocator().clone()
+    }
 }
 
 impl<A: AllocatorClone> Headers<A> {
@@ -827,7 +839,7 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
 /// ```
 ///
 /// A MessagePack byte stream tagged with a logical type identifier.
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone, Debug, Encode, Decode, TrHasTypeId)]
 pub struct ObjEnvelope<A>
 where
     A: Allocator,
@@ -931,10 +943,10 @@ const K_MP_MAP16: u8 = 0xde;
 /// map32 的首字节（后跟 4 字节大端 entry 数）。
 const K_MP_MAP32: u8 = 0xdf;
 /// `[type_id(u32), bin]` 的定长两元素数组：fixarray(2)。
-const K_MP_FIXARRAY2: u8 = 0x92;
+pub(crate) const K_MP_FIXARRAY2: u8 = 0x92;
 
 /// 该首字节是否开启一个 MessagePack 整数。
-const fn is_uint_tag_(tag: u8) -> bool {
+pub(crate) const fn is_uint_tag_(tag: u8) -> bool {
     matches!(tag, 0x00..=0x7f | 0xcc..=0xcf)
 }
 
