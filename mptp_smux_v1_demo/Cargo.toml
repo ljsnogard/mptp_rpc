@@ -16,24 +16,24 @@ abs_mptp = { path = "../abs_mptp" }
 
 
 # 连接侧的读写适配器（环 ↔ socket）。
-buffex_tokio_adapt = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 
-abs_buff = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 # 读体时把段接口临时暴露成 `Read`（只搬原始字节，不参与序列化）。
-abs_buff_stdio_adapt = { git = "https://gitee.com/lino_snsalias/buffex.rs.git" }
+abs_buff_stdio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 
 # 业务体序列化：`abs_denco` 是抽象层，`mp_denco` 是 MessagePack 实现，`denco_macro` 提供派生。
 # 前缀头表由 `mptp_smux::messaging` 拥有，本 crate 只派生自己的业务类型。
 # 派生代码还会直接引用 `abs_cancel` 与 `gen_mcf2`，因此两者也必须是本 crate 的直接依赖。
-abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
-gen_mcf2 = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 
-abs_cancel = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
-abs_mm = { git = "https://gitee.com/lino_snsalias/abs_mm.git", branch = "dev/0.3.0" }
-smux_v1 = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
-mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2.0" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
+smux_v1 = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-features = false }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
 
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 anyhow = "1"
