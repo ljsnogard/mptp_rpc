@@ -70,8 +70,8 @@ use crate::{
 
 /// 一个头键：数字形态是协议标准键，字符串形态由 [`Allocator`] 分配。
 ///
-/// 它等价于 [`U16OrStr<abs_str::String<A>>`]；保留这个名字是为了让 [`HeaderEntry`] 的键字段有强类型，
-/// 并保持原有调用点可读。
+/// 它等价于 [`U16OrStr<abs_str::String<A>>`]；保留这个名字是为了保持头键语义类型
+/// 与既有调用点可读。
 ///
 /// A header key: a numeric protocol key or a string allocated by `A`. It is the same type
 /// as [`U16OrStr<abs_str::String<A>>`].
@@ -325,73 +325,6 @@ impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
             HeaderVal::Obj(obj) => Result::Ok(obj),
             HeaderVal::Num(num) => Result::Err(num),
         }
-    }
-}
-
-/// 头表里的一条：**同时**能借成键与值。
-#[derive(Debug, PartialEq, Eq)]
-pub struct HeaderEntry<A: Allocator> {
-    /// 头键。
-    key_: HeaderKey<A>,
-
-    /// 头值。
-    val_: HeaderVal<A>,
-}
-
-impl<A: Allocator + Clone> Clone for HeaderEntry<A> {
-    fn clone(&self) -> Self {
-        HeaderEntry {
-            key_: self.key_.clone(),
-            val_: self.val_.clone(),
-        }
-    }
-}
-
-impl<A: Allocator> HeaderEntry<A> {
-    /// 由新键类型与值构造一条头。
-    pub const fn from_kv(key: HeaderKey<A>, val: HeaderVal<A>) -> Self {
-        HeaderEntry {
-            key_: key,
-            val_: val,
-        }
-    }
-
-    /// 本条头的键。
-    pub const fn key(&self) -> &HeaderKey<A> {
-        &self.key_
-    }
-
-    /// 本条头的值。
-    pub const fn value(&self) -> &HeaderVal<A> {
-        &self.val_
-    }
-
-    /// 由标准键与值构造一条头。
-    pub fn new(key: StdHeaderKey, val: HeaderVal<A>) -> Self {
-        HeaderEntry {
-            key_: HeaderKey::from(key),
-            val_: val,
-        }
-    }
-
-    /// 若键是数字形态，还原成 [`StdHeaderKey`]；字符串键返回 `None`。
-    pub fn key_std(&self) -> Option<StdHeaderKey> {
-        match self.key_.as_u16_or_str() {
-            U16OrStr::U16(code) => Option::Some(StdHeaderKey::new(*code)),
-            U16OrStr::Str(_) => Option::None,
-        }
-    }
-}
-
-impl<A: Allocator> Borrow<HeaderKey<A>> for HeaderEntry<A> {
-    fn borrow(&self) -> &HeaderKey<A> {
-        &self.key_
-    }
-}
-
-impl<A: Allocator> Borrow<HeaderVal<A>> for HeaderEntry<A> {
-    fn borrow(&self) -> &HeaderVal<A> {
-        &self.val_
     }
 }
 

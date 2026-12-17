@@ -65,7 +65,7 @@ pub mod path;
 pub mod read;
 
 pub use error_::MessagingError;
-pub use headers_::{HeaderEntry, HeaderKey, HeaderVal, Headers, ObjEnvelope};
+pub use headers_::{HeaderKey, HeaderVal, Headers, ObjEnvelope};
 pub use io_::ReadExactError;
 pub use auth::{AuthChallenge, AuthError};
 pub use cookies::{

@@ -1,12 +1,15 @@
-//! 协议无关的操作策略词汇与凭据管理。
+//! 旧协议无关操作策略词汇与凭据管理（保留给 #12 的 `rpc_core_v1::ClientPolicy`）。
 //!
-//! 这些类型从 `rpc_core_v1::client::policy` 抽出，供 `mptp_client` 与上层 RPC 共用；
-//! `AuthManager` 的共享通知源使用 `mm_ptr::Shared`，不使用 `Arc`。
+//! 这些类型从 `rpc_core_v1::client::policy` 抽出；新的插件子系统使用 [`crate::plugins`]
+//! 的独立契约，不再依赖本模块。本模块仅保留给 #12 替换 `ClientPolicy` 前的 `rpc_core_v1`
+//! 调用方；`AuthManager` 的共享通知源仍使用 `mm_ptr::Shared`，不使用 `Arc`。
 //!
-//! # `policy_`: protocol-level attempt policy vocabulary and credential management
+//! # `policy_`: legacy protocol-level attempt policy vocabulary for #12
 //!
-//! The types are shared by the pluggable MPTP client and upper layers. The auth manager
-//! uses `mm_ptr::Shared` instead of `alloc::sync::Arc` for its singleflight source.
+//! The new plugin subsystems use the independent contracts in [`crate::plugins`]. This
+//! module is retained only for `rpc_core_v1` callers of `ClientPolicy` until #12 replaces
+//! them. The auth manager uses `mm_ptr::Shared` instead of `alloc::sync::Arc` for its
+//! singleflight source.
 
 use alloc::{alloc::Global, string::String, vec::Vec};
 use core::{
@@ -889,91 +892,5 @@ where
                 return login_result;
             }
         }
-    }
-}
-
-/// 尝试策略插件：把结果分类与下一步动作合成一个子系统。
-///
-/// 客户端核心只负责按动作执行、检查预算与取消；具体「什么结果要重试 / 要不要取凭据 /
-/// 要不要放弃」由该子系统决定。
-pub trait TrMptpAttemptPolicyPlugin {
-    /// 把一次尝试观察分类。
-    fn classify(&self, observation: &AttemptObservation) -> OutcomeClass;
-
-    /// 根据分类与预算返回下一步动作。
-    fn decide(&self, class: &OutcomeClass, budget: &AttemptBudget) -> AttemptAction;
-}
-
-/// 默认尝试策略：复用 #4 的认证分类器与认证重试策略。
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AuthAttemptPolicyPlugin;
-
-impl TrMptpAttemptPolicyPlugin for AuthAttemptPolicyPlugin {
-    fn classify(&self, observation: &AttemptObservation) -> OutcomeClass {
-        TrOutcomeClassifier::classify(&AuthOutcomeClassifier, observation)
-    }
-
-    fn decide(&self, class: &OutcomeClass, budget: &AttemptBudget) -> AttemptAction {
-        TrAttemptPolicy::decide(&AuthRetryPolicy, class, budget)
-    }
-}
-
-impl<T> TrMptpAttemptPolicyPlugin for &T
-where
-    T: TrMptpAttemptPolicyPlugin + ?Sized,
-{
-    fn classify(&self, observation: &AttemptObservation) -> OutcomeClass {
-        (*self).classify(observation)
-    }
-
-    fn decide(&self, class: &OutcomeClass, budget: &AttemptBudget) -> AttemptAction {
-        (*self).decide(class, budget)
-    }
-}
-
-/// 操作期尝试控制器：持有不可变计划与尝试策略子系统视图。
-///
-/// 与 `rpc_core_v1` 旧控制器不同，这里只负责「分类 + 决策」；具体传播体与响应解码由
-/// `PluggableMptpClient` 的操作执行器负责。
-pub struct AttemptController<Ap> {
-    /// 操作计划。
-    plan_: AttemptPlan,
-
-    /// 尝试策略子系统视图。
-    policy_: Ap,
-}
-
-impl<Ap> AttemptController<Ap>
-where
-    Ap: TrMptpAttemptPolicyPlugin,
-{
-    /// 由计划与尝试策略视图构造。
-    pub const fn new(plan: AttemptPlan, policy: Ap) -> Self {
-        AttemptController {
-            plan_: plan,
-            policy_: policy,
-        }
-    }
-
-    /// 当前计划。
-    pub const fn plan(&self) -> &AttemptPlan {
-        &self.plan_
-    }
-
-    /// 分类并决定下一步动作。
-    pub fn decide(
-        &self,
-        observation: &AttemptObservation,
-        attempt_no: u32,
-        auth_retry_used: bool,
-    ) -> AttemptAction {
-        let class = self.policy_.classify(observation);
-        let budget = AttemptBudget::new(
-            attempt_no,
-            self.plan_.max_attempts(),
-            self.plan_.allow_auth_retry(),
-            auth_retry_used,
-        );
-        self.policy_.decide(&class, &budget)
     }
 }
