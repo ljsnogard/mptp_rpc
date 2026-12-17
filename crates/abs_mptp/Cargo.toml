@@ -10,5 +10,5 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
-abs_smux = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git" }
-nouri = { git = "https://gitee.com/lino_snsalias/str_util_rs.git" }
+abs_smux = { git = "https://github.com/ljsnogard/smux_v1.rs.git" }
+nouri = { git = "https://github.com/ljsnogard/str_util_rs.git" }

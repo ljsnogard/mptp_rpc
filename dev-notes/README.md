@@ -73,6 +73,10 @@
 
 本目录保留**与语言无关的 MPTP 协议综述**，以及围绕 RPC 框架重构的决策与计划记录：
 
+- [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：
+  **使用指南**（非设计决定）：从 `MptpClient::view` 的最小请求开始，逐层解释请求前缀、
+  头表、请求/回复体、结构化 `Cookie` / `Set-Cookie` 的线上字节与对端反应，直到
+  `InMemCookiesJar` / `ClientPolicy` 自动携带与更新 Cookie。
 - [`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)：通信格式（前缀、头表、
   定长 / 分块体、后缀流、会话顺序）与实现模型；
 - [`rpc-preludes-20261022-2110.md`](rpc-preludes-20261022-2110.md)：`rpc_core_v1::preludes`

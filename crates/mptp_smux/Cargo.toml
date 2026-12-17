@@ -16,12 +16,12 @@ readme = "README.md"
 # denco v0.2 删除了旧的 `TrArena` / `TrAllocSource`，解码器改为直接接受
 # `A: Allocator + Clone`；`BumpListAlloc` 本身就满足这对约束，因此**不再需要**
 # `bumplist_alloc` 的 `denco_arena` 特性（该特性只服务于已删除的旧 trait）。
-bumplist_alloc = { git = "https://gitee.com/lino_snsalias/bumplist_alloc.rs.git" }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
 
 # MPTP 前缀的线上格式已抽到 `mptp_wire`；本 crate 只保留 smux 绑定与会话驱动。
 # 下游仍可通过 `mptp_smux::messaging`（指向 `mptp_wire` 的别名）使用原有路径。
 mptp_wire = { path = "../mptp_wire" }
-mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2.0" }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
 
 [features]
 # 两端对等：同时编译客户端与服务端。
