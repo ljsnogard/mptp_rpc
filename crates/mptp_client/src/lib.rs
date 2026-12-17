@@ -28,6 +28,7 @@ extern crate alloc;
 extern crate std;
 
 mod client_;
+mod capture_;
 pub mod client_error_;
 pub mod clock_;
 pub mod cookies_;
