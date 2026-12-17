@@ -9,8 +9,16 @@
 //! policy plugins. Implementations may be inline, shared, weak, or remote proxies and are
 //! not required to share the manager's lifetime.
 
+mod attempt_;
 mod cookies_;
+mod credentials_;
 mod request_meta_;
 
+pub use attempt_::{
+    MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation,
+    MptpAuthAttemptPolicy, MptpOutcomeClass, NoAttemptPolicy,
+    TrMptpAttemptPolicyPlugin,
+};
 pub use cookies_::{MptpCookieTargetSpec, NoCookies, TrMptpCookiesPlugin};
+pub use credentials_::{NoCredentials, TrMptpCredentialsPlugin};
 pub use request_meta_::MptpRequestMeta;
