@@ -101,8 +101,7 @@ pub struct MptpPlugins<
     Cookies = NoCookies,
     Credentials = NoCredentials,
     AttemptPolicy = NoAttemptPolicy,
->
-where
+> where
     Cookies: TrMptpCookiesPlugin,
     Credentials: TrMptpCredentialsPlugin,
     AttemptPolicy: TrMptpAttemptPolicyPlugin,
@@ -136,8 +135,7 @@ impl Default for MptpPlugins<NoCookies, NoCredentials, NoAttemptPolicy> {
     }
 }
 
-impl<Cookies, Credentials, AttemptPolicy>
-    MptpPlugins<Cookies, Credentials, AttemptPolicy>
+impl<Cookies, Credentials, AttemptPolicy> MptpPlugins<Cookies, Credentials, AttemptPolicy>
 where
     Cookies: TrMptpCookiesPlugin,
     Credentials: TrMptpCredentialsPlugin,
@@ -218,11 +216,13 @@ mod tests_ {
     fn empty_manager_slots_are_harmless_() {
         let plugins = MptpPlugins::empty();
         let meta = MptpRequestMeta::new(AccessMethod::View, "/");
-        assert!(plugins
-            .cookies()
-            .cookie_target_spec(&meta)
-            .expect("NoCookies 永不失败")
-            .is_none());
+        assert!(
+            plugins
+                .cookies()
+                .cookie_target_spec(&meta)
+                .expect("NoCookies 永不失败")
+                .is_none()
+        );
         assert_eq!(plugins.credentials().epoch(), 0u64);
         let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
         assert_eq!(
@@ -268,9 +268,10 @@ mod tests_ {
         let view = OwnedManager.cookies();
         drop(OwnedManager);
         let meta = MptpRequestMeta::new(AccessMethod::View, "/");
-        assert!(view
-            .cookie_target_spec(&meta)
-            .expect("NoCookies 永不失败")
-            .is_none());
+        assert!(
+            view.cookie_target_spec(&meta)
+                .expect("NoCookies 永不失败")
+                .is_none()
+        );
     }
 }

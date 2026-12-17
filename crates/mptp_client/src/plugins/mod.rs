@@ -12,15 +12,16 @@
 mod attempt_;
 mod cookies_;
 mod credentials_;
+mod error_;
 mod manager_;
 mod request_meta_;
 
 pub use attempt_::{
-    MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation,
-    MptpAuthAttemptPolicy, MptpOutcomeClass, NoAttemptPolicy,
-    TrMptpAttemptPolicyPlugin,
+    MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation, MptpAuthAttemptPolicy,
+    MptpOutcomeClass, NoAttemptPolicy, TrMptpAttemptPolicyPlugin,
 };
-pub use cookies_::{MptpCookieTargetSpec, NoCookies, TrMptpCookiesPlugin};
+pub use cookies_::{MptpCookiePlugin, MptpCookieTargetSpec, NoCookies, TrMptpCookiesPlugin};
 pub use credentials_::{NoCredentials, TrMptpCredentialsPlugin};
+pub use error_::MptpPluginError;
 pub use manager_::{MptpPlugins, TrMptpPluginsManager};
 pub use request_meta_::MptpRequestMeta;
