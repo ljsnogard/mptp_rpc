@@ -21,7 +21,10 @@ pub use attempt_::{
     MptpOutcomeClass, NoAttemptPolicy, TrMptpAttemptPolicyPlugin,
 };
 pub use cookies_::{MptpCookiePlugin, MptpCookieTargetSpec, NoCookies, TrMptpCookiesPlugin};
-pub use credentials_::{NoCredentials, TrMptpCredentialsPlugin};
+pub use credentials_::{
+    MptpTokenCredentialsPlugin, NoCredentials, TrMptpCredentialProvider,
+    TrMptpCredentialsPlugin,
+};
 pub use error_::MptpPluginError;
 pub use manager_::{MptpPlugins, TrMptpPluginsManager};
 pub use request_meta_::MptpRequestMeta;

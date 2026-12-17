@@ -11,13 +11,13 @@
 //! It never contains tokens, passwords or internal storage ids.
 
 use alloc::{alloc::Global, vec::Vec};
-use core::{
-    alloc::Allocator,
-    fmt,
-};
+use core::{alloc::Allocator, fmt};
 
 use abs_denco::type_id::TrHasTypeId;
-use abs_mptp::auth::{AuthChallengeError, TrAuthChallenge};
+use abs_mptp::{
+    auth::{AuthChallengeError, TrAuthChallenge},
+    spec::{TrNumOrObj, TrTypedEnvelope},
+};
 use abs_str::str_alloc::String;
 use denco_macro::{Decode, Encode, TrHasTypeId};
 
@@ -76,7 +76,14 @@ impl<A: Allocator> fmt::Debug for AuthChallenge<A> {
         f.debug_struct("AuthChallenge")
             .field("error_code", &self.error_)
             .field("realm", &self.realm_.as_ref().map(String::as_str))
-            .field("scopes", &self.scopes_.iter().map(String::as_str).collect::<Vec<&str, Global>>())
+            .field(
+                "scopes",
+                &self
+                    .scopes_
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<&str, Global>>(),
+            )
             .field("scheme", &self.scheme_.as_ref().map(String::as_str))
             .field(
                 "login_location",
@@ -243,7 +250,10 @@ impl fmt::Display for AuthError {
                 write!(f, "期望对象形态的认证挑战，期望 type_id {expected:#x}")
             }
             AuthError::UnexpectedTypeId { expected, actual } => {
-                write!(f, "认证挑战 type_id 不匹配：期望 {expected:#x}，实际 {actual:#x}")
+                write!(
+                    f,
+                    "认证挑战 type_id 不匹配：期望 {expected:#x}，实际 {actual:#x}"
+                )
             }
         }
     }
@@ -298,16 +308,52 @@ pub fn auth_challenge_from_header_val_in<B: Allocator, A: Allocator + Clone>(
     val: &HeaderVal<B>,
     alloc: A,
 ) -> Result<AuthChallenge<A>, AuthError> {
+    auth_challenge_from_header_value_in(val, alloc)
+}
+
+/// 从任意 `TrNumOrObj` 头值解出认证挑战。
+///
+/// 头表实现的 `Val` 不一定等于具体 `HeaderVal`，但标准头表的对象值仍满足
+/// [`TrNumOrObj`]；本函数把该协议视图解析成目标 allocator 上的
+/// [`AuthChallenge`]。
+///
+/// Decode an authentication challenge from any `TrNumOrObj` header value. A header map's
+/// stored `Val` need not be the concrete `HeaderVal`, but standard object values still
+/// satisfy [`TrNumOrObj`]; this function decodes that protocol view into a challenge on
+/// the target allocator.
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::auth::AuthChallengeError;
+/// use std::alloc::Global;
+/// use mptp_wire::auth::{
+///     AuthChallenge, auth_challenge_from_header_value_in,
+///     auth_challenge_to_header_val,
+/// };
+///
+/// let challenge = AuthChallenge::new(AuthChallengeError::MissingToken, Global);
+/// let val = auth_challenge_to_header_val(&challenge, Global).expect("应能编码");
+/// let decoded = auth_challenge_from_header_value_in(&val, Global).expect("应能解码");
+/// assert_eq!(decoded.error(), AuthChallengeError::MissingToken);
+/// ```
+pub fn auth_challenge_from_header_value_in<V, A>(
+    val: &V,
+    alloc: A,
+) -> Result<AuthChallenge<A>, AuthError>
+where
+    V: TrNumOrObj,
+    A: Allocator + Clone,
+{
     let expected = <AuthChallenge<A> as TrHasTypeId>::TYPE_ID_32;
     let obj = val
-        .as_obj()
-        .ok_or(AuthError::NotObject { expected })?;
+        .try_as_obj()
+        .map_err(|_| AuthError::NotObject { expected })?;
     if obj.type_id() != expected {
         return Err(AuthError::UnexpectedTypeId {
             expected,
             actual: obj.type_id(),
         });
     }
-    decode_value_from_bytes_::<A, AuthChallenge<A>>(obj.data(), alloc)
-        .map_err(AuthError::Decode)
+    decode_value_from_bytes_::<A, AuthChallenge<A>>(obj.data(), alloc).map_err(AuthError::Decode)
 }
