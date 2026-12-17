@@ -624,8 +624,8 @@
   { /* jar Shared/Weak、默认 host String<A>、secure、时钟句柄 */ }
 
   impl<JarAlloc, A> MptpCookiePlugin<JarAlloc, A> {
-      pub fn new(/* 强 jar 句柄、时钟、默认 host、secure */) -> Self;
-      pub fn from_weak(/* 弱 jar 句柄、时钟、默认 host、secure */) -> Self;
+      pub fn new(/* 强 jar 句柄、时钟、插件 allocator、默认 host、secure */) -> Self;
+      pub fn from_weak(/* 弱 jar 句柄、时钟、插件 allocator、默认 host、secure */) -> Self;
   }
   ```
 
@@ -1720,6 +1720,7 @@ where
     pub fn new(
         jar: Shared<InMemCookiesJar<JarAlloc>, CoreAlloc>,
         clock: Shared<dyn TrMptpElapsedClock, CoreAlloc>,
+        alloc: A,
         default_host: Option<&str>,
         secure: bool,
     ) -> Self;
@@ -1727,6 +1728,7 @@ where
     pub fn from_weak(
         jar: Weak<InMemCookiesJar<JarAlloc>, CoreAlloc>,
         clock: Shared<dyn TrMptpElapsedClock, CoreAlloc>,
+        alloc: A,
         default_host: Option<&str>,
         secure: bool,
     ) -> Self;
