@@ -14,5 +14,7 @@
 mod cs_;
 pub mod content;
 
-pub use cs_::{BodyInfo, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix};
+pub use cs_::{
+    BodyInfo, RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix,
+};
 pub use content::TrMptpContRecv;
