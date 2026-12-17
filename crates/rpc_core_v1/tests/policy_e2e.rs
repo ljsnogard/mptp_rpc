@@ -3,14 +3,18 @@
 //! 测试在真实 tokio TCP socket 上装配 `smux_core` 连接、服务端 `MptpServlet` +
 //! `RadixRouter` + `AuthMiddleware` 与客户端 `MptpClient` + `ClientPolicy`，覆盖公共 /
 //! 受保护资源、401/403 挑战、pending response headers、cookie 自动携带与更新、认证重试、
-//! 预算、取消与 singleflight。
+//! 预算、取消与 singleflight；同时覆盖 `mptp_client::PluggableMptpClient` 新插件客户端的
+//! 标准路径（401 重试与旧会话释放、cookie 轮换/过期、suffix/流式、取消、预算与
+//! singleflight）。
 //!
 //! # `policy_e2e`: real-connection integration tests for client policy and server auth
 //!
 //! These tests wire a real tokio TCP + `smux_core` connection into a server `MptpServlet`
 //! (router + auth middleware) and a client `MptpClient` + `ClientPolicy`, covering public
 //! and protected resources, 401/403 challenges, pending headers, cookie attach/update,
-//! auth retry, budgets, cancellation and singleflight.
+//! auth retry, budgets, cancellation and singleflight. They also cover the standard
+//! `mptp_client::PluggableMptpClient` plugin path (401 retry and old-session release, cookie
+//! rotation/expiry, suffix/streaming, cancellation, budget and singleflight).
 
 #![feature(impl_trait_in_assoc_type)]
 
@@ -19,19 +23,20 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use abs_art_facade::TrLocalScope;
-use abs_art_mock_clock::ManualClock;
+use abs_art_mock_clock::{ManualClock, ManualClockApi};
 use buffex_tokio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
+use cantok_rs::CancellationSource;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
-    MptpAuthAttemptPolicy, MptpCookiePlugin, MptpElapsedClock, MptpPluginError, MptpPlugins,
-    MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
-    TrMptpCredentialProvider, TrMptpElapsedClock,
+    MptpAuthAttemptPolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
+    MptpPlugins, MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
+    TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock, TrMptpPluginsManager,
 };
 use mptp_serving::{
     AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware, Endpoint,
@@ -44,6 +49,7 @@ use mptp_smux::{
 };
 use mptp_wire::{
     Headers, RequestPrefix,
+    auth::{AuthChallenge, auth_challenge_to_header_val},
     cookies::{
         AuthToken, CookieKey, CookieRequestTarget, CookieValue, InMemCookiesJar,
         SetCookieDirective, set_cookie_directive_to_header_val,
@@ -126,6 +132,9 @@ struct TestState {
     /// `/login` handler 命中次数。
     login_hits_: AtomicUsize,
 
+    /// `/challenge-body` handler 命中次数。
+    challenge_hits_: AtomicUsize,
+
     /// 最近一次验证器看到的 token。
     last_token_: Mutex<Vec<u8>>,
 
@@ -146,6 +155,7 @@ impl TestState {
             public_hits_: AtomicUsize::new(0usize),
             protected_hits_: AtomicUsize::new(0usize),
             login_hits_: AtomicUsize::new(0usize),
+            challenge_hits_: AtomicUsize::new(0usize),
             last_token_: Mutex::new(Vec::new()),
             last_source_: Mutex::new(Option::None),
             last_location_: Mutex::new(String::new()),
@@ -254,6 +264,44 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let reply = std::format!("protected:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
+            Result::Ok(())
+        })
+    }
+}
+
+/// `/challenge-body` handler：总是返回带回复体与挑战头的 401。
+///
+/// 用于验证 401 回复体未读时，旧会话释放后服务端仍能接受重试的新会话。
+struct ChallengeBodyHandler_;
+
+impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+    ) -> HandlerFuture<'x>
+    where
+        'f: 'x,
+    {
+        let bump = ctx.bump_clone();
+        box_future_(bump, async move {
+            let _ = ctx
+                .state()
+                .challenge_hits_
+                .fetch_add(1usize, Ordering::SeqCst);
+            let _name: String = decode_body_async(ctx.session_mut()).await?;
+            let alloc = ctx.session().allocator();
+            let challenge = AuthChallenge::new(AuthChallengeError::MissingToken, alloc.clone());
+            let challenge_header =
+                auth_challenge_to_header_val(&challenge, alloc).map_err(|err| {
+                    ServeError::Target {
+                        detail: err.to_string(),
+                    }
+                })?;
+            let body = b"unread-401-body";
+            let mut builder = ctx.session_mut().response(Status::Unauthorized);
+            builder.header(StdHeaderKey::Auth_Challenge, challenge_header);
+            let mut reader = SliceBuffRead::new(&body[..]);
+            builder.sized_async(&mut reader, body.len()).await?;
             Result::Ok(())
         })
     }
@@ -409,6 +457,22 @@ fn build_router_(state: Arc<TestState>) -> TestRouter {
                 .with_metadata(require_read()),
         )
         .expect("绑定 rotate")
+        .bind_endpoint(Endpoint::new(
+            "challenge-body",
+            MethodSet::CALL,
+            Arc::new(ChallengeBodyHandler_),
+        ))
+        .expect("绑定 challenge-body")
+        .bind_endpoint(
+            Endpoint::new("stream-pull", MethodSet::PULL, Arc::new(FallbackHandler_))
+                .with_metadata(require_read()),
+        )
+        .expect("绑定 stream-pull")
+        .bind_endpoint(
+            Endpoint::new("stream-push", MethodSet::PUSH, Arc::new(FallbackHandler_))
+                .with_metadata(require_read()),
+        )
+        .expect("绑定 stream-push")
 }
 
 /// 一次带策略的 typed unary 调用辅助。
@@ -939,16 +1003,26 @@ async fn canonical_path_scenario_() {
     .await;
 }
 
-/// 原始 MPTP 登录提供者用的插件组合：共享 cookie jar，无凭据、无自动重试。
-type RawLoginPlugins = MptpPlugins<MptpCookiePlugin, NoCredentials, NoAttemptPolicy>;
+/// 仅挂 cookie 插件的客户端插件组合：共享 cookie jar，无凭据、无自动重试。
+type CookieOnlyPlugins = MptpPlugins<MptpCookiePlugin, NoCredentials, NoAttemptPolicy>;
 
-/// 原始 MPTP 登录提供者用的标准可插拔客户端。
-type RawLoginClient = PluggableMptpClient<TestClientCfg, RawLoginPlugins>;
+/// 仅挂 cookie 插件的标准可插拔客户端。
+type CookieOnlyClient = PluggableMptpClient<TestClientCfg, CookieOnlyPlugins>;
+
+/// 完整新插件组合：cookie + 单域 token credential + 默认认证尝试策略。
+type RawMainPlugins = MptpPlugins<
+    MptpCookiePlugin,
+    MptpTokenCredentialsPlugin<RawLoginProvider>,
+    MptpAuthAttemptPolicy,
+>;
+
+/// 完整新插件标准客户端。
+type RawMainClient = PluggableMptpClient<TestClientCfg, RawMainPlugins>;
 
 /// 原始 MPTP 登录提供者：通过同一连接上的另一个标准客户端调用 `/login`。
 struct RawLoginProvider {
     /// 登录用的可插拔客户端（共享 cookie jar，无 credential 管理器、无自动重试）。
-    client_: RawLoginClient,
+    client_: CookieOnlyClient,
 }
 
 impl TrMptpCredentialProvider for RawLoginProvider {
@@ -1003,6 +1077,135 @@ where
     }
 }
 
+/// 构造仅启用 cookie 插件的标准可插拔客户端。
+fn cookie_only_client_(
+    client: MptpClient<TestClientCfg>,
+    jar: Shared<InMemCookiesJar<Global>, CoreAlloc>,
+    clock: Shared<dyn TrMptpElapsedClock, CoreAlloc>,
+) -> CookieOnlyClient {
+    let plugins = MptpPlugins::new(
+        MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
+        NoCredentials,
+        NoAttemptPolicy,
+    );
+    PluggableMptpClient::new(client, plugins)
+}
+
+/// 构造完整的新插件客户端，并让登录 provider 使用共享 jar 的独立标准客户端。
+fn raw_main_client_(
+    client: MptpClient<TestClientCfg>,
+    login_client: MptpClient<TestClientCfg>,
+    jar: Shared<InMemCookiesJar<Global>, CoreAlloc>,
+    clock: Shared<dyn TrMptpElapsedClock, CoreAlloc>,
+) -> RawMainClient {
+    let login_client = cookie_only_client_(login_client, jar.clone(), clock.clone());
+    let provider = RawLoginProvider {
+        client_: login_client,
+    };
+    let plugins = MptpPlugins::new(
+        MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
+        MptpTokenCredentialsPlugin::new(provider, Global),
+        MptpAuthAttemptPolicy,
+    );
+    PluggableMptpClient::new(client, plugins)
+}
+
+/// 门控登录 provider：登录被调用时计数，并在释放前等待或响应取消。
+struct GatedRawLoginProvider {
+    /// 真正执行 `/login` 的 provider。
+    inner_: RawLoginProvider,
+
+    /// 登录调用计数。
+    started_: Shared<AtomicUsize, CoreAlloc>,
+
+    /// 为 `true` 时允许登录继续执行。
+    release_: Shared<AtomicBool, CoreAlloc>,
+}
+
+#[allow(clippy::needless_lifetimes)]
+#[gen_may_cancel_future(GatedRawLoginFuture, pub(crate), new(pub(crate)))]
+async fn gated_raw_login_future_<'f, K>(
+    provider: &'f GatedRawLoginProvider,
+    cancel: K,
+) -> Result<(), MptpPluginError<Global>>
+where
+    K: TrCancellationToken,
+{
+    provider.started_.fetch_add(1usize, Ordering::SeqCst);
+    while !provider.release_.load(Ordering::Acquire) {
+        if cancel.is_cancelled() {
+            return Result::Err(MptpPluginError::Cancelled);
+        }
+        tokio::task::yield_now().await;
+    }
+    raw_login_future_(&provider.inner_, cancel).await
+}
+
+impl TrMptpCredentialProvider for GatedRawLoginProvider {
+    type Error = MptpPluginError<Global>;
+
+    fn login_async<'f, C>(
+        &'f self,
+        _challenge: &'f C,
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), Self::Error>> + 'f
+    where
+        C: TrAuthChallenge + ?Sized,
+    {
+        GatedRawLoginFutureAsync::new(self)
+    }
+}
+
+/// 构造测试用请求前缀；`body` 非空时声明定长请求体。
+fn raw_prefix_(location: &'static str, method: AccessMethod, body: &[u8]) -> RequestPrefix<Global> {
+    let mut prefix = RequestPrefix::new_in(method, location, Global);
+    if !body.is_empty() {
+        prefix
+            .headers_mut(Global)
+            .set_num(StdHeaderKey::Body_Size, body.len() as u16);
+    }
+    prefix
+}
+
+/// 用标准客户端完成一次原始调用并返回回复前缀状态；不读取回复体。
+async fn raw_exchange_status_<P, R>(
+    client: &PluggableMptpClient<TestClientCfg, P>,
+    prefix: R,
+    body: &[u8],
+    suffix: Option<&[u8]>,
+) -> Status
+where
+    P: TrMptpPluginsManager,
+    R: TrRequestPrefix,
+{
+    let mut session = client
+        .request_roundtrip_async(prefix)
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .expect("应能建立会话");
+    if !body.is_empty() {
+        let mut body_reader = SliceBuffRead::new(body);
+        let _ = session
+            .send_req_body_async(&mut body_reader)
+            .may_cancel_with(NonCancellableToken::new())
+            .await
+            .expect("应能发送请求体");
+    }
+    if let Option::Some(suffix) = suffix {
+        let mut suffix_reader = SliceBuffRead::new(suffix);
+        let _ = session
+            .send_req_suffix_async(&mut suffix_reader)
+            .may_cancel_with(NonCancellableToken::new())
+            .await
+            .expect("应能发送请求后缀");
+    }
+    let response = session
+        .recv_resp_prefix_async()
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .expect("应能接收回复前缀");
+    TrResponsePrefix::status(&response)
+}
+
 /// 可重放的 `Call` 请求前缀包装：`Call` 默认不可重放，这里为幂等 `/protected` 显式声明。
 struct ReplayableCallPrefix_ {
     /// 实际前缀。
@@ -1034,67 +1237,336 @@ impl TrRequestPrefix for ReplayableCallPrefix_ {
     }
 }
 
+/// 构造显式声明为可重放的 `Call` 请求前缀包装。
+fn replayable_call_prefix_(location: &'static str, body: &[u8]) -> ReplayableCallPrefix_ {
+    ReplayableCallPrefix_ {
+        inner_: raw_prefix_(location, AccessMethod::Call, body),
+    }
+}
+
 /// 用标准可插拔客户端完成一次受保护调用：cookie 插件自动携带/更新 `Set-Cookie`，
 /// credential 插件观察 401 挑战并通过登录 provider 取凭据后重试一次。
 async fn raw_pluggable_client_scenario_() {
     let state = TestState::new_(false);
     let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
-    let jar_for_login = jar.clone();
-    let jar_for_main = jar;
     with_connection_(state, move |client, login_client, state| async move {
         let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
             Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
-        let login_plugins = MptpPlugins::new(
-            MptpCookiePlugin::new(
-                jar_for_login,
-                clock.clone(),
-                Global,
-                Option::Some("test.local"),
-                true,
-            ),
-            NoCredentials,
-            NoAttemptPolicy,
+        let main_client = raw_main_client_(client, login_client, jar, clock);
+        let body = [0xa1u8, b'x'];
+        let status = raw_exchange_status_(
+            &main_client,
+            replayable_call_prefix_("/protected", &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
+        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
+    })
+    .await;
+}
+
+/// 401 带回复体和挑战头时，客户端释放旧会话并重试；第二次 401 不再无限恢复。
+async fn raw_pluggable_challenge_body_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let main_client = raw_main_client_(client, login_client, jar, clock);
+        let body = [0xa1u8, b'x'];
+        let status = raw_exchange_status_(
+            &main_client,
+            replayable_call_prefix_("/challenge-body", &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized);
+        assert_eq!(state.challenge_hits_.load(Ordering::SeqCst), 2usize);
+        assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
+    })
+    .await;
+}
+
+/// 登录、成功响应轮换与后续请求携带新 token 的 cookie 更新链路。
+async fn raw_pluggable_cookie_rotation_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let login_client = cookie_only_client_(login_client, jar.clone(), clock.clone());
+        let main_client = cookie_only_client_(client, jar, clock);
+        let body = [0xa1u8, b'x'];
+        let status = raw_exchange_status_(
+            &login_client,
+            raw_prefix_("/login", AccessMethod::Call, &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/rotate", AccessMethod::Call, &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/protected", AccessMethod::Call, &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(
+            state.last_token_.lock().expect("测试锁未中毒").as_slice(),
+            b"token-2"
         );
-        let login_client = PluggableMptpClient::new(login_client, login_plugins);
-        let provider = RawLoginProvider {
-            client_: login_client,
+    })
+    .await;
+}
+
+/// 共享 ManualClock 下 cookie 在 Max-Age 前可携带、推进时钟后过期不再携带。
+async fn raw_pluggable_cookie_expiry_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let manual = ManualClock::new();
+    let elapsed: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+        Shared::new(MptpElapsedClock::new(manual.clone()), CoreAlloc);
+    {
+        let seed_plugin = MptpCookiePlugin::new(
+            jar.clone(),
+            elapsed.clone(),
+            Global,
+            Option::Some("test.local"),
+            true,
+        );
+        let target = CookieRequestTarget::from_parts(Option::Some("test.local"), "/", true, Global)
+            .expect("种子目标应合法");
+        let token = AuthToken::from_bytes(b"token-1", Global).expect("测试 token 应合法");
+        let header = issue_auth_token_cookie_header(
+            &token,
+            Option::Some("/"),
+            Expiration::MaxAge(Duration::from_secs(10)),
+            Global,
+        )
+        .expect("应能构造 Max-Age 认证 cookie");
+        let mut headers = Headers::new_in(Global);
+        headers.add(StdHeaderKey::Set_Cookie, header);
+        seed_plugin
+            .apply_set_cookie_async(&target, elapsed.elapsed(), &headers)
+            .may_cancel_with(NonCancellableToken::new())
+            .await
+            .expect("应能把种子 cookie 写入 jar");
+    }
+    with_connection_(state, move |client, _login_client, state| async move {
+        let main_client = cookie_only_client_(client, jar, elapsed);
+        let body = [0xa1u8, b'x'];
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/protected", AccessMethod::Call, &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "过期前应携带有效 cookie");
+        manual.advance_by(Duration::from_secs(11));
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/protected", AccessMethod::Call, &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized, "过期后不应再携带 cookie");
+        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
+    })
+    .await;
+}
+
+/// 认证恢复只在两次尝试内进行：第二次 401 后返回当前响应，不再继续登录。
+async fn raw_pluggable_retry_budget_scenario_() {
+    let state = TestState::new_(true);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let main_client = raw_main_client_(client, login_client, jar, clock);
+        let body = [0xa1u8, b'x'];
+        let status = raw_exchange_status_(
+            &main_client,
+            replayable_call_prefix_("/protected", &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized);
+        assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
+        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
+    })
+    .await;
+}
+
+/// 不可重放、已发 suffix 与 Pull/Push 流式调用收到 401 时都不触发认证恢复。
+async fn raw_pluggable_suffix_streaming_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let main_client = raw_main_client_(client, login_client, jar, clock);
+        let body = [0xa1u8, b'x'];
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/protected", AccessMethod::Call, &body),
+            &body,
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized);
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/protected", AccessMethod::Call, &[]),
+            &[],
+            Option::Some(b"chunk"),
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized);
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/stream-pull", AccessMethod::Pull, &[]),
+            &[],
+            Option::None,
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized);
+        let status = raw_exchange_status_(
+            &main_client,
+            raw_prefix_("/stream-push", AccessMethod::Push, &[]),
+            &[],
+            Option::Some(b"push-data"),
+        )
+        .await;
+        assert_eq!(status, Status::Unauthorized);
+        assert_eq!(state.login_hits_.load(Ordering::SeqCst), 0usize);
+    })
+    .await;
+}
+
+/// 两个并发受保护请求共享同一 credential 插件时，真实路径只触发一次登录。
+async fn raw_pluggable_singleflight_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let started = Shared::new(AtomicUsize::new(0usize), CoreAlloc);
+    let release = Shared::new(AtomicBool::new(false), CoreAlloc);
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let login_client = cookie_only_client_(login_client, jar.clone(), clock.clone());
+        let provider = GatedRawLoginProvider {
+            inner_: RawLoginProvider {
+                client_: login_client,
+            },
+            started_: started.clone(),
+            release_: release.clone(),
         };
-        let main_plugins = MptpPlugins::new(
-            MptpCookiePlugin::new(
-                jar_for_main,
-                clock,
-                Global,
-                Option::Some("test.local"),
-                true,
-            ),
+        let plugins = MptpPlugins::new(
+            MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
             MptpTokenCredentialsPlugin::new(provider, Global),
             MptpAuthAttemptPolicy,
         );
-        let main_client = PluggableMptpClient::new(client, main_plugins);
+        let main_client = PluggableMptpClient::new(client, plugins);
         let body = [0xa1u8, b'x'];
-        let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/protected", Global);
-        prefix
-            .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Size, body.len() as u16);
-        let mut session = main_client
-            .request_roundtrip_async(ReplayableCallPrefix_ { inner_: prefix })
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("应能建立受保护会话");
-        let mut body_reader = SliceBuffRead::new(&body[..]);
-        let _ = session
-            .send_req_body_async(&mut body_reader)
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("应能发送请求体");
-        let response = session
-            .recv_resp_prefix_async()
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("应能接收回复前缀");
-        assert_eq!(TrResponsePrefix::status(&response), Status::Ok);
+        let first = raw_exchange_status_(
+            &main_client,
+            replayable_call_prefix_("/protected", &body),
+            &body,
+            Option::None,
+        );
+        let second = raw_exchange_status_(
+            &main_client,
+            replayable_call_prefix_("/protected", &body),
+            &body,
+            Option::None,
+        );
+        let release_fut = async {
+            while started.load(Ordering::SeqCst) == 0usize {
+                tokio::task::yield_now().await;
+            }
+            tokio::task::yield_now().await;
+            release.store(true, Ordering::Release);
+        };
+        let (first, second, _) = tokio::join!(first, second, release_fut);
+        assert_eq!(first, Status::Ok);
+        assert_eq!(second, Status::Ok);
         assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
+        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 2usize);
+        assert_eq!(started.load(Ordering::SeqCst), 1usize);
+    })
+    .await;
+}
+
+/// acquire 等待期间取消时返回取消错误，而不是返回旧 401 或继续发送重试。
+async fn raw_pluggable_cancel_acquire_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let started = Shared::new(AtomicUsize::new(0usize), CoreAlloc);
+    let release = Shared::new(AtomicBool::new(false), CoreAlloc);
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let login_client = cookie_only_client_(login_client, jar.clone(), clock.clone());
+        let provider = GatedRawLoginProvider {
+            inner_: RawLoginProvider {
+                client_: login_client,
+            },
+            started_: started.clone(),
+            release_: release.clone(),
+        };
+        let plugins = MptpPlugins::new(
+            MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
+            MptpTokenCredentialsPlugin::new(provider, Global),
+            MptpAuthAttemptPolicy,
+        );
+        let main_client = PluggableMptpClient::new(client, plugins);
+        let body = [0xa1u8, b'x'];
+        let source = CancellationSource::new();
+        let call_fut = async {
+            let mut session = main_client
+                .request_roundtrip_async(replayable_call_prefix_("/protected", &body))
+                .may_cancel_with(source.child_token())
+                .await?;
+            let mut body_reader = SliceBuffRead::new(&body[..]);
+            let _ = session
+                .send_req_body_async(&mut body_reader)
+                .may_cancel_with(source.child_token())
+                .await?;
+            let _ = session
+                .recv_resp_prefix_async()
+                .may_cancel_with(source.child_token())
+                .await?;
+            Result::<(), MptpClientError<_>>::Ok(())
+        };
+        let cancel_fut = async {
+            while started.load(Ordering::SeqCst) == 0usize {
+                tokio::task::yield_now().await;
+            }
+            source.cancel();
+        };
+        let (result, _) = tokio::join!(call_fut, cancel_fut);
+        assert!(
+            matches!(result, Result::Err(MptpClientError::Cancelled)),
+            "取消应返回 Cancelled，实际 {result:?}"
+        );
+        assert_eq!(state.login_hits_.load(Ordering::SeqCst), 0usize);
+        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
     })
     .await;
 }
@@ -1117,6 +1589,122 @@ async fn raw_pluggable_client_scenario_() {
 #[test]
 fn policy_e2e_raw_pluggable_client_plugins_() {
     run_isolated_(raw_pluggable_client_scenario_);
+}
+
+/// 测试 401 带回复体且首次回复体未读时，标准客户端仍释放旧会话并重试一次。
+/// Test that the standard client releases the old session and retries once even when the
+/// first 401 response has an unread body.
+///
+/// - 手段：服务端 `/challenge-body` 每次返回带回复体与 MissingToken 挑战的 401；完整
+///   插件客户端发送可重放 `Call`，登录 provider 通过 `/login` 获取 cookie。
+/// - 判断：最终状态为 401，challenge handler 命中两次、登录一次，说明第一次未读回复体
+///   没有阻塞重试，第二次 401 不再继续恢复。
+///
+/// - Means: the server `/challenge-body` always returns a 401 with a body and a
+///   MissingToken challenge; the full plugin client sends a replayable `Call` and the login
+///   provider obtains a cookie through `/login`.
+/// - Verdict: the final status is 401, the challenge handler runs twice and login runs
+///   once, proving the unread first body does not block the retry and the second 401 does
+///   not recover again.
+#[test]
+fn policy_e2e_raw_pluggable_challenge_body_retry_() {
+    run_isolated_(raw_pluggable_challenge_body_scenario_);
+}
+
+/// 测试标准客户端在真实连接上应用登录与成功响应轮换的 `Set-Cookie`。
+/// Test that the standard client applies `Set-Cookie` from login and response rotation
+/// over a real connection.
+///
+/// - 手段：两个共享 jar 的 cookie-only 客户端依次调用 `/login`、`/rotate`、`/protected`。
+/// - 判断：三次均为 200，且最后一次验证器看到的是轮换后的 `token-2`。
+///
+/// - Means: two cookie-only clients sharing one jar call `/login`, `/rotate` and
+///   `/protected` in sequence.
+/// - Verdict: all three return 200 and the verifier sees the rotated `token-2` on the final
+///   request.
+#[test]
+fn policy_e2e_raw_pluggable_cookie_rotation_() {
+    run_isolated_(raw_pluggable_cookie_rotation_scenario_);
+}
+
+/// 测试标准客户端的共享 `ManualClock` 控制 cookie 的 Max-Age 过期。
+/// Test that the standard client's shared `ManualClock` controls Max-Age cookie expiry.
+///
+/// - 手段：向共享 jar 种入有效期 10 秒的 `token-1` 认证 cookie，在推进时钟前后各发一次
+///   `/protected`。
+/// - 判断：过期前返回 200 且受保护 handler 命中一次；推进 11 秒后返回 401。
+///
+/// - Means: seed a 10-second `token-1` auth cookie into the shared jar, then send
+///   `/protected` before and after advancing the clock.
+/// - Verdict: before expiry returns 200 with one protected handler hit; after 11 seconds it
+///   returns 401.
+#[test]
+fn policy_e2e_raw_pluggable_cookie_expiry_() {
+    run_isolated_(raw_pluggable_cookie_expiry_scenario_);
+}
+
+/// 测试标准客户端认证恢复最多重试一次：第二次 401 后直接返回当前响应。
+/// Test that standard-client authentication recovery retries at most once and returns the
+/// current response after a second 401.
+///
+/// - 手段：服务端验证器拒绝所有 cookie；完整插件客户端发送可重放 `/protected`。
+/// - 判断：最终状态为 401，登录一次，受保护 handler 零次。
+///
+/// - Means: the server verifier rejects every cookie; the full plugin client sends a
+///   replayable `/protected`.
+/// - Verdict: the final status is 401, login runs once, and the protected handler runs zero
+///   times.
+#[test]
+fn policy_e2e_raw_pluggable_retry_budget_() {
+    run_isolated_(raw_pluggable_retry_budget_scenario_);
+}
+
+/// 测试不可重放、已发 suffix 与 Pull/Push 流式请求在真实连接上都不自动重试。
+/// Test that non-replayable requests, requests with a started suffix, and Pull/Push
+/// streaming requests never auto-retry over a real connection.
+///
+/// - 手段：同一完整插件客户端依次发送不可重放 `Call`、带 suffix 的 `Call`、`Pull` 与带
+///   suffix 的 `Push` 到需要认证的路径。
+/// - 判断：四次都是 401，且登录零次。
+///
+/// - Means: the same full plugin client sends a non-replayable `Call`, a `Call` with a
+///   suffix, a `Pull`, and a `Push` with a suffix to authenticated paths.
+/// - Verdict: all four return 401 and login runs zero times.
+#[test]
+fn policy_e2e_raw_pluggable_suffix_streaming_() {
+    run_isolated_(raw_pluggable_suffix_streaming_scenario_);
+}
+
+/// 测试真实连接下两个并发请求共享同一 credential 插件时 singleflight 只登录一次。
+/// Test that two concurrent requests sharing one credential plugin log in only once through
+/// singleflight over a real connection.
+///
+/// - 手段：两个并发可重放 `/protected` 请求共享完整插件客户端，门控 provider 等待释放。
+/// - 判断：两者最终都 200，登录一次、受保护 handler 两次、provider 启动一次。
+///
+/// - Means: two concurrent replayable `/protected` requests share one full plugin client,
+///   with a gated provider waiting for release.
+/// - Verdict: both finish 200, login runs once, the protected handler runs twice, and the
+///   provider starts once.
+#[test]
+fn policy_e2e_raw_pluggable_singleflight_() {
+    run_isolated_(raw_pluggable_singleflight_scenario_);
+}
+
+/// 测试真实连接下 acquire 等待期间取消返回 `Cancelled`，且不再发送重试。
+/// Test that cancelling while acquire is waiting returns `Cancelled` over a real
+/// connection without sending a retry.
+///
+/// - 手段：门控 provider 进入 acquire 后，由并发任务取消请求的取消源。
+/// - 判断：请求返回 `MptpClientError::Cancelled`，登录与受保护 handler 都为 0 次。
+///
+/// - Means: after the gated provider enters acquire, a concurrent task cancels the
+///   request's cancellation source.
+/// - Verdict: the request returns `MptpClientError::Cancelled`, and both login and the
+///   protected handler run zero times.
+#[test]
+fn policy_e2e_raw_pluggable_cancel_acquire_() {
+    run_isolated_(raw_pluggable_cancel_acquire_scenario_);
 }
 
 /// 测试真实连接下的公共/受保护资源、可重放 unary 认证重试一次、cookie 自动携带、
