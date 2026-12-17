@@ -23,8 +23,12 @@ use core::{
 
 use abs_mptp::{
     cookies::TrCookieRequest,
-    spec::StdHeaderKey,
+    spec::{
+        HeaderKeyRef, HeaderValueRef, StdHeaderKey, TrHeaders, TrHeadersMut,
+        TrNumOrObj, TrTypedEnvelope,
+    },
 };
+use abs_denco::type_id::TrHasTypeId;
 use abs_str::str_alloc::String;
 use atomic_sync::rwlock::cooperative::CooperativeRwLockOwned;
 use gen_mcf2::gen_may_cancel_future;
@@ -35,10 +39,9 @@ use super::{
         CookieError, CookieHeader, CookieKey, CookieLimits, CookiePair, CookieValue,
         SetCookieDirective, StoredCookie, value_size_,
     },
-    wire_::{cookie_header_to_header_val, set_cookie_directive_from_header_val_in},
+    wire_::{decode_set_cookie_payload, encode_cookie_header_payload},
 };
 use crate::{
-    Headers,
     path::normalize_path,
     x_deps::{
         abs_cancel::{TrCancellationToken, TrMayCancel},
@@ -338,6 +341,9 @@ pub struct InMemCookiesJar<A: AllocatorClone + Send + Sync + 'static = Global> {
 
     /// 容量与载荷上限。
     limits_: CookieLimits,
+
+    /// jar 数据的 allocator 句柄；用于在编码临时 Cookie 头载荷时分配。
+    alloc_: A,
 }
 
 impl<A: AllocatorClone + Send + Sync + 'static> InMemCookiesJar<A> {
@@ -348,9 +354,11 @@ impl<A: AllocatorClone + Send + Sync + 'static> InMemCookiesJar<A> {
 
     /// 用指定容量上限构造空 jar。
     pub fn with_limits(alloc: A, limits: CookieLimits) -> Self {
+        let state_ = CooperativeRwLockOwned::new_owned(Inner_::new_in(alloc.clone()));
         InMemCookiesJar {
-            state_: CooperativeRwLockOwned::new_owned(Inner_::new_in(alloc)),
+            state_,
             limits_: limits,
+            alloc_: alloc,
         }
     }
 
@@ -367,15 +375,15 @@ impl<A: AllocatorClone + Send + Sync + 'static> InMemCookiesJar<A> {
     /// 把匹配的 cookie 编码为请求 `Cookie` 头写入头表；已有显式 `Cookie` 头时不合并。
     ///
     /// 返回写入的 cookie 条数。不会覆盖已有的显式 `Cookie` 头（整头优先）。
-    pub fn attach_cookie_header_async<'f, R, B>(
+    pub fn attach_cookie_header_async<'f, R, H>(
         &'f self,
         request: &'f R,
         elapsed: Duration,
-        headers: &'f mut Headers<B>,
+        headers: &'f mut H,
     ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, CookieError>> + Send
     where
         R: TrCookieRequest + Send + Sync + ?Sized,
-        B: AllocatorClone + Send + Sync,
+        H: TrHeadersMut + Send + ?Sized,
     {
         AttachCookieHeaderAsync::new(self, request, elapsed, headers)
     }
@@ -384,15 +392,15 @@ impl<A: AllocatorClone + Send + Sync + 'static> InMemCookiesJar<A> {
     ///
     /// 单条解码或作用域校验失败会被忽略，不影响其它条目。调用方应负责在最终响应
     /// （非 1xx）上调用本方法。
-    pub fn apply_set_cookie_header_async<'f, R, B>(
+    pub fn apply_set_cookie_header_async<'f, R, H>(
         &'f self,
         request: &'f R,
         elapsed: Duration,
-        headers: &'f Headers<B>,
+        headers: &'f H,
     ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, CookieError>> + Send
     where
         R: TrCookieRequest + Send + Sync + ?Sized,
-        B: AllocatorClone + Send + Sync,
+        H: TrHeaders + Sync + ?Sized,
     {
         ApplySetCookieHeaderAsync::new(self, request, elapsed, headers)
     }
@@ -564,60 +572,78 @@ where
 
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(AttachCookieHeader, pub(crate), new(pub(crate)))]
-async fn attach_cookie_header_async_<'f, A, R, B, K>(
+async fn attach_cookie_header_async_<'f, A, R, H, K>(
     jar: &'f InMemCookiesJar<A>,
     request: &'f R,
     elapsed: Duration,
-    headers: &'f mut Headers<B>,
+    headers: &'f mut H,
     cancel: K,
 ) -> Result<usize, CookieError>
 where
     A: AllocatorClone + Send + Sync + 'static,
     R: TrCookieRequest + Send + Sync + ?Sized,
-    B: AllocatorClone + Send + Sync,
+    H: TrHeadersMut + Send + ?Sized,
     K: TrCancellationToken,
 {
-    if headers.try_get_val(StdHeaderKey::Cookie).is_some() {
+    if headers.try_get_std_header(StdHeaderKey::Cookie).is_some() {
         return Ok(0);
     }
     let cookies = get_cookies_async_(jar, request, elapsed, cancel.child_token()).await?;
-    let alloc_b = headers.allocator();
-    let mut cookie_header = CookieHeader::<B>::new_in(alloc_b.clone());
+    let alloc = jar.alloc_.clone();
+    let mut cookie_header = CookieHeader::<A>::new_in(alloc.clone());
     for cookie in cookies {
-        let key = cookie.key().realloc_in(alloc_b.clone());
-        let value = cookie.value().realloc_in(alloc_b.clone());
+        let key = cookie.key().realloc_in(alloc.clone());
+        let value = cookie.value().realloc_in(alloc.clone());
         cookie_header.push(CookiePair::new(key, value));
     }
     let count = cookie_header.len();
     if count == 0usize {
         return Ok(0);
     }
-    let value = cookie_header_to_header_val(&cookie_header, alloc_b)?;
-    headers.set(StdHeaderKey::Cookie, value);
+    let type_id = <CookieHeader<A> as TrHasTypeId>::TYPE_ID_32;
+    let data = encode_cookie_header_payload(&cookie_header, alloc)?;
+    headers.add_header(
+        HeaderKeyRef::from(StdHeaderKey::Cookie),
+        HeaderValueRef::Obj {
+            type_id,
+            data: &data,
+        },
+    );
     Ok(count)
 }
 
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(ApplySetCookieHeader, pub(crate), new(pub(crate)))]
-async fn apply_set_cookie_header_async_<'f, A, R, B, K>(
+async fn apply_set_cookie_header_async_<'f, A, R, H, K>(
     jar: &'f InMemCookiesJar<A>,
     request: &'f R,
     elapsed: Duration,
-    headers: &'f Headers<B>,
+    headers: &'f H,
     cancel: K,
 ) -> Result<usize, CookieError>
 where
     A: AllocatorClone + Send + Sync + 'static,
     R: TrCookieRequest + Send + Sync + ?Sized,
-    B: AllocatorClone + Send + Sync,
+    H: TrHeaders + Sync + ?Sized,
     K: TrCancellationToken,
 {
-    let Some(values) = headers.try_get_vals(StdHeaderKey::Set_Cookie) else {
-        return Ok(0);
+    let alloc = jar.alloc_.clone();
+    let directives = {
+        let Some(values) = headers.try_get_headers(HeaderKeyRef::from(StdHeaderKey::Set_Cookie))
+        else {
+            return Ok(0);
+        };
+        if request.host().is_none() {
+            return Err(CookieError::MissingHost);
+        }
+        let mut directives = Vec::new_in(alloc.clone());
+        for value in values {
+            if let Ok(directive) = set_cookie_directive_from_val_(value, alloc.clone()) {
+                directives.push(directive);
+            }
+        }
+        directives
     };
-    if request.host().is_none() {
-        return Err(CookieError::MissingHost);
-    }
     let mut session = jar.state_.acquire_session();
     let mut guard = session
         .write_async()
@@ -625,17 +651,37 @@ where
         .await
         .map_err(CookieError::Lock)?;
     let inner = &mut *guard;
-    let alloc = inner.cookies_.allocator().clone();
     let mut applied = 0usize;
-    for value in values {
-        let Ok(directive) = set_cookie_directive_from_header_val_in(value, alloc.clone()) else {
-            continue;
-        };
+    for directive in directives {
         if set_cookie_locked_(inner, request, elapsed, directive, jar.limits_).is_ok() {
             applied += 1usize;
         }
     }
     Ok(applied)
+}
+
+/// 把任意 `TrNumOrObj` 头值解析成 Set-Cookie 指令。
+///
+/// Parse a generic `TrNumOrObj` header value into a Set-Cookie directive.
+fn set_cookie_directive_from_val_<V, A>(
+    value: &V,
+    alloc: A,
+) -> Result<SetCookieDirective<A>, CookieError>
+where
+    V: TrNumOrObj,
+    A: AllocatorClone,
+{
+    let expected = <SetCookieDirective<A> as TrHasTypeId>::TYPE_ID_32;
+    let object = value
+        .try_as_obj()
+        .map_err(|_| CookieError::NotObject { expected })?;
+    if object.type_id() != expected {
+        return Err(CookieError::UnexpectedTypeId {
+            expected,
+            actual: object.type_id(),
+        });
+    }
+    decode_set_cookie_payload(object.data(), alloc)
 }
 
 #[cfg(test)]
