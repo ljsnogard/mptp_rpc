@@ -951,7 +951,9 @@ mod tests_ {
         buffer::{TrConsumerState, TrProducerState},
     };
     use abs_cancel::{NonCancellableToken, TrMayCancel};
-    use abs_mptp::messaging::{TrMsgPrefix, TrRequestPrefix, TrResponsePrefix};
+    use abs_mptp::messaging::{
+        RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix,
+    };
     use abs_mptp::spec::StdHeaderKey;
 
     use super::*;
@@ -1195,6 +1197,64 @@ mod tests_ {
                 .may_cancel_with(NonCancellableToken::new()),
         );
         assert!(matches!(result, Result::Err(MessagingError::Decode(_))));
+    }
+
+    /// 测试默认重放声明只放行 Head/View，覆盖声明可以把幂等 Call 纳入恢复。
+    /// Test that the default replayability hint allows only Head/View and an override can
+    /// opt an idempotent Call in.
+    ///
+    /// - 手段：对 `RequestPrefix` 的七种方法读取默认 `replayability`，再构造一个覆盖
+    ///   `Call -> Replayable` 的自定义前缀。
+    /// - 判断：只有 Head/View 默认是 `Replayable`；其余默认是 `NonReplayable`；覆盖前缀
+    ///   返回 `Replayable`。
+    ///
+    /// - Means: read the default `replayability` for every `RequestPrefix` method, then
+    ///   build a custom prefix overriding `Call -> Replayable`.
+    /// - Verdict: only Head/View are `Replayable` by default; the others are
+    ///   `NonReplayable`; the overriding prefix returns `Replayable`.
+    #[test]
+    fn replayability_hint_defaults_and_override_() {
+        for (method, expected) in [
+            (AccessMethod::Head, RequestReplayability::Replayable),
+            (AccessMethod::View, RequestReplayability::Replayable),
+            (AccessMethod::Post, RequestReplayability::NonReplayable),
+            (AccessMethod::Drop, RequestReplayability::NonReplayable),
+            (AccessMethod::Push, RequestReplayability::NonReplayable),
+            (AccessMethod::Pull, RequestReplayability::NonReplayable),
+            (AccessMethod::Call, RequestReplayability::NonReplayable),
+        ] {
+            let prefix = RequestPrefix::new_in(method, "/", Global);
+            assert_eq!(prefix.replayability(), expected, "{method:?}");
+        }
+
+        struct ReplayableCallPrefix;
+
+        impl TrMsgPrefix for ReplayableCallPrefix {
+            type Headers<'f> = Headers<Global>;
+
+            fn headers(&self) -> Option<&Self::Headers<'_>> {
+                Option::None
+            }
+        }
+
+        impl TrRequestPrefix for ReplayableCallPrefix {
+            fn method(&self) -> AccessMethod {
+                AccessMethod::Call
+            }
+
+            fn location(&self) -> &str {
+                "/rpc"
+            }
+
+            fn replayability(&self) -> RequestReplayability {
+                RequestReplayability::Replayable
+            }
+        }
+
+        assert_eq!(
+            ReplayableCallPrefix.replayability(),
+            RequestReplayability::Replayable
+        );
     }
 
     /// 自定义请求前缀：只实现 `TrMsgPrefix` / `TrRequestPrefix`，用于验证写侧扩展。

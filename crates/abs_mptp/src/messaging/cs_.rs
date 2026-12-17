@@ -67,6 +67,34 @@ impl<'a> PartialEq for BodyInfo<'a> {
 
 impl<'a> Eq for BodyInfo<'a> {}
 
+/// 请求前缀对客户端自动认证恢复的静态可重放声明。
+///
+/// 它只是客户端安全重放的静态提示；客户端仍会在运行期检查请求体是否完整捕获、
+/// 是否已发送请求后缀与尝试预算。
+///
+/// A static replayability hint for client-side automatic authentication recovery. The
+/// client still checks captured request-body completeness, whether a request suffix has
+/// already been sent, and the attempt budget at run time.
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::messaging::RequestReplayability;
+///
+/// assert_ne!(
+///     RequestReplayability::Replayable,
+///     RequestReplayability::NonReplayable
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestReplayability {
+    /// 幂等、非流式、没有请求后缀的 unary 请求；在运行期条件也满足时允许自动重放。
+    Replayable,
+
+    /// 不允许自动重放。
+    NonReplayable,
+}
+
 /// 请求与回复共有的前缀。
 ///
 /// The part shared by request and response prefixes.
@@ -151,6 +179,23 @@ where
     ///
     /// The location (path) of the accessed resource.
     fn location(&self) -> &str;
+
+    /// 静态可重放声明。
+    ///
+    /// 默认只把 `Head` / `View` 视为可重放，其余方法保守地禁止自动重放。需要把已确认
+    /// 幂等的 unary 操作（例如 RPC 的 `Call`）纳入认证恢复的调用方，可以在自己的请求
+    /// 前缀包装类型中覆盖本方法。
+    ///
+    /// Static replayability hint. The default marks only `Head` / `View` replayable and
+    /// conservatively disables automatic replay for other methods. Callers that need an
+    /// idempotent unary `Call` to participate in authentication recovery can override this
+    /// method in their request-prefix wrapper.
+    fn replayability(&self) -> RequestReplayability {
+        match self.method() {
+            AccessMethod::Head | AccessMethod::View => RequestReplayability::Replayable,
+            _ => RequestReplayability::NonReplayable,
+        }
+    }
 }
 
 /// 回复前缀：在共有部分之上补出状态码。
