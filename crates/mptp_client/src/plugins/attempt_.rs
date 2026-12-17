@@ -38,7 +38,6 @@ where
     /// 由客户端构造的观察快照。
     ///
     /// Observation snapshot built by the client.
-    #[allow(dead_code)] // 由后续接入的标准客户端路径使用。
     pub(crate) const fn new_(status: Status, challenge: Option<&'a C>) -> Self {
         MptpAttemptObservation {
             status_: status,
@@ -85,7 +84,6 @@ impl MptpAttemptBudget {
     /// 由客户端构造的预算快照。
     ///
     /// Budget snapshot built by the client.
-    #[allow(dead_code)] // 由后续接入的标准客户端路径使用。
     pub(crate) const fn new_(
         max_attempts: u32,
         attempts_made: u32,
