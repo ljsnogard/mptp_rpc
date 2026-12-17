@@ -206,42 +206,28 @@ pub trait TrMptpAttemptPolicyPlugin {
     /// 把一次响应观察分类。
     ///
     /// Classify one response observation.
-    fn classify<C>(
-        &self,
-        observation: &MptpAttemptObservation<'_, C>,
-    ) -> MptpOutcomeClass
+    fn classify<C>(&self, observation: &MptpAttemptObservation<'_, C>) -> MptpOutcomeClass
     where
         C: TrAuthChallenge + ?Sized;
 
     /// 根据分类与预算决定下一步动作。
     ///
     /// Decide the next action from the classification and budget.
-    fn decide(
-        &self,
-        class: &MptpOutcomeClass,
-        budget: &MptpAttemptBudget,
-    ) -> MptpAttemptAction;
+    fn decide(&self, class: &MptpOutcomeClass, budget: &MptpAttemptBudget) -> MptpAttemptAction;
 }
 
 impl<Plugin> TrMptpAttemptPolicyPlugin for &Plugin
 where
     Plugin: TrMptpAttemptPolicyPlugin + ?Sized,
 {
-    fn classify<C>(
-        &self,
-        observation: &MptpAttemptObservation<'_, C>,
-    ) -> MptpOutcomeClass
+    fn classify<C>(&self, observation: &MptpAttemptObservation<'_, C>) -> MptpOutcomeClass
     where
         C: TrAuthChallenge + ?Sized,
     {
         (*self).classify(observation)
     }
 
-    fn decide(
-        &self,
-        class: &MptpOutcomeClass,
-        budget: &MptpAttemptBudget,
-    ) -> MptpAttemptAction {
+    fn decide(&self, class: &MptpOutcomeClass, budget: &MptpAttemptBudget) -> MptpAttemptAction {
         (*self).decide(class, budget)
     }
 }
@@ -259,10 +245,7 @@ where
 pub struct MptpAuthAttemptPolicy;
 
 impl TrMptpAttemptPolicyPlugin for MptpAuthAttemptPolicy {
-    fn classify<C>(
-        &self,
-        observation: &MptpAttemptObservation<'_, C>,
-    ) -> MptpOutcomeClass
+    fn classify<C>(&self, observation: &MptpAttemptObservation<'_, C>) -> MptpOutcomeClass
     where
         C: TrAuthChallenge + ?Sized,
     {
@@ -296,11 +279,7 @@ impl TrMptpAttemptPolicyPlugin for MptpAuthAttemptPolicy {
         MptpOutcomeClass::BusinessError
     }
 
-    fn decide(
-        &self,
-        class: &MptpOutcomeClass,
-        budget: &MptpAttemptBudget,
-    ) -> MptpAttemptAction {
+    fn decide(&self, class: &MptpOutcomeClass, budget: &MptpAttemptBudget) -> MptpAttemptAction {
         if let MptpOutcomeClass::AuthChallenge { error } = class
             && matches!(
                 error,
@@ -323,21 +302,14 @@ impl TrMptpAttemptPolicyPlugin for MptpAuthAttemptPolicy {
 pub struct NoAttemptPolicy;
 
 impl TrMptpAttemptPolicyPlugin for NoAttemptPolicy {
-    fn classify<C>(
-        &self,
-        _observation: &MptpAttemptObservation<'_, C>,
-    ) -> MptpOutcomeClass
+    fn classify<C>(&self, _observation: &MptpAttemptObservation<'_, C>) -> MptpOutcomeClass
     where
         C: TrAuthChallenge + ?Sized,
     {
         MptpOutcomeClass::Other
     }
 
-    fn decide(
-        &self,
-        _class: &MptpOutcomeClass,
-        _budget: &MptpAttemptBudget,
-    ) -> MptpAttemptAction {
+    fn decide(&self, _class: &MptpOutcomeClass, _budget: &MptpAttemptBudget) -> MptpAttemptAction {
         MptpAttemptAction::Return
     }
 }
@@ -387,10 +359,8 @@ mod tests_ {
         let challenge = TestChallenge_ {
             error_: AuthChallengeError::MissingToken,
         };
-        let observation = MptpAttemptObservation::new_(
-            Status::Unauthorized,
-            Option::Some(&challenge),
-        );
+        let observation =
+            MptpAttemptObservation::new_(Status::Unauthorized, Option::Some(&challenge));
         let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
         let policy = MptpAuthAttemptPolicy;
         let class = policy.classify(&observation);
@@ -420,10 +390,7 @@ mod tests_ {
         let challenge = TestChallenge_ {
             error_: AuthChallengeError::InsufficientScope,
         };
-        let observation = MptpAttemptObservation::new_(
-            Status::Forbidden,
-            Option::Some(&challenge),
-        );
+        let observation = MptpAttemptObservation::new_(Status::Forbidden, Option::Some(&challenge));
         let policy = MptpAuthAttemptPolicy;
         let class = policy.classify(&observation);
         assert_eq!(
