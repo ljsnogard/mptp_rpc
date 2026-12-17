@@ -34,6 +34,7 @@ pub mod credentials_;
 pub mod error_;
 pub mod manager_;
 pub mod operation_;
+pub mod plugins;
 pub mod policy_;
 pub mod x_deps;
 
