@@ -8,7 +8,10 @@
 //! object itself.
 
 use alloc::alloc::Global;
-use core::{alloc::Allocator, fmt};
+use core::{
+    alloc::{Allocator, AllocatorClone},
+    fmt,
+};
 
 use abs_str::String;
 
@@ -39,6 +42,16 @@ pub enum MptpPluginError<A: Allocator = Global> {
 
     /// 插件操作被取消。
     Cancelled,
+}
+
+impl<A: AllocatorClone> Clone for MptpPluginError<A> {
+    fn clone(&self) -> Self {
+        match self {
+            MptpPluginError::Unavailable => MptpPluginError::Unavailable,
+            MptpPluginError::Failed(detail) => MptpPluginError::Failed(detail.clone()),
+            MptpPluginError::Cancelled => MptpPluginError::Cancelled,
+        }
+    }
 }
 
 impl<A: Allocator> fmt::Debug for MptpPluginError<A> {
