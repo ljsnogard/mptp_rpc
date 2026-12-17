@@ -49,7 +49,8 @@ use abs_denco::{
     message::DecodeCtx,
 };
 use abs_mptp::spec::{
-    StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
+    HeaderKeyRef, HeaderValueRef, StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut,
+    TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
 };
 use abs_str::String;
 use denco_macro::{Decode, Encode, TrHasTypeId};
@@ -749,17 +750,19 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
 
     type Val = HeaderVal<A>;
 
-    type Entry = HeaderEntry<A>;
-
-    fn try_get_std_headers(&self, key: StdHeaderKey) -> Option<impl Iterator<Item = &Self::Val>> {
-        self.try_get_vals(key)
-    }
-
-    fn try_get_headers<K>(&self, key: K) -> Option<impl Iterator<Item = &Self::Val>>
-    where
-        K: Borrow<Self::Key>,
-    {
-        self.try_get_all(key)
+    fn try_get_headers(&self, key: HeaderKeyRef<'_>) -> Option<impl Iterator<Item = &Self::Val>> {
+        match key {
+            HeaderKeyRef::Num(code) => self
+                .map_
+                .get(&HeaderKey::from(code))
+                .map(|values| values.iter()),
+            HeaderKeyRef::Text(name) => self.map_.iter().find_map(|(stored, values)| {
+                match stored.as_u16_or_str() {
+                    U16OrStr::Str(text) if **text == *name => Option::Some(values.iter()),
+                    _ => Option::None,
+                }
+            }),
+        }
     }
 
     fn len(&self) -> usize {
@@ -774,46 +777,49 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
 impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
     type OwnedValues = LinkedList<HeaderVal<A>, A>;
 
-    fn try_add_header<K>(
+    fn add_header(&mut self, key: HeaderKeyRef<'_>, value: HeaderValueRef<'_>) {
+        let alloc = self.map_.allocator().clone();
+        let key_ = match key {
+            HeaderKeyRef::Num(code) => HeaderKey::from(code),
+            HeaderKeyRef::Text(name) => HeaderKey::from_text(name, alloc.clone()),
+        };
+        let value_ = match value {
+            HeaderValueRef::Num(code) => HeaderVal::from_u16(code),
+            HeaderValueRef::Text(text) => HeaderVal::from_text(text, alloc.clone()),
+            HeaderValueRef::Obj { type_id, data } => {
+                HeaderVal::from_bytes(type_id, data, alloc.clone())
+            }
+        };
+        self.add(key_, value_);
+    }
+
+    fn set_header(
         &mut self,
-        key: K,
-        factory: impl FnOnce(K) -> Self::Val,
-    ) -> Result<Self::Entry, K>
-    where
-        K: Borrow<Self::Key>,
-    {
-        let key_ = key.borrow().clone();
-        if self.map_.contains_key(&key_) {
-            return Result::Err(key);
-        }
-        let val_ = factory(key);
-        let mut values = LinkedList::new_in(self.map_.allocator().clone());
-        values.push_back(val_.clone());
-        self.map_.insert(key_.clone(), values);
-        Result::Ok(HeaderEntry::from_kv(key_, val_))
+        key: HeaderKeyRef<'_>,
+        value: HeaderValueRef<'_>,
+    ) -> Option<Self::OwnedValues> {
+        let alloc = self.map_.allocator().clone();
+        let key_ = match key {
+            HeaderKeyRef::Num(code) => HeaderKey::from(code),
+            HeaderKeyRef::Text(name) => HeaderKey::from_text(name, alloc.clone()),
+        };
+        let value_ = match value {
+            HeaderValueRef::Num(code) => HeaderVal::from_u16(code),
+            HeaderValueRef::Text(text) => HeaderVal::from_text(text, alloc.clone()),
+            HeaderValueRef::Obj { type_id, data } => {
+                HeaderVal::from_bytes(type_id, data, alloc.clone())
+            }
+        };
+        self.replace_values_(key_, value_)
     }
 
-    fn add_header<K, V>(&mut self, key: K, val: V)
-    where
-        K: Into<Self::Key>,
-        V: Into<Self::Val>,
-    {
-        self.add(key, val.into());
-    }
-
-    fn set_header<K, V>(&mut self, key: K, val: V) -> Option<Self::OwnedValues>
-    where
-        K: Into<Self::Key>,
-        V: Into<Self::Val>,
-    {
-        self.replace_values_(key, val.into())
-    }
-
-    fn remove_header<K>(&mut self, key: K) -> Option<Self::OwnedValues>
-    where
-        K: Borrow<Self::Key>,
-    {
-        self.remove_values_(key)
+    fn remove_header(&mut self, key: HeaderKeyRef<'_>) -> Option<Self::OwnedValues> {
+        let alloc = self.map_.allocator().clone();
+        let key_ = match key {
+            HeaderKeyRef::Num(code) => HeaderKey::from(code),
+            HeaderKeyRef::Text(name) => HeaderKey::from_text(name, alloc),
+        };
+        self.remove_values_(&key_)
     }
 }
 
@@ -1148,11 +1154,6 @@ mod tests_ {
         }
     }
 
-    /// 造一个标准数字键。
-    fn std_key_(key: StdHeaderKey) -> HeaderKey<Global> {
-        HeaderKey::from_num(u16::from(key))
-    }
-
     /// 测试标准头访问器把数字与体声明各归各位。
     /// Test that the standard-header accessors map numeric and body declarations.
     ///
@@ -1361,7 +1362,7 @@ mod tests_ {
         );
 
         assert_eq!(
-            headers.try_get_header(std_key_(StdHeaderKey::Body_Type)),
+            headers.try_get_header(HeaderKeyRef::from(StdHeaderKey::Body_Type)),
             Option::Some(&HeaderVal::from_u16(1u16))
         );
 
@@ -1428,35 +1429,27 @@ mod tests_ {
         );
     }
 
-    /// 测试 `TrHeadersMut` 的追加、替换、删除契约以及唯一键添加的冲突回报。
-    /// Test the `TrHeadersMut` append / replace / remove contract and unique-key add conflict.
+    /// 测试 `TrHeadersMut` 语义输入的追加、替换、删除契约。
+    /// Test the `TrHeadersMut` semantic-input append / replace / remove contract.
     ///
-    /// - 手段：在空表上 `try_add_header`，再对已有键重复调用 `try_add_header`；随后用
-    ///   `add_header` 追加，`set_header` 替换，`remove_header` 删除。
-    /// - 判断：`try_add_header` 对已有键返回 `Err`；`add_header` 保留旧值并追加；
-    ///   `set_header` 返回全部旧值且只留下新值；`remove_header` 返回全部值并清空表。
+    /// - 手段：用 `HeaderKeyRef` / `HeaderValueRef` 依次追加、替换、删除标准键。
+    /// - 判断：`add_header` 保留旧值并追加；`set_header` 返回全部旧值且只留下新值；
+    ///   `remove_header` 返回全部值并清空表，重复删除返回 `None`。
     ///
-    /// - Means: call `try_add_header` on an empty map and again on an existing key; then
-    ///   append with `add_header`, replace with `set_header`, and remove with `remove_header`.
-    /// - Verdict: `try_add_header` returns `Err` for an existing key; `add_header` keeps old
-    ///   values; `set_header` returns all old values and leaves only the new one;
-    ///   `remove_header` returns every value and empties the map.
+    /// - Means: append, replace and remove a standard key through `HeaderKeyRef` /
+    ///   `HeaderValueRef`.
+    /// - Verdict: `add_header` keeps old values; `set_header` returns all old values and
+    ///   leaves only the new one; `remove_header` returns every value and empties the map;
+    ///   removing it again returns `None`.
     #[test]
     fn tr_headers_mut_reports_contract_() {
-        let accept = std_key_(StdHeaderKey::Accept);
+        let accept = HeaderKeyRef::from(StdHeaderKey::Accept);
 
         let mut headers = Headers::new_in(Global);
-        let added = headers.try_add_header(accept.clone(), |_| HeaderVal::from_u16(1));
-        assert!(added.is_ok(), "空表上添加应当成功");
-
-        let duplicate = headers.try_add_header(accept.clone(), |_| HeaderVal::from_u16(2));
-        assert!(
-            matches!(duplicate, Result::Err(key) if key == accept),
-            "已有键上唯一添加必须交回冲突键"
-        );
+        headers.add_header(accept, HeaderValueRef::from(1u16));
         assert_eq!(headers.len(), 1usize);
 
-        headers.add_header(accept.clone(), HeaderVal::from_u16(2));
+        headers.add_header(accept, HeaderValueRef::from(2u16));
         assert_eq!(headers.len(), 2usize);
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Accept),
@@ -1464,7 +1457,7 @@ mod tests_ {
         );
 
         let old: Vec<HeaderVal<Global>> = headers
-            .set_header(accept.clone(), HeaderVal::from_u16(3))
+            .set_header(accept, HeaderValueRef::from(3u16))
             .expect("已有值应当被替换")
             .into_iter()
             .collect();
@@ -1475,13 +1468,40 @@ mod tests_ {
         assert_eq!(headers.len(), 1usize);
 
         let removed: Vec<HeaderVal<Global>> = headers
-            .remove_header(accept.clone())
+            .remove_header(accept)
             .expect("已有值应当被删除")
             .into_iter()
             .collect();
         assert_eq!(removed, alloc::vec![HeaderVal::from_u16(3u16)]);
         assert!(headers.is_empty());
         assert_eq!(headers.remove_header(accept), Option::None);
+    }
+
+    /// 测试语义键值输入覆盖自定义文本键、文本值与对象值。
+    /// Test semantic key/value inputs for custom textual keys, text and object values.
+    ///
+    /// - 手段：用 `HeaderKeyRef::Text` 写入对象值和文本值，再以同一语义键查询。
+    /// - 判断：返回两条值，对象载荷按 `type_id`/字节读回，文本值可按文本读回。
+    ///
+    /// - Means: write an object and a text value under `HeaderKeyRef::Text`, then query
+    ///   with the same semantic key.
+    /// - Verdict: two values return; the object payload matches by `type_id`/bytes and the
+    ///   text value reads back as text.
+    #[test]
+    fn semantic_header_inputs_cover_custom_keys_() {
+        let mut headers = Headers::new_in(Global);
+        let key = HeaderKeyRef::from("x-semantic");
+        headers.add_header(key, HeaderValueRef::Obj { type_id: 0xabc, data: b"v" });
+        headers.add_header(key, HeaderValueRef::Text("hello"));
+
+        let values: Vec<&HeaderVal<Global>> = headers
+            .try_get_headers(key)
+            .expect("自定义文本键应当能命中")
+            .collect();
+        assert_eq!(values.len(), 2usize);
+        assert_eq!(values[0].type_id(), Option::Some(0xabc));
+        assert_eq!(values[0].data(), Option::Some(&b"v"[..]));
+        assert_eq!(values[1].as_text(), Option::Some("hello"));
     }
 
     /// 测试同键多值可以跨 allocator 复制并保留顺序。

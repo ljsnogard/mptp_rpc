@@ -18,6 +18,113 @@ use core::borrow::Borrow;
 
 use crate::x_deps::funty;
 
+/// 头键的语义输入视图。
+///
+/// 标准数字键与自定义数字键统一用 [`Num`](Self::Num)，自定义文本键用
+/// [`Text`](Self::Text)。它只借用调用方数据，不携带 allocator；头表实现负责映射到自己的
+/// 存储键类型。
+///
+/// A borrowed semantic view of a header key. Standard and custom numeric keys use
+/// [`Num`](Self::Num), while custom textual keys use [`Text`](Self::Text). The view borrows
+/// caller data and carries no allocator; the header map maps it to its own stored key type.
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::spec::{HeaderKeyRef, StdHeaderKey};
+///
+/// let standard: HeaderKeyRef<'_> = HeaderKeyRef::from(StdHeaderKey::Cookie);
+/// assert_eq!(standard, HeaderKeyRef::Num(StdHeaderKey::Cookie.into_inner()));
+///
+/// let custom = HeaderKeyRef::from("x-custom");
+/// assert_eq!(custom, HeaderKeyRef::Text("x-custom"));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeaderKeyRef<'a> {
+    /// 数字键；标准键与自定义数字键均使用这一形态。
+    Num(u16),
+
+    /// 文本键；用于自定义头。
+    Text(&'a str),
+}
+
+impl<'a> From<StdHeaderKey> for HeaderKeyRef<'a> {
+    fn from(value: StdHeaderKey) -> Self {
+        HeaderKeyRef::Num(value.into_inner())
+    }
+}
+
+impl<'a> From<u16> for HeaderKeyRef<'a> {
+    fn from(value: u16) -> Self {
+        HeaderKeyRef::Num(value)
+    }
+}
+
+impl<'a> From<&'a str> for HeaderKeyRef<'a> {
+    fn from(value: &'a str) -> Self {
+        HeaderKeyRef::Text(value)
+    }
+}
+
+/// 头值的语义输入视图。
+///
+/// 数字值、文本值与已经编码的对象值分别用 [`Num`](Self::Num)、[`Text`](Self::Text) 与
+/// [`Obj`](Self::Obj) 表达。所有字节只借用调用方数据；头表实现使用自己的 allocator 构造
+/// 存储值。
+///
+/// A borrowed semantic view of a header value. Numeric, textual and already encoded object
+/// values use [`Num`](Self::Num), [`Text`](Self::Text) and [`Obj`](Self::Obj). All bytes are
+/// borrowed from the caller; the header map constructs its stored value with its own
+/// allocator.
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::spec::{HeaderValueRef, StdHeaderVal};
+///
+/// let number = HeaderValueRef::from(StdHeaderVal::Body_Transfer_Chunked);
+/// assert_eq!(
+///     number,
+///     HeaderValueRef::Num(StdHeaderVal::Body_Transfer_Chunked.into_inner())
+/// );
+/// let text = HeaderValueRef::from("application/json");
+/// assert_eq!(text, HeaderValueRef::Text("application/json"));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeaderValueRef<'a> {
+    /// 数字值。
+    Num(u16),
+
+    /// 文本值；由头表按自己的表示编码。
+    Text(&'a str),
+
+    /// 已按逻辑类型编码的对象值；由头表复制到自己的存储。
+    Obj {
+        /// 逻辑类型的 `u32` 指纹。
+        type_id: u32,
+        /// MessagePack 编码后的字节流。
+        data: &'a [u8],
+    },
+}
+
+impl<'a> From<StdHeaderVal> for HeaderValueRef<'a> {
+    fn from(value: StdHeaderVal) -> Self {
+        HeaderValueRef::Num(value.into_inner())
+    }
+}
+
+impl<'a> From<u16> for HeaderValueRef<'a> {
+    fn from(value: u16) -> Self {
+        HeaderValueRef::Num(value)
+    }
+}
+
+impl<'a> From<&'a str> for HeaderValueRef<'a> {
+    fn from(value: &'a str) -> Self {
+        HeaderValueRef::Text(value)
+    }
+}
+
 /// MPTP 的头表。
 ///
 /// 同一个头键可以关联**多个值**，这与 HTTP 中同名头可以重复出现的语义一致。键的集合顺序
@@ -30,15 +137,98 @@ use crate::x_deps::funty;
 /// ability of HTTP headers to repeat. Key order is insignificant, while the order of the
 /// values under one key is preserved; iteration yields every value as its own key/value
 /// pair.
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::spec::{
+///     HeaderKeyRef, StdHeaderKey, TrHeaders, TrNumOrObj, TrTypedEnvelope,
+/// };
+///
+/// struct EmptyObj;
+///
+/// impl TrTypedEnvelope for EmptyObj {
+///     fn type_id(&self) -> u32 {
+///         0u32
+///     }
+///
+///     fn data(&self) -> &[u8] {
+///         &[]
+///     }
+/// }
+///
+/// enum Value {
+///     Num(u16),
+///     Obj(EmptyObj),
+/// }
+///
+/// impl TrNumOrObj for Value {
+///     type NumType = u16;
+///     type ObjType = EmptyObj;
+///
+///     fn try_as_num(&self) -> Result<&u16, &EmptyObj> {
+///         match self {
+///             Value::Num(num) => Result::Ok(num),
+///             Value::Obj(obj) => Result::Err(obj),
+///         }
+///     }
+///
+///     fn try_as_obj(&self) -> Result<&EmptyObj, &u16> {
+///         match self {
+///             Value::Num(num) => Result::Err(num),
+///             Value::Obj(obj) => Result::Ok(obj),
+///         }
+///     }
+///
+///     fn try_match_num(self) -> Result<u16, EmptyObj> {
+///         match self {
+///             Value::Num(num) => Result::Ok(num),
+///             Value::Obj(obj) => Result::Err(obj),
+///         }
+///     }
+///
+///     fn try_match_obj(self) -> Result<EmptyObj, u16> {
+///         match self {
+///             Value::Num(num) => Result::Err(num),
+///             Value::Obj(obj) => Result::Ok(obj),
+///         }
+///     }
+/// }
+///
+/// struct EmptyHeaders;
+///
+/// impl TrHeaders for EmptyHeaders {
+///     type Key = StdHeaderKey;
+///     type Val = Value;
+///
+///     fn try_get_headers(
+///         &self,
+///         _key: HeaderKeyRef<'_>,
+///     ) -> Option<impl Iterator<Item = &Self::Val>> {
+///         Option::<core::iter::Empty<&Value>>::None
+///     }
+///
+///     fn len(&self) -> usize {
+///         0usize
+///     }
+///
+///     fn iter(&self) -> impl Iterator<Item = (&Self::Key, &Self::Val)> {
+///         core::iter::empty()
+///     }
+/// }
+///
+/// let headers = EmptyHeaders;
+/// assert!(headers.try_get_std_header(StdHeaderKey::Cookie).is_none());
+/// ```
 pub trait TrHeaders {
     /// 头的键类型。
     ///
-    /// 它可以是数字键、字符串键或自定义键；按标准头查询走
-    /// [`TrHeaders::try_get_std_headers`]，不要求键类型能由 [`StdHeaderKey`] 构造。
+    /// 它可以是数字键、字符串键或自定义键；查询通过语义输入 [`HeaderKeyRef`] 进行，
+    /// 不要求调用方能构造这个存储键类型。
     ///
     /// The header key type. It may be numeric, string-based, or otherwise user-defined;
-    /// standard-header lookups go through [`TrHeaders::try_get_std_headers`], so the key
-    /// type need not be constructible from [`StdHeaderKey`].
+    /// lookups use the semantic [`HeaderKeyRef`], so callers need not construct this
+    /// stored key type.
     type Key: TrNumOrStr<NumType: Copy + Into<StdHeaderKey>>;
 
     /// 头的值类型。
@@ -49,35 +239,28 @@ pub trait TrHeaders {
     /// travel as a MessagePack-encoded byte stream inside a [`TrTypedEnvelope`].
     type Val: TrNumOrObj<NumType: Copy + Into<StdHeaderVal>>;
 
-    /// 可变头表添加单个值时返回的条目类型：它同时能借出键与值。
+    /// 按键查询该键下的**全部值**；键不存在时返回 `None`。
     ///
-    /// The entry type returned when a mutable header map adds one value; it must borrow
-    /// both key and value.
-    type Entry: Borrow<Self::Key> + Borrow<Self::Val>;
+    /// `HeaderKeyRef::Num` 同时表达标准数字键与自定义数字键，`HeaderKeyRef::Text`
+    /// 表达自定义文本键。返回的迭代器按该键下值的存储顺序产出。
+    ///
+    /// Look up every value of a key; `None` when the key is absent. `HeaderKeyRef::Num`
+    /// covers both standard and custom numeric keys, while `HeaderKeyRef::Text` covers
+    /// custom textual keys. The iterator yields values in stored order.
+    fn try_get_headers(
+        &self,
+        key: HeaderKeyRef<'_>,
+    ) -> Option<impl Iterator<Item = &Self::Val>>;
 
     /// 按标准头键查询该键下的**全部值**；键不存在时返回 `None`。
     ///
-    /// 返回的迭代器按该键下值的存储顺序产出。标准头属于协议保留键，与用户自定义键共存于
-    /// 同一张表。该查询独立于 [`TrHeaders::try_get_headers`]，因为后者的 `Key` 类型不一定
-    /// 能表达标准键。实现者只需把 [`StdHeaderKey`] 映射到自己的键空间；无法表达标准键的
-    /// 实现返回 `None`。
+    /// 这是 [`TrHeaders::try_get_headers`] 的标准键便利入口。
     ///
     /// Look up every value of a standard header key; `None` when the key is absent.
-    /// Standard headers are protocol reservations that coexist with user-defined keys.
-    /// This lookup is separate from [`TrHeaders::try_get_headers`] because the `Key` type
-    /// need not be able to express a standard key. Implementations map [`StdHeaderKey`]
-    /// into their key space; those that cannot express standard keys return `None`.
-    fn try_get_std_headers(&self, key: StdHeaderKey) -> Option<impl Iterator<Item = &Self::Val>>;
-
-    /// 按键查询该键下的**全部值**；键不存在时返回 `None`。
-    ///
-    /// 返回的迭代器按该键下值的存储顺序产出。
-    ///
-    /// Look up every value of a key; `None` when the key is absent. The iterator yields
-    /// values in stored order.
-    fn try_get_headers<K>(&self, key: K) -> Option<impl Iterator<Item = &Self::Val>>
-    where
-        K: Borrow<Self::Key>;
+    /// This is the standard-key convenience form of [`TrHeaders::try_get_headers`].
+    fn try_get_std_headers(&self, key: StdHeaderKey) -> Option<impl Iterator<Item = &Self::Val>> {
+        self.try_get_headers(HeaderKeyRef::from(key))
+    }
 
     /// 按标准头键取第一个值；键不存在时返回 `None`。
     ///
@@ -95,10 +278,7 @@ pub trait TrHeaders {
     /// 按键取第一个值；键不存在时返回 `None`。
     ///
     /// Look up the first value of a key; `None` when the key is absent.
-    fn try_get_header<K>(&self, key: K) -> Option<&Self::Val>
-    where
-        K: Borrow<Self::Key>,
-    {
+    fn try_get_header(&self, key: HeaderKeyRef<'_>) -> Option<&Self::Val> {
         let mut values = self.try_get_headers(key)?;
         values.next()
     }
@@ -139,46 +319,30 @@ where
     /// The owned old values handed over when a key is replaced or removed.
     type OwnedValues: IntoIterator<Item = Self::Val>;
 
-    /// 若该键尚不存在，添加一个值；成功返回新条目，键已存在时返回 `Err` 与冲突键。
-    ///
-    /// 它用于要求键唯一的场合；允许同键多值请用 [`TrHeadersMut::add_header`]。
-    ///
-    /// Add one value only when the key is absent; `Ok` carries the new entry and `Err`
-    /// carries the conflicting key. Use [`TrHeadersMut::add_header`] when repeated keys
-    /// are allowed.
-    fn try_add_header<K>(
-        &mut self,
-        key: K,
-        factory: impl FnOnce(K) -> Self::Val,
-    ) -> Result<Self::Entry, K>
-    where
-        K: Borrow<Self::Key>;
-
     /// 向该键追加一个值：同键已有值时保留旧值，新值追加到该键值序列末尾。
     ///
+    /// 调用方只提供语义键/值输入；实现者用自身的键值表示与 allocator 完成构造。
+    ///
     /// Append one value to a key, keeping any existing values and appending the new one
-    /// at the end of that key's sequence.
-    fn add_header<K, V>(&mut self, key: K, val: V)
-    where
-        K: Into<Self::Key>,
-        V: Into<Self::Val>;
+    /// at the end of that key's sequence. Callers provide semantic key/value inputs; the
+    /// implementation constructs its own stored key and value with its own allocator.
+    fn add_header(&mut self, key: HeaderKeyRef<'_>, value: HeaderValueRef<'_>);
 
     /// 用单个值替换该键的全部旧值，返回被替换的全部旧值（若该键原本存在）。
     ///
     /// Replace every existing value of a key with one value, returning all replaced old
     /// values when the key existed.
-    fn set_header<K, V>(&mut self, key: K, val: V) -> Option<Self::OwnedValues>
-    where
-        K: Into<Self::Key>,
-        V: Into<Self::Val>;
+    fn set_header(
+        &mut self,
+        key: HeaderKeyRef<'_>,
+        value: HeaderValueRef<'_>,
+    ) -> Option<Self::OwnedValues>;
 
     /// 删除该键及其全部值，返回被删除的全部旧值（若该键原本存在）。
     ///
     /// Remove a key and every value under it, returning all removed values when the key
     /// existed.
-    fn remove_header<K>(&mut self, key: K) -> Option<Self::OwnedValues>
-    where
-        K: Borrow<Self::Key>;
+    fn remove_header(&mut self, key: HeaderKeyRef<'_>) -> Option<Self::OwnedValues>;
 }
 
 /// 两端都必须认识的标准头键。
