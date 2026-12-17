@@ -506,9 +506,7 @@ where
     where
         H: TrHeaders + ?Sized,
     {
-        if self.provider_().is_none() {
-            return Option::None;
-        }
+        self.provider_()?;
         let values = headers.try_get_std_headers(StdHeaderKey::Auth_Challenge)?;
         for value in values {
             if let Result::Ok(challenge) =

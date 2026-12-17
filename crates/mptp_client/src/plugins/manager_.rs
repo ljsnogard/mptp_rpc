@@ -265,8 +265,10 @@ mod tests_ {
             }
         }
 
-        let view = OwnedManager.cookies();
-        drop(OwnedManager);
+        let view = {
+            let manager = OwnedManager;
+            manager.cookies()
+        };
         let meta = MptpRequestMeta::new(AccessMethod::View, "/");
         assert!(
             view.cookie_target_spec(&meta)
