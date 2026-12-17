@@ -34,6 +34,8 @@ buffex = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 # 但不把抽象契约定义在这里，避免宏展开与核心实现互相绑定。
 abs_rpc_serv = { path = "../abs_rpc_serv" }
 mptp_smux = { path = "../mptp_smux" }
+# 协议无关的操作策略词汇与凭据管理由 mptp_client 拥有；RPC 层只保留 typed 适配。
+mptp_client = { path = "../mptp_client" }
 # 前缀线格式由 mptp_wire 拥有；RPC 层不再依赖具体传输的 messaging 别名。
 mptp_wire = { path = "../mptp_wire" }
 # abs_smux = { path = "../../../abs_smux" }
@@ -43,11 +45,6 @@ mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0"
 # 只用到 `futures::future::join`（纯 `core` 组合子），因此关掉默认的 std / executor /
 # async-await 特性，保持 no_std。
 futures = { version = "0.3", default-features = false }
-
-# AuthManager 的 singleflight 门闩：协作式异步读写锁，不绑定运行时。
-atomic_sync = { git = "https://github.com/ljsnogard/abs_sync.rs.git" }
-# AuthManager 的 singleflight 通知源：一个进行中的登录对应一个取消源，等待者可取消地等待。
-cantok_rs = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 
 [dev-dependencies]
 # Phase 0 删除了旧的协议 / 冒烟测试；这些依赖留给 Phase 2 的真实多流集成测试。
@@ -72,6 +69,8 @@ futures = { version = "0.3", features = ["executor"] }
 # 集成测试自己写 step 函数时要直接用到取消令牌与生成宏；与主依赖同一个源。
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+# policy 单元测试直接构造取消源验证 singleflight 等待者取消。
+cantok_rs = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 
 [features]
 # 缺省后端是 **tokio**：Phase 2 的真实多流测试走 `buffex_tokio_adapt` + `smux_v1` 的 tokio

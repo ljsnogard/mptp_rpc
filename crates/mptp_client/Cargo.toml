@@ -1,0 +1,27 @@
+[package]
+edition = "2024"
+name = "mptp_client"
+version = "0.1.0"
+
+description = "High-level pluggable MPTP client with cookie, credential and attempt-policy plugins."
+repository.workspace = true
+keywords = ["mptp", "rpc"]
+categories = ["no-std"]
+license.workspace = true
+readme = "README.md"
+
+[dependencies]
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
+abs_mptp = { path = "../abs_mptp" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+atomic_sync = { git = "https://github.com/ljsnogard/abs_sync.rs.git" }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
+cantok_rs = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
+mptp_smux = { path = "../mptp_smux", default-features = false, features = ["client"] }
+mptp_wire = { path = "../mptp_wire" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

@@ -4,6 +4,7 @@ members = [
     "crates/abs_mptp",
     "crates/abs_rpc_serv",
     "crates/mptp_serving",
+    "crates/mptp_client",
     "crates/mptp_smux",
     "crates/mptp_wire",
     "crates/rpc_core_v1",

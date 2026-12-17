@@ -68,6 +68,16 @@
   已实现并关闭（2026-12-16）。`copy_all_async_` 改为 `PipeJoin` 适配层，保留 `CopyError`
   错误映射、预取消检查与 `TrConsumerState` / `TrProducerState` 缺失回退；`copy_sized_async_`
   保留限长实现。排空扩展拟议见 [buffex.rs#2](https://github.com/ljsnogard/buffex.rs/issues/2)。
+- [#11 高层 MPTP 客户端插件系统：独立 mptp_client crate、TrMptpPluginsManager（GAT）与可扩展 PluggableMptpClient](https://github.com/ljsnogard/mptp_rpc/issues/11)：
+  进行中。新增独立 crate `crates/mptp_client`：GAT 插件管理器（Cookies / Credentials /
+  AttemptPolicy 槽位，所有槽位恒存在并带无害默认实现）、基于 `mm_ptr::Shared`/`Weak` 的
+  cookie/credential 插件、默认尝试策略与 `PluggableMptpClient` 的原始 MPTP unary 操作；
+  `OperationCapabilities`/`AttemptPlan`/`AuthManager` 等协议无关策略类型迁入新 crate，
+  `rpc_core_v1` 暂时 re-export。流式（Pull/Push）插件入口与文档更新待后续；RPC typed
+  codec/`ClientProxy`/宏接入见 #12。
+- [#12 RPC typed 操作适配与 ClientProxy/#[rpc] 宏接入（直接替换 ClientPolicy，依赖 #11）](https://github.com/ljsnogard/mptp_rpc/issues/12)：
+  待设计/实施。用 `mptp_client` 的插件管理器替换 `rpc_core_v1::ClientPolicy` 及相关策略面
+  （不保留兼容 facade），将 typed unary 与 `ClientProxy`/`#[rpc]` 宏接入插件生命周期。
 
 ---
 
