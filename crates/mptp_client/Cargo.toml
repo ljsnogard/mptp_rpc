@@ -11,6 +11,7 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
+abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
 abs_mptp = { path = "../abs_mptp" }
@@ -24,4 +25,5 @@ mptp_smux = { path = "../mptp_smux", default-features = false, features = ["clie
 mptp_wire = { path = "../mptp_wire" }
 
 [dev-dependencies]
+abs_art-mock_clock = { git = "https://github.com/ljsnogard/abs_art.git" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
