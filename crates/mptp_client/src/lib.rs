@@ -28,6 +28,7 @@ extern crate alloc;
 extern crate std;
 
 mod client_;
+pub mod clock_;
 pub mod cookies_;
 pub mod credentials_;
 pub mod error_;
@@ -40,6 +41,7 @@ pub mod x_deps;
 mod tests_;
 
 pub use client_::PluggableMptpClient;
+pub use clock_::{MptpElapsedClock, TrMptpElapsedClock};
 pub use cookies_::{MptpCookiePlugin, NoCookies, TrMptpCookiesPlugin};
 pub use credentials_::{
     MptpCredentialObservation, MptpTokenCredentialsPlugin, NoCredentials, TrMptpCredentialsPlugin,

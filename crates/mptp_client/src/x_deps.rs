@@ -7,6 +7,7 @@
 //! This module re-exports dependency crates so downstream users and doctests do not need to
 //! declare duplicate versions.
 
+pub use abs_art;
 pub use abs_buff;
 pub use abs_cancel;
 pub use abs_mm;
