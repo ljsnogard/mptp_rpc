@@ -16,19 +16,16 @@ use alloc::{
     collections::{BTreeMap, btree_map::Entry},
     vec::Vec,
 };
-use core::{
-    alloc::AllocatorClone,
-    time::Duration,
-};
+use core::{alloc::AllocatorClone, time::Duration};
 
+use abs_denco::type_id::TrHasTypeId;
 use abs_mptp::{
     cookies::TrCookieRequest,
     spec::{
-        HeaderKeyRef, HeaderValueRef, StdHeaderKey, TrHeaders, TrHeadersMut,
-        TrNumOrObj, TrTypedEnvelope,
+        HeaderKeyRef, HeaderValueRef, StdHeaderKey, TrHeaders, TrHeadersMut, TrNumOrObj,
+        TrTypedEnvelope,
     },
 };
-use abs_denco::type_id::TrHasTypeId;
 use abs_str::str_alloc::String;
 use atomic_sync::rwlock::cooperative::CooperativeRwLockOwned;
 use gen_mcf2::gen_may_cancel_future;
@@ -44,8 +41,8 @@ use super::{
 use crate::{
     path::normalize_path,
     x_deps::{
-        abs_cancel::{TrCancellationToken, TrMayCancel},
         abs_cancel,
+        abs_cancel::{TrCancellationToken, TrMayCancel},
         gen_mcf2,
     },
 };
@@ -368,7 +365,10 @@ impl<A: AllocatorClone + Send + Sync + 'static> InMemCookiesJar<A> {
     }
 
     /// 清理过期条目，返回清理数量。
-    pub fn prune_async<'f>(&'f self, elapsed: Duration) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, CookieError>> + Send {
+    pub fn prune_async<'f>(
+        &'f self,
+        elapsed: Duration,
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<usize, CookieError>> + Send {
         PruneAsync::new(self, elapsed)
     }
 
@@ -532,7 +532,10 @@ where
 
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(Clear, pub(crate), new(pub(crate)))]
-async fn clear_async_<'f, A, K>(jar: &'f InMemCookiesJar<A>, cancel: K) -> Result<usize, CookieError>
+async fn clear_async_<'f, A, K>(
+    jar: &'f InMemCookiesJar<A>,
+    cancel: K,
+) -> Result<usize, CookieError>
 where
     A: AllocatorClone + Send + Sync + 'static,
     K: TrCancellationToken,

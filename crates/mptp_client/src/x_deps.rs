@@ -12,6 +12,7 @@ pub use abs_buff;
 pub use abs_cancel;
 pub use abs_mm;
 pub use abs_mptp;
+pub use abs_str;
 pub use atomic_sync;
 pub use cantok_rs;
 pub use gen_mcf2;
