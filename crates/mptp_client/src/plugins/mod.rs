@@ -12,6 +12,7 @@
 mod attempt_;
 mod cookies_;
 mod credentials_;
+mod manager_;
 mod request_meta_;
 
 pub use attempt_::{
@@ -21,4 +22,5 @@ pub use attempt_::{
 };
 pub use cookies_::{MptpCookieTargetSpec, NoCookies, TrMptpCookiesPlugin};
 pub use credentials_::{NoCredentials, TrMptpCredentialsPlugin};
+pub use manager_::{MptpPlugins, TrMptpPluginsManager};
 pub use request_meta_::MptpRequestMeta;
