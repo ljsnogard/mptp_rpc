@@ -28,12 +28,14 @@ extern crate alloc;
 extern crate std;
 
 mod client_;
+pub mod client_error_;
 pub mod clock_;
 pub mod cookies_;
 pub mod credentials_;
 pub mod error_;
 pub mod manager_;
 pub mod operation_;
+pub mod pluggable_;
 pub mod plugins;
 pub mod policy_;
 pub mod x_deps;
