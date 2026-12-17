@@ -5,9 +5,10 @@
   [`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md) 为准）。
 - 适用范围：从「发起一次最简单的 MPTP 请求」讲到「让请求带上结构化的 Cookie」。
   以 `mptp_smux` 的客户端 / 服务端 API 为表面入口，再展开到 `mptp_wire` 的线上数据与
-  `rpc_core_v1` 的自动 cookie / 策略层。
+  `mptp_client` 的新插件客户端，以及仍保留给 #12 的 `rpc_core_v1` 旧策略层。
 - 相关 crate：`mptp_smux`（客户端 / 服务端会话）、`mptp_wire`（请求前缀、头表、体、
-  Cookie 线格式）、`mptp_serving`（服务端中间件）、`rpc_core_v1`（客户端操作策略）。
+  Cookie 线格式）、`mptp_serving`（服务端中间件）、`mptp_client`（标准插件客户端）、
+  `rpc_core_v1`（仍使用旧策略的 RPC typed 层）。
 
 > 说明：下文假定已经有一条建立好的多流连接，并且已经构造出 `client: MptpClient<C>`，
 > 服务端也已经用 `MptpServlet<C, H>` 在监听。连接配置、ring 内存准备、tokio/compio
@@ -422,8 +423,57 @@ jar.apply_set_cookie_header_async(&target, Duration::ZERO, response_headers)
 `MptpContext` 与 cookie 目标使用同一份 canonical path（补前导 `/`、删除 dot-segment、
 折叠重复 `/`、保留尾 `/`；不做 percent-decoding）。
 
-在原始 `MptpClient` 上，jar 不会自动生效：上面两次调用由调用者负责。若使用
-`rpc_core_v1` 的操作策略入口，则这两步由策略层自动完成：
+在原始 `MptpClient` 上，jar 不会自动生效：上面两次调用由调用者负责。自动 cookie 与
+认证恢复目前有两条接线。
+
+#### 3.4.1 新插件客户端（`mptp_client`，#11）
+
+`mptp_client::PluggableMptpClient` 实现标准 `abs_mptp::client::TrMptpClient`，通过
+`MptpPlugins` 组合 cookie、credential 与 attempt policy。cookie 插件接收共享 jar、
+elapsed 时钟、插件 allocator、默认 host 与 secure 标志：
+
+```rust
+use abs_mm::CoreAlloc;
+use mm_ptr::Shared;
+use mptp_client::{
+    MptpAuthAttemptPolicy, MptpCookiePlugin, MptpElapsedClock, MptpPlugins,
+    MptpTokenCredentialsPlugin, PluggableMptpClient, TrMptpElapsedClock,
+};
+use mptp_wire::cookies::InMemCookiesJar;
+
+let jar = Shared::new(InMemCookiesJar::new(std::alloc::Global), CoreAlloc);
+let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+    Shared::new(MptpElapsedClock::new(runtime_clock), CoreAlloc);
+let plugins = MptpPlugins::new(
+    MptpCookiePlugin::new(
+        jar,
+        clock,
+        std::alloc::Global,
+        Some("api.example.com"),
+        true,
+    ),
+    MptpTokenCredentialsPlugin::new(credential_provider, std::alloc::Global),
+    MptpAuthAttemptPolicy,
+);
+let client = PluggableMptpClient::new(low_level_client, plugins);
+```
+
+调用者只走标准 `TrMptpClient` 流程：`request_roundtrip_async(prefix)` 快照请求前缀，
+发送请求体与可选 suffix，然后 `recv_resp_prefix_async`。客户端在发送前运行 credential
+prepare 与 cookie target/attach，在回复前缀到达后（包括 401/403/5xx）运行 cookie
+apply、credential observe 与策略，并在满足可恢复 401、可重放、非流式、请求体完整捕获、
+未发 suffix 与预算条件时自动获取凭据并重试一次。`Call` 默认不可重放；幂等 unary 需要在
+自己的请求前缀包装类型中覆盖 `TrRequestPrefix::replayability`。`Pull` / `Push` 与已发
+suffix 不重试。`MptpPlugins::empty()` / `NoAttemptPolicy` 不启用自动重试；凭据插件与
+`MptpAuthAttemptPolicy` 是显式装配选择。
+
+`runtime_clock` 应来自宿主的 `abs_art::TrClock`；测试可使用
+`abs_art-mock_clock::ManualClock`。不要传 `Duration::ZERO` 掩盖过期。新客户端的请求
+写端会在等待回复前缀前半关闭，旧会话在凭据获取成功后、建立重试尝试前释放。
+
+#### 3.4.2 RPC typed 旧策略入口（保留给 #12）
+
+`rpc_core_v1` 的 typed unary 入口目前仍使用 `ClientPolicy`：
 
 ```rust
 use std::sync::Arc;
@@ -445,6 +495,8 @@ let policy = ClientPolicy::new()
 `TrCredentialManager`）与 `with_cookie_secure(true)`；401 挑战后的有限重试逻辑见
 [`crates/rpc_core_v1/src/client/policy.rs`](../crates/rpc_core_v1/src/client/policy.rs)
 与 [`crates/rpc_core_v1/tests/policy_e2e.rs`](../crates/rpc_core_v1/tests/policy_e2e.rs)。
+这条 RPC typed 路径将在 #12 中直接替换为基于新插件管理器的实现；在此之前
+`mptp_client::policy_` 保留其使用的旧策略核心类型。
 
 ---
 
@@ -457,7 +509,8 @@ let policy = ClientPolicy::new()
 | `.body_bytes(b"abc")` | 头表增加 `Body_Size = 3`，随后发送 `61 62 63` | handler 用 `req_body_async()` 读取；不读则收尾 drain |
 | `.header(StdHeaderKey::Cookie, value)` | 头表增加 `Cookie`（`0xB3`）entry，值为 `Obj(CookieHeader)` | 通用 handler 解码 `CookieHeader`；`AuthMiddleware` 另读 AuthToken cookie |
 | handler `.add_header(Set_Cookie, value)` | 回复头表出现 `Set-Cookie`（`0xD3`）entry，值 `Obj(SetCookieDirective)` | 客户端解析并写入 jar / 清理或轮换凭据 |
-| `ClientPolicy` + `call_endpoint_typed_with_policy_async` | 与手工构造相同的前缀，但 cookie jar 的 attach / apply 与 401 挑战重试由策略层自动完成 | 服务端返回 401/403 时按 `Auth_Challenge` 与策略有限重试，403 不登录 |
+| `PluggableMptpClient` + 标准 `TrMptpClient` | 与手工构造相同的前缀；credential/cookie prepare、回复观察与必要时的一次认证重放由插件客户端自动完成 | 可恢复 401 且请求可重放/非流式/未发 suffix/预算内时重试一次；403、流式、suffix 与不可重放请求不登录 |
+| `ClientPolicy` + `call_endpoint_typed_with_policy_async` | 旧 RPC typed 策略入口（#12 前）；cookie jar 的 attach / apply 与 401 挑战重试仍由该策略层自动完成 | 服务端返回 401/403 时按 `Auth_Challenge` 与策略有限重试，403 不登录 |
 
 ---
 
@@ -482,3 +535,7 @@ let policy = ClientPolicy::new()
   [`crates/mptp_serving/src/auth.rs`](../crates/mptp_serving/src/auth.rs)
 - 客户端操作策略与自动 cookie：
   [`crates/rpc_core_v1/src/client/policy.rs`](../crates/rpc_core_v1/src/client/policy.rs)
+- 新插件客户端与自动策略：
+  [`crates/mptp_client/README.md`](../crates/mptp_client/README.md)、
+  [`crates/mptp_client/src/pluggable_.rs`](../crates/mptp_client/src/pluggable_.rs)、
+  [`crates/mptp_client/src/plugins/mod.rs`](../crates/mptp_client/src/plugins/mod.rs)
