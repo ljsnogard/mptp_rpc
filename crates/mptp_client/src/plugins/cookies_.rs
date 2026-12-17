@@ -359,7 +359,7 @@ where
             jar_: CookieJarHandle_::Shared(jar),
             clock_: clock,
             alloc_: alloc,
-            default_host_: default_host_,
+            default_host_,
             secure_: secure,
         }
     }
@@ -379,7 +379,7 @@ where
             jar_: CookieJarHandle_::Weak(jar),
             clock_: clock,
             alloc_: alloc,
-            default_host_: default_host_,
+            default_host_,
             secure_: secure,
         }
     }

@@ -61,6 +61,7 @@ smux_core = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-featu
 # `TrLocalScope`（把连接循环投到本线程本地队列上）在 `abs_art` 里；门面只转发运行时值，
 # 不转发这个 trait。
 abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }
+abs_art-mock_clock = { git = "https://github.com/ljsnogard/abs_art.git" }
 buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 anyhow = "1"
 # 测试允许使用 std（含 `futures` 的 std 执行器 `block_on`）；库本体仍是 `#![no_std]`，

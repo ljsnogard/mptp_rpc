@@ -27,36 +27,21 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-mod client_;
 mod capture_;
 pub mod client_error_;
 pub mod clock_;
-pub mod cookies_;
-pub mod credentials_;
-pub mod error_;
-pub mod manager_;
-pub mod operation_;
 pub mod pluggable_;
 pub mod plugins;
 pub mod policy_;
 pub mod x_deps;
 
-#[cfg(test)]
-mod tests_;
-
-pub use client_::PluggableMptpClient;
+pub use client_error_::MptpClientError;
 pub use clock_::{MptpElapsedClock, TrMptpElapsedClock};
-pub use cookies_::{MptpCookiePlugin, NoCookies, TrMptpCookiesPlugin};
-pub use credentials_::{
-    MptpCredentialObservation, MptpTokenCredentialsPlugin, NoCredentials, TrMptpCredentialsPlugin,
-};
-pub use error_::{MptpClientError, MptpPluginError};
-pub use manager_::{MptpPlugins, TrMptpPluginsManager};
-pub use operation_::{MptpAttemptResult, MptpCallOutcome, MptpResponse, MptpUnaryRequest};
-pub use policy_::{
-    AttemptAction, AttemptBudget, AttemptController, AttemptFailureKind, AttemptObservation,
-    AttemptPlan, AuthAttemptPolicyPlugin, AuthManager, AuthOutcomeClassifier, AuthRetryPolicy,
-    CredentialError, CredentialRequest, NoCredentialManager, OperationCapabilities, OutcomeClass,
-    TrAttemptPolicy, TrCredentialManager, TrCredentialProvider, TrMptpAttemptPolicyPlugin,
-    TrOutcomeClassifier,
+pub use pluggable_::PluggableMptpClient;
+pub use plugins::{
+    MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation, MptpAuthAttemptPolicy,
+    MptpCookiePlugin, MptpCookieTargetSpec, MptpOutcomeClass, MptpPluginError, MptpPlugins,
+    MptpRequestMeta, MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCookies, NoCredentials,
+    TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin, TrMptpCredentialProvider,
+    TrMptpCredentialsPlugin, TrMptpPluginsManager,
 };

@@ -913,6 +913,19 @@ where
         }
         let response = {
             let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
+            // 标准 `TrRoundtripSession` 没有单独的关闭请求写端入口；在等待回复前缀前，
+            // 请求体与可选 suffix 都已经发送完毕，此时半关闭写端，避免服务端收尾时一直
+            // 等待对端 EOF，也保证旧会话在获取凭据期间不会再阻塞服务端接收新会话。
+            if matches!(
+                inner.state(),
+                RoundtripState::WaitingResp | RoundtripState::SendingSuffix
+            ) {
+                inner
+                    .close_req_async()
+                    .may_cancel_with(cancel.child_token())
+                    .await
+                    .map_err(|error| map_low_error_(error, &cancel))?;
+            }
             inner
                 .recv_resp_prefix_async()
                 .may_cancel_with(cancel.child_token())

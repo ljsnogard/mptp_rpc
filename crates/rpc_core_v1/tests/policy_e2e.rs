@@ -25,11 +25,13 @@ use std::{
 };
 
 use abs_art_facade::TrLocalScope;
+use abs_art_mock_clock::ManualClock;
 use buffex_tokio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
-    AuthAttemptPolicyPlugin, MptpCookiePlugin, MptpPlugins, MptpTokenCredentialsPlugin,
-    MptpUnaryRequest, NoCredentials, PluggableMptpClient,
+    MptpAuthAttemptPolicy, MptpCookiePlugin, MptpElapsedClock, MptpPluginError, MptpPlugins,
+    MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
+    TrMptpCredentialProvider, TrMptpElapsedClock,
 };
 use mptp_serving::{
     AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware, Endpoint,
@@ -41,7 +43,7 @@ use mptp_smux::{
     x_deps::abs_smux::conn::TrConnection,
 };
 use mptp_wire::{
-    Headers,
+    Headers, RequestPrefix,
     cookies::{
         AuthToken, CookieKey, CookieRequestTarget, CookieValue, InMemCookiesJar,
         SetCookieDirective, set_cookie_directive_to_header_val,
@@ -58,11 +60,14 @@ use rpc_core_v1::{
     stream::{BodyCodec, RpcDataTypeInfo},
     x_deps::{
         abs_art_facade,
+        abs_buff::SliceBuffRead,
         abs_cancel::{CancelledToken, NonCancellableToken, TrCancellationToken, TrMayCancel},
         abs_mm::CoreAlloc,
         abs_mptp::{
-            auth::AuthChallengeError,
+            auth::{AuthChallengeError, TrAuthChallenge},
+            client::{TrMptpClient, TrRoundtripSession},
             cookies::{Expiration, TrCookiesJar},
+            messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix},
             spec::{Status, StdHeaderKey, access_method::AccessMethod},
         },
         mm_ptr::Shared,
@@ -934,20 +939,28 @@ async fn canonical_path_scenario_() {
     .await;
 }
 
-/// 原始 MPTP 登录提供者：通过同一连接上的另一个 `PluggableMptpClient` 调 `/login`。
+/// 原始 MPTP 登录提供者用的插件组合：共享 cookie jar，无凭据、无自动重试。
+type RawLoginPlugins = MptpPlugins<MptpCookiePlugin, NoCredentials, NoAttemptPolicy>;
+
+/// 原始 MPTP 登录提供者用的标准可插拔客户端。
+type RawLoginClient = PluggableMptpClient<TestClientCfg, RawLoginPlugins>;
+
+/// 原始 MPTP 登录提供者：通过同一连接上的另一个标准客户端调用 `/login`。
 struct RawLoginProvider {
-    /// 登录用的可插拔客户端（共享 cookie jar，无 credential 管理器）。
-    client_: PluggableMptpClient<
-        TestClientCfg,
-        MptpPlugins<MptpCookiePlugin, NoCredentials, AuthAttemptPolicyPlugin>,
-    >,
+    /// 登录用的可插拔客户端（共享 cookie jar，无 credential 管理器、无自动重试）。
+    client_: RawLoginClient,
 }
 
-impl TrCredentialProvider for RawLoginProvider {
-    fn login_async<'f>(
+impl TrMptpCredentialProvider for RawLoginProvider {
+    type Error = MptpPluginError<Global>;
+
+    fn login_async<'f, C>(
         &'f self,
-        _request: &'f CredentialRequest,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), CredentialError>> {
+        _challenge: &'f C,
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), Self::Error>> + 'f
+    where
+        C: TrAuthChallenge + ?Sized,
+    {
         RawLoginFutureAsync::new(self)
     }
 }
@@ -957,71 +970,129 @@ impl TrCredentialProvider for RawLoginProvider {
 async fn raw_login_future_<'f, K>(
     provider: &'f RawLoginProvider,
     cancel: K,
-) -> Result<(), CredentialError>
+) -> Result<(), MptpPluginError<Global>>
 where
     K: TrCancellationToken,
 {
     let body = [0xa1u8, b'x'];
-    let outcome = provider
+    let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/login", Global);
+    prefix
+        .headers_mut(Global)
+        .set_num(StdHeaderKey::Body_Size, body.len() as u16);
+    let mut session = provider
         .client_
-        .send_unary_async(
-            MptpUnaryRequest::new(
-                AccessMethod::Call,
-                "/login",
-                OperationCapabilities::unary_login(),
-            )
-            .with_body(&body),
-            Duration::ZERO,
-        )
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
-        .await;
-    match outcome.result() {
-        Result::Ok(response) if response.status() == Status::Ok => Result::Ok(()),
-        _ => Result::Err(CredentialError::Failed(String::from("原始 MPTP 登录失败"))),
+        .await
+        .map_err(|_error| MptpPluginError::Unavailable)?;
+    let mut body_reader = SliceBuffRead::new(&body[..]);
+    let _ = session
+        .send_req_body_async(&mut body_reader)
+        .may_cancel_with(cancel.child_token())
+        .await
+        .map_err(|_error| MptpPluginError::Unavailable)?;
+    let response = session
+        .recv_resp_prefix_async()
+        .may_cancel_with(cancel.child_token())
+        .await
+        .map_err(|_error| MptpPluginError::Unavailable)?;
+    if TrResponsePrefix::status(&response) == Status::Ok {
+        Result::Ok(())
+    } else {
+        Result::Err(MptpPluginError::Unavailable)
     }
 }
 
-/// 用 `mptp_client` 的原始可插拔客户端完成一次受保护调用：cookie 插件自动携带/更新
-/// `Set-Cookie`，credential 插件观察 401 挑战并通过登录 provider 取凭据后重试。
+/// 可重放的 `Call` 请求前缀包装：`Call` 默认不可重放，这里为幂等 `/protected` 显式声明。
+struct ReplayableCallPrefix_ {
+    /// 实际前缀。
+    inner_: RequestPrefix<Global>,
+}
+
+impl TrMsgPrefix for ReplayableCallPrefix_ {
+    type Headers<'f>
+        = Headers<Global>
+    where
+        Self: 'f;
+
+    fn headers(&self) -> Option<&Self::Headers<'_>> {
+        self.inner_.headers()
+    }
+}
+
+impl TrRequestPrefix for ReplayableCallPrefix_ {
+    fn method(&self) -> AccessMethod {
+        self.inner_.method()
+    }
+
+    fn location(&self) -> &str {
+        self.inner_.location()
+    }
+
+    fn replayability(&self) -> RequestReplayability {
+        RequestReplayability::Replayable
+    }
+}
+
+/// 用标准可插拔客户端完成一次受保护调用：cookie 插件自动携带/更新 `Set-Cookie`，
+/// credential 插件观察 401 挑战并通过登录 provider 取凭据后重试一次。
 async fn raw_pluggable_client_scenario_() {
     let state = TestState::new_(false);
     let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
     let jar_for_login = jar.clone();
     let jar_for_main = jar;
     with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
         let login_plugins = MptpPlugins::new(
-            MptpCookiePlugin::new(jar_for_login, Option::Some("test.local"), true),
+            MptpCookiePlugin::new(
+                jar_for_login,
+                clock.clone(),
+                Global,
+                Option::Some("test.local"),
+                true,
+            ),
             NoCredentials,
-            AuthAttemptPolicyPlugin,
+            NoAttemptPolicy,
         );
         let login_client = PluggableMptpClient::new(login_client, login_plugins);
         let provider = RawLoginProvider {
             client_: login_client,
         };
         let main_plugins = MptpPlugins::new(
-            MptpCookiePlugin::new(jar_for_main, Option::Some("test.local"), true),
-            MptpTokenCredentialsPlugin::new(AuthManager::new(provider)),
-            AuthAttemptPolicyPlugin,
+            MptpCookiePlugin::new(
+                jar_for_main,
+                clock,
+                Global,
+                Option::Some("test.local"),
+                true,
+            ),
+            MptpTokenCredentialsPlugin::new(provider, Global),
+            MptpAuthAttemptPolicy,
         );
         let main_client = PluggableMptpClient::new(client, main_plugins);
         let body = [0xa1u8, b'x'];
-        let outcome = main_client
-            .send_unary_async(
-                MptpUnaryRequest::new(
-                    AccessMethod::Call,
-                    "/protected",
-                    OperationCapabilities::unary_idempotent(),
-                )
-                .with_body(&body),
-                Duration::ZERO,
-            )
+        let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/protected", Global);
+        prefix
+            .headers_mut(Global)
+            .set_num(StdHeaderKey::Body_Size, body.len() as u16);
+        let mut session = main_client
+            .request_roundtrip_async(ReplayableCallPrefix_ { inner_: prefix })
             .may_cancel_with(NonCancellableToken::new())
-            .await;
-        match outcome.result() {
-            Result::Ok(response) => assert_eq!(response.status(), Status::Ok),
-            Result::Err(error) => panic!("原始可插拔客户端调用失败：{error}"),
-        }
-        assert_eq!(outcome.attempts(), 2u32);
+            .await
+            .expect("应能建立受保护会话");
+        let mut body_reader = SliceBuffRead::new(&body[..]);
+        let _ = session
+            .send_req_body_async(&mut body_reader)
+            .may_cancel_with(NonCancellableToken::new())
+            .await
+            .expect("应能发送请求体");
+        let response = session
+            .recv_resp_prefix_async()
+            .may_cancel_with(NonCancellableToken::new())
+            .await
+            .expect("应能接收回复前缀");
+        assert_eq!(TrResponsePrefix::status(&response), Status::Ok);
         assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
         assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
     })
@@ -1032,15 +1103,17 @@ async fn raw_pluggable_client_scenario_() {
 /// Test that the cookie, credential and attempt-policy plugins cooperate through
 /// `PluggableMptpClient` over a real connection.
 ///
-/// - 手段：用 `mptp_client` 的组合插件发送可重放幂等 unary 到受保护资源；cookie 插件
-///   共享 jar，credential 插件的 provider 用另一个原始客户端调用 `/login`。
-/// - 判断：首次 401 后只登录一次并重试成功（attempts=2），受保护 handler 只执行一次。
+/// - 手段：用 `mptp_client` 的组合插件通过标准 `TrMptpClient` 流程发送可重放幂等
+///   unary 到受保护资源；cookie 插件共享 jar，credential 插件的 provider 用另一个
+///   标准客户端调用 `/login`。
+/// - 判断：首次 401 后只登录一次并重试成功，受保护 handler 只执行一次。
 ///
-/// - Means: send a replayable idempotent unary to the protected resource using the
-///   `mptp_client` plugin stack; the cookie plugin shares the jar and the credential
-///   provider calls `/login` through another raw client.
-/// - Verdict: after the first 401, login happens once and the retry succeeds
-///   (attempts = 2); the protected handler runs once.
+/// - Means: send a replayable idempotent unary to the protected resource through the
+///   standard `TrMptpClient` flow using the `mptp_client` plugin stack; the cookie plugin
+///   shares the jar and the credential provider calls `/login` through another standard
+///   client.
+/// - Verdict: after the first 401, login happens once and the retry succeeds; the
+///   protected handler runs once.
 #[test]
 fn policy_e2e_raw_pluggable_client_plugins_() {
     run_isolated_(raw_pluggable_client_scenario_);

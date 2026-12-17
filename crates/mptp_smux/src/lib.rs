@@ -91,9 +91,7 @@ pub use bumplist_alloc::PageSize;
 pub use error_::{ClientError, ProtocolError, ServeError, StateError, TransportError};
 pub use method_set_::MethodSet;
 pub use mptp_wire as messaging;
-pub use mptp_wire::{
-    HeaderEntry, HeaderKey, HeaderVal, Headers, RequestPrefix, ResponsePrefix, U16OrStr,
-};
+pub use mptp_wire::{HeaderKey, HeaderVal, Headers, RequestPrefix, ResponsePrefix, U16OrStr};
 pub use ring_prepare_::{PeerRole, RingBuffs, TrPrepFactory, TrPrepareCtx};
 pub use session_state_::ServingState;
 
