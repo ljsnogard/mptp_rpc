@@ -129,3 +129,35 @@ where
     /// 读取本次回复的后缀流。调用时并非处于能读取后缀流的状态则报错。
     fn recv_resp_suffix_async<'f>(&'f mut self) -> Self::RecvSuffixAsync<'f>;
 }
+
+/// 可以显式半关闭请求写端的往返会话。
+///
+/// `TrRoundtripSession` 只描述请求体 / 后缀与回复方向的能力；有些实现会在等待回复前缀时
+/// 自动半关闭写端，另一些实现则需要调用方显式完成。本子 trait 把“显式半关闭请求写端”
+/// 作为可选能力独立出来，供通用请求构建层在发送完请求体与后缀后调用。
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::client::{TrMptpCloseReqSession, TrRoundtripSession};
+///
+/// fn assert_closeable<'a, C, S>()
+/// where
+///     C: abs_mptp::client::config::TrConfig,
+///     S: TrRoundtripSession<'a, C> + TrMptpCloseReqSession<'a, C>,
+/// {
+/// }
+/// ```
+pub trait TrMptpCloseReqSession<'a, C>: TrRoundtripSession<'a, C>
+where
+    C: client_config::TrConfig,
+    Self: 'a,
+{
+    /// 半关闭请求写端的异步类型。
+    type CloseReqAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, Self::Err>>
+    where
+        Self: 'f;
+
+    /// 半关闭请求写端；会话处于可关闭状态时返回关闭后的会话状态。
+    fn close_req_async<'f>(&'f mut self) -> Self::CloseReqAsync<'f>;
+}

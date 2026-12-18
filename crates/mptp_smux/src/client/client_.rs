@@ -47,6 +47,7 @@ use bumplist_alloc::{
     BigPage, BumpListAlloc, BumpListAllocError, MostFullFirst, PageSize, TrBumpListAlloc,
 };
 use gen_mcf2::gen_may_cancel_future;
+use mptp_request::TrMptpClientExt;
 use mptp_wire::XtWritePrefixAsync;
 
 use super::{
@@ -125,6 +126,24 @@ where
             BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, page_size)?;
         Result::Ok(MptpClient { conn_: conn, bump_: bump })
     }
+}
+
+impl<C, B> core::borrow::Borrow<B> for MptpClient<C, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    fn borrow(&self) -> &B {
+        &self.bump_
+    }
+}
+
+impl<C, B> TrMptpClientExt for MptpClient<C, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    type Bump = B;
 }
 
 impl<C, B> MptpClient<C, B>

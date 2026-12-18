@@ -36,7 +36,8 @@ use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
     MptpAuthAttemptPolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
     MptpPlugins, MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
-    TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock, TrMptpPluginsManager,
+    TrMptpClientExt, TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock,
+    TrMptpPluginsManager,
 };
 use mptp_serving::{
     AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware, Endpoint,
@@ -1571,6 +1572,66 @@ async fn raw_pluggable_cancel_acquire_scenario_() {
     .await;
 }
 
+/// 通过通用 `TrMptpClientExt` 方法糖在真实连接上发送带请求体与后缀的 `Call`。
+async fn generic_request_builder_scenario_() {
+    let state = TestState::new_(false);
+    with_connection_(state, move |client, _login_client, state| async move {
+        let client = PluggableMptpClient::new(client, MptpPlugins::empty());
+        let _ = client.head("/public");
+        let _ = client.view("/public");
+        let _ = client.post("/public");
+        let _ = client.drop("/public");
+        let _ = client.push("/public");
+        let _ = client.pull("/public");
+        let _ = client.invoke("/public");
+        let body = [0xa7u8, b'g', b'e', b'n', b'e', b'r', b'i', b'c'];
+        let response = client
+            .invoke("/public")
+            .body_bytes(&body)
+            .send_async()
+            .await
+            .expect("通用方法糖应能发起带请求体的 Call");
+        assert_eq!(response.status(), Status::Ok);
+        drop(response);
+        assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
+
+        let mut sized_reader = SliceBuffRead::new(&body[..]);
+        let response = client
+            .invoke("/public")
+            .body_sized(&mut sized_reader, body.len())
+            .send_async()
+            .await
+            .expect("通用方法糖应能发起定长请求体 Call");
+        assert_eq!(response.status(), Status::Ok);
+        drop(response);
+        assert_eq!(state.public_hits_.load(Ordering::SeqCst), 2usize);
+
+        let mut chunked_reader = SliceBuffRead::new(&body[..]);
+        let response = client
+            .invoke("/public")
+            .body_chunked(&mut chunked_reader)
+            .send_async()
+            .await
+            .expect("通用方法糖应能发起分块请求体 Call");
+        assert_eq!(response.status(), Status::Ok);
+        drop(response);
+        assert_eq!(state.public_hits_.load(Ordering::SeqCst), 3usize);
+
+        let mut suffix_reader = SliceBuffRead::new(&b"suffix"[..]);
+        let response = client
+            .invoke("/public")
+            .body_bytes(&body)
+            .suffix(&mut suffix_reader)
+            .send_async()
+            .await
+            .expect("通用方法糖应能发起带后缀的 Call");
+        assert_eq!(response.status(), Status::Ok);
+        drop(response);
+        assert_eq!(state.public_hits_.load(Ordering::SeqCst), 4usize);
+    })
+    .await;
+}
+
 /// 测试真实连接下 `PluggableMptpClient` 的 cookie / credential / 尝试策略插件协作。
 /// Test that the cookie, credential and attempt-policy plugins cooperate through
 /// `PluggableMptpClient` over a real connection.
@@ -1705,6 +1766,27 @@ fn policy_e2e_raw_pluggable_singleflight_() {
 #[test]
 fn policy_e2e_raw_pluggable_cancel_acquire_() {
     run_isolated_(raw_pluggable_cancel_acquire_scenario_);
+}
+
+/// 测试通用 `TrMptpClientExt` 方法糖在真实连接上共享请求体、后缀、半关闭与响应路径。
+/// Test that the generic `TrMptpClientExt` method sugar shares the request body, suffix,
+/// half-close and response path over a real connection.
+///
+/// - 手段：用空插件管理器包装真实连接上的 `PluggableMptpClient`，先构造七个方法糖的
+///   builder，再通过 `invoke` 发送 `body_bytes`、`body_sized`、`body_chunked` 与带 suffix
+///   的 `Call`。
+/// - 判断：四次回复状态均为 200，服务端公共 handler 命中四次，说明方法糖、定长/分块
+///   请求体、后缀与显式 close 都通过通用层完成，而不依赖 smux 旧 `RequestBuilder`。
+///
+/// - Means: wrap the real-connection `PluggableMptpClient` with an empty plugin manager,
+///   construct builders for all seven method-sugar entries, then send `Call`s with
+///   `body_bytes`, `body_sized`, `body_chunked` and an additional suffix.
+/// - Verdict: all four responses are 200 and the server public handler runs four times,
+///   proving the method sugar, sized/chunked bodies, suffix and explicit close all went
+///   through the generic layer rather than the old smux `RequestBuilder`.
+#[test]
+fn policy_e2e_generic_request_builder_() {
+    run_isolated_(generic_request_builder_scenario_);
 }
 
 /// 测试真实连接下的公共/受保护资源、可重放 unary 认证重试一次、cookie 自动携带、

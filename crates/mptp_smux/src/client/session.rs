@@ -55,7 +55,7 @@ use abs_buff::{
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
-    client::{RoundtripState, TrRoundtripSession},
+    client::{RoundtripState, TrMptpCloseReqSession, TrRoundtripSession},
     messaging::{TrMsgPrefix, TrRequestPrefix}
 };
 use bumplist_alloc::TrBumpListAlloc;
@@ -498,6 +498,22 @@ where
 
     fn recv_resp_suffix_async<'f>(&'f mut self) -> Self::RecvSuffixAsync<'f> {
         SessionRecvSuffixAsync::new(self)
+    }
+}
+
+impl<'a, C, P, B> TrMptpCloseReqSession<'a, C> for MptpSession<C, P, B>
+where
+    C: 'a + TrConfig<B>,
+    B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'a + TrRequestPrefix,
+    ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
+{
+    type CloseReqAsync<'f> = CloseReqAsync<'f, 'f, C, P, B>
+    where
+        Self: 'f;
+
+    fn close_req_async<'f>(&'f mut self) -> Self::CloseReqAsync<'f> {
+        MptpSession::close_req_async(self)
     }
 }
 
