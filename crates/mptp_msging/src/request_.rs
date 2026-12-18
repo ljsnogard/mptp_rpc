@@ -490,10 +490,7 @@ where
     }
 
     /// `Call`：调用功能。
-    fn invoke<'a>(
-        &'a self,
-        location: &str,
-    ) -> RequestBuilder<'a, Self, Self::Bump, NilBody, NoSuffix>
+    fn call<'a>(&'a self, location: &str) -> RequestBuilder<'a, Self, Self::Bump, NilBody, NoSuffix>
     where
         Self: 'a,
         Self::Bump: 'a,

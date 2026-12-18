@@ -1583,10 +1583,10 @@ async fn generic_request_builder_scenario_() {
         let _ = client.drop("/public");
         let _ = client.push("/public");
         let _ = client.pull("/public");
-        let _ = client.invoke("/public");
+        let _ = client.call("/public");
         let body = [0xa7u8, b'g', b'e', b'n', b'e', b'r', b'i', b'c'];
         let response = client
-            .invoke("/public")
+            .call("/public")
             .body_bytes(&body)
             .send_async()
             .await
@@ -1597,7 +1597,7 @@ async fn generic_request_builder_scenario_() {
 
         let mut sized_reader = SliceBuffRead::new(&body[..]);
         let response = client
-            .invoke("/public")
+            .call("/public")
             .body_sized(&mut sized_reader, body.len())
             .send_async()
             .await
@@ -1608,7 +1608,7 @@ async fn generic_request_builder_scenario_() {
 
         let mut chunked_reader = SliceBuffRead::new(&body[..]);
         let response = client
-            .invoke("/public")
+            .call("/public")
             .body_chunked(&mut chunked_reader)
             .send_async()
             .await
@@ -1619,7 +1619,7 @@ async fn generic_request_builder_scenario_() {
 
         let mut suffix_reader = SliceBuffRead::new(&b"suffix"[..]);
         let response = client
-            .invoke("/public")
+            .call("/public")
             .body_bytes(&body)
             .suffix(&mut suffix_reader)
             .send_async()
