@@ -469,6 +469,12 @@ suffix 不重试。`MptpPlugins::empty()` / `NoAttemptPolicy` 不启用自动重
 `abs_art-mock_clock::ManualClock`。不要传 `Duration::ZERO` 掩盖过期。新客户端的请求
 写端会在等待回复前缀前半关闭，旧会话在凭据获取成功后、建立重试尝试前释放。
 
+`PluggableMptpClient` 还实现了 `mptp_request::TrMptpClientExt`（`mptp_client` 根部
+重导出）。引入该 trait 后，可以用 `client.invoke("/api/me").body_bytes(...).send_async()`
+等方法糖；通用层只调用默认目标的 `request_roundtrip_async`，不包含 `MptpClient` 的
+`.dock()`、prepare 或 ring 逻辑。低层 `MptpClient` 的原有 `RequestBuilder` 与
+`Response<C>` 兼容路径保持不变。
+
 #### 3.4.2 RPC typed 旧策略入口（保留给 #12）
 
 `rpc_core_v1` 的 typed unary 入口目前仍使用 `ClientPolicy`：

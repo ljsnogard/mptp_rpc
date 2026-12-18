@@ -80,6 +80,15 @@
   开放待实施（依赖 #11 已于 2026-12-17 完成）。用 `mptp_client` 的插件管理器替换
   `rpc_core_v1::ClientPolicy` 及相关策略面（不保留兼容 facade），将 typed unary 与
   `ClientProxy`/`#[rpc]` 宏接入插件生命周期；后续工作清单见 #12 最新评论。
+- [#14 MPTP 通用请求 Builder 层：TrMptpClient 共享方法糖与泛型 Response](https://github.com/ljsnogard/mptp_rpc/issues/14)：
+  已实现待验收（2026-12-18）。新增传输无关 crate `mptp_request`：`TrMptpClientExt`
+  用关联 `Bump`（并要求 `Borrow<Bump>` 与 `TrBumpListAlloc + AllocatorClone + Send +
+  Sync`）提供 `request` / `head` / `view` / `post` / `drop` / `push` / `pull` /
+  `invoke` 方法糖，通用 `RequestBuilder` 携带独立 Bump 并在发送时移交前缀；新增
+  `TrMptpCloseReqSession` 子 trait 表达显式 `close_req_async`，标准会话与插件会话已实现。
+  `MptpClient` 旧低层 `RequestBuilder` / `.dock()` / `Response<C>` 与 `rpc_core_v1`
+  保持兼容；真实连接测试覆盖通用方法糖、定长/分块请求体、后缀与 close；设计记录与
+  实现状态见 issue。
 
 ---
 

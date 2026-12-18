@@ -36,6 +36,7 @@ pub mod policy;
 
 pub use client_error_::MptpClientError;
 pub use clock_::{MptpElapsedClock, TrMptpElapsedClock};
+pub use mptp_request::TrMptpClientExt;
 pub use pluggable_::{PluggableMptpClient, PluggableRoundtrip};
 pub use plugins::{
     MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation, MptpAuthAttemptPolicy,

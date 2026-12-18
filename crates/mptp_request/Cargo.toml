@@ -1,0 +1,19 @@
+[package]
+edition = "2024"
+name = "mptp_request"
+version = "0.1.0"
+
+description = "Transport-neutral request builder and method sugar for TrMptpClient"
+repository.workspace = true
+keywords = ["mptp", "client"]
+categories = ["no-std"]
+license.workspace = true
+readme = "README.md"
+
+[dependencies]
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_mptp = { path = "../abs_mptp" }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+mptp_wire = { path = "../mptp_wire" }

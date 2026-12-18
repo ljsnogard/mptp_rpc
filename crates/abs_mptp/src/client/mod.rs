@@ -17,4 +17,4 @@ pub mod config;
 mod roundtrip_;
 
 pub use client_::TrMptpClient;
-pub use roundtrip_::{RoundtripState, TrRoundtripSession};
+pub use roundtrip_::{RoundtripState, TrMptpCloseReqSession, TrRoundtripSession};

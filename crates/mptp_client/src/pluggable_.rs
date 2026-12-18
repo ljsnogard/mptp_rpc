@@ -24,7 +24,7 @@ use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
     auth::{AuthChallengeError, TrAuthChallenge},
-    client::{RoundtripState, TrMptpClient, TrRoundtripSession},
+    client::{RoundtripState, TrMptpClient, TrMptpCloseReqSession, TrRoundtripSession},
     messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix},
     spec::{
         HeaderKeyRef, HeaderValueRef, Status, StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut,
@@ -34,6 +34,7 @@ use abs_mptp::{
 use abs_str::str_alloc::String as AllocString;
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
+use mptp_request::TrMptpClientExt;
 use mptp_smux::{
     ClientError, DefaultBump,
     client::{MptpClient, MptpSession, RespBodyRead, RespSuffixRead, config::TrConfig},
@@ -151,6 +152,26 @@ where
         let template = RequestTemplate_::snapshot_(prefix, alloc);
         PluggableRequestAsync::<'f, 'f, C, P, B>::new(self, template)
     }
+}
+
+impl<C, P, B> core::borrow::Borrow<B> for PluggableMptpClient<C, P, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: TrMptpPluginsManager,
+{
+    fn borrow(&self) -> &B {
+        self.client_.bump()
+    }
+}
+
+impl<C, P, B> TrMptpClientExt for PluggableMptpClient<C, P, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: TrMptpPluginsManager,
+{
+    type Bump = B;
 }
 
 /// 标准插件客户端的一次请求会话。
@@ -318,6 +339,21 @@ where
 
     fn recv_resp_suffix_async<'f>(&'f mut self) -> Self::RecvSuffixAsync<'f> {
         PluggableRecvRespSuffixAsync::<'a, 'f, 'f, C, P, B>::new(self)
+    }
+}
+
+impl<'a, C, P, B> TrMptpCloseReqSession<'a, C> for PluggableRoundtrip<'a, C, P, B>
+where
+    C: 'a + TrConfig<B>,
+    B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'a + TrMptpPluginsManager,
+{
+    type CloseReqAsync<'f> = PluggableCloseReqAsync<'a, 'f, 'f, C, P, B>
+    where
+        Self: 'f;
+
+    fn close_req_async<'f>(&'f mut self) -> Self::CloseReqAsync<'f> {
+        PluggableCloseReqAsync::<'a, 'f, 'f, C, P, B>::new(self)
     }
 }
 
@@ -897,6 +933,33 @@ where
             .await
     };
     result.map_err(|error| map_low_error_(error, &cancel))
+}
+
+/// 显式半关闭插件会话的请求写端。
+#[allow(clippy::needless_lifetimes)]
+#[gen_may_cancel_future(PluggableCloseReq, pub, new(pub(crate)))]
+async fn pluggable_close_req_async_<'a, 'f, C, P, B, K>(
+    session: &'f mut PluggableRoundtrip<'a, C, P, B>,
+    cancel: K,
+) -> Result<RoundtripState, MptpClientError<B>>
+where
+    C: 'a + TrConfig<B>,
+    B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'a + TrMptpPluginsManager,
+    K: TrCancellationToken,
+{
+    if cancel.is_cancelled() {
+        return Result::Err(MptpClientError::Cancelled);
+    }
+    let inner = session
+        .inner_
+        .as_mut()
+        .ok_or(MptpClientError::Cancelled)?;
+    inner
+        .close_req_async()
+        .may_cancel_with(cancel.child_token())
+        .await
+        .map_err(|error| map_low_error_(error, &cancel))
 }
 
 /// 标准会话读取回复前缀并运行回复观察。

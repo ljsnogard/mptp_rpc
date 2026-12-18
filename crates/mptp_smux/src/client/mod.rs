@@ -20,6 +20,7 @@ pub mod config;
 
 pub use client_::MptpClient;
 pub use method_::{RequestBuilder, Response};
+pub use mptp_request::TrMptpClientExt;
 pub use prep_ctx_::ClientPrepCtx;
 pub use session::{
     BytesBody, ChunkedBody, IntoRespSuffixAsync, MptpSession, NilBody, NoSuffix, ReadyMayCancel,
