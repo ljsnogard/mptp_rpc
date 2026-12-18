@@ -48,7 +48,7 @@ MPTP 的目标是成为 **二进制优先的、面向资源与 RPC 的、支持�
 | L0 | 底层可靠多 stream 连接 | 由外部 transport / `smux_v1` 提供；本仓库不实现 TCP、QUIC 或连接复用 |
 | L1 | MPTP 到多流传输的绑定与会话驱动 | `crates/mptp_smux`（smux_v1 绑定） |
 | L2 | 协议形状与具体线上格式 | `crates/abs_mptp`（形状 / trait）+ `crates/mptp_wire`（具体线格式） |
-| L3 | 公共客户端请求层、插件客户端与服务端分派框架 | `crates/mptp_request`、`crates/mptp_client`、`crates/mptp_serving` |
+| L3 | 公共客户端请求层、插件客户端与服务端分派框架 | `crates/mptp_msging`、`crates/mptp_client`、`crates/mptp_serving` |
 | L4 | RPC typed 调用、类型头与流式语义 | `crates/rpc_core_v1`、`crates/abs_rpc_serv`、`crates/rpc_svc_macro` |
 
 ### L0：底层多流连接
@@ -118,8 +118,8 @@ RPC 层的 `Body_Type`、`Data_Type_Id` 与 `Accept` 是建立在上述线格式
 
 这一层提供跨具体 RPC 业务复用的请求/服务端能力：
 
-- `mptp_request`：传输无关的客户端请求构建层：
-  - `TrMptpClientExt` 提供 `request` / `head` / `view` / `post` / `drop` / `push` / `pull` / `invoke`；
+- `mptp_msging`：传输无关的客户端请求构建层：
+  - `TrMptpClientBumpExt` 提供 `request` / `head` / `view` / `post` / `drop` / `push` / `pull` / `invoke`；
   - `RequestBuilder` 持有独立的 Bump，支持 headers、`body_bytes` / `body_sized` /
     `body_chunked`、suffix 与 `send_async`；
   - 通用 `Response` 包装任意 `TrMptpClient` 的会话与响应前缀；
@@ -149,7 +149,7 @@ MPTP 定义了 7 种资源访问方法（定义在 `abs_mptp/src/spec/access_met
 | `Call` | 64 | 有，调用参数 | 可有 | 调用远端功能，结果可能带附加流 |
 
 方法糖只提供可发现的入口与默认语义；线上实际有无体仍由 `Body_Size` / `Body_Transfer`
-决定。当前实现中 `mptp_request` 的通用方法糖与 `mptp_smux` 的低层方法糖并存：后者保留
+决定。当前实现中 `mptp_msging` 的通用方法糖与 `mptp_smux` 的低层方法糖并存：后者保留
 `.dock()`、prepare 与旧 `Response<C>` 兼容路径。
 
 ### L4：RPC typed 调用与流式语义
@@ -181,9 +181,9 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 |---|---|---|
 | `abs_mptp` | 协议形状与 trait：访问方法、状态码、标准头、前缀形状、Cookie/Auth 协议类型、客户端/服务端会话与 handler 契约 | `no_std`；不依赖具体 wire 编码或传输 |
 | `mptp_wire` | 具体线上格式：前缀/头表编解码、限长体/分块体、Cookie/Auth wire、canonical path、`InMemCookiesJar` | 不依赖 smux/dock/ring；供 `mptp_smux` 与未来 transport 复用 |
-| `mptp_request` | 传输无关的公共请求层：方法糖、`RequestBuilder`、通用 `Response`、请求体/后缀发送适配 | 当前 `MptpClient` / `PluggableMptpClient` 实现 `TrMptpClientExt`；依赖 `abs_mptp` + `mptp_wire` + bump/cancel，不依赖 `mptp_smux` |
+| `mptp_msging` | 传输无关的公共请求层：方法糖、`RequestBuilder`、通用 `Response`、请求体/后缀发送适配 | 当前 `MptpClient` / `PluggableMptpClient` 实现 `TrMptpClientBumpExt`；依赖 `abs_mptp` + `mptp_wire` + bump/cancel，不依赖 `mptp_smux` |
 | `mptp_smux` | smux_v1 传输绑定与会话驱动：`MptpClient` / `MptpSession`、`MptpServlet` / `ServingSession`、共享 `SessionCore`、低层 `RequestBuilder` / `Response` | 实现标准客户端/会话与 close 子 trait；保留 `.dock()` / prepare / ring 路径 |
-| `mptp_client` | 插件化高层客户端：`PluggableMptpClient`、cookie / credential / attempt-policy 插件、认证恢复、捕获重放 | 实现 `TrMptpClient` + `TrMptpClientExt`；`policy.rs` 旧策略核心保留给 #12 |
+| `mptp_client` | 插件化高层客户端：`PluggableMptpClient`、cookie / credential / attempt-policy 插件、认证恢复、捕获重放 | 实现 `TrMptpClient` + `TrMptpClientBumpExt`；`policy.rs` 旧策略核心保留给 #12 |
 | `mptp_serving` | 服务端端点、元数据、中间件、分层 router、认证中间件与 `MptpContext` | `RadixRouter` 实现 `TrServeHandler` 并交给 `MptpServlet`；不重做会话驱动 |
 | `abs_rpc_serv` | RPC 服务端抽象配置契约（`TrServingConfig` / `TrServingAllocConfig`） | 不反向依赖 `rpc_core_v1` 或运行时 |
 | `rpc_core_v1` | RPC 类型层：`RpcError`、typed unary、`ClientProxy`、typed Pull/Push、codec、stream、类型头 | 目前仍有 `ClientPolicy` 旧路径；#12 负责迁移 |
@@ -205,7 +205,7 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 | 客户端插件（cookie / credential / attempt policy） | `crates/mptp_client/src/plugins/{cookies_,credentials_,attempt_,manager_}.rs` | 插件契约、默认组合与认证恢复策略 |
 | 客户端会话契约 | `crates/abs_mptp/src/client/{client_,roundtrip_}.rs`、`config.rs` | `TrMptpClient`、`TrRoundtripSession`、`TrMptpCloseReqSession` |
 | 低层 smux 客户端 | `crates/mptp_smux/src/client/{client_,method_,session}.rs`、`config.rs` | `MptpClient` / `MptpSession`、旧 `RequestBuilder` / `Response`、`.dock()` |
-| 通用客户端请求层 | `crates/mptp_request/src/{request_,body_}.rs` | `TrMptpClientExt`、`RequestBuilder`、`Response`、请求体/后缀适配 |
+| 通用客户端请求层 | `crates/mptp_msging/src/{request_,body_}.rs` | `TrMptpClientBumpExt`、`RequestBuilder`、`Response`、请求体/后缀适配 |
 | 插件客户端会话/错误 | `crates/mptp_client/src/{pluggable_,capture_,client_error_,clock_}.rs` | `PluggableMptpClient` / `PluggableRoundtrip`、捕获重放、错误边界、elapsed clock |
 | 服务端会话 / servlet | `crates/mptp_smux/src/serving/{servlet_,handler_,session_}.rs`、`config.rs` | `MptpServlet`、`TrServeHandler`、`ServingSession`、`ResponseBuilder`、`SuffixStream` |
 | 服务端路由/中间件/认证 | `crates/mptp_serving/src/{endpoint_,metadata_,middleware_,router_,context_,route_params_,auth}.rs` | `Endpoint`、`Pipeline`、`RadixRouter`、`MptpContext`、`RequireAuth` |
@@ -227,7 +227,7 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
   - 低层 `mptp_smux::client::MptpClient` 保留原有 `RequestBuilder` / `Response<C>` /
     `.dock()` / prepare / ring 入口；
   - 高层 `mptp_client::PluggableMptpClient` 走标准 `TrMptpClient` 与插件系统，接入
-    `TrMptpClientExt` 的通用方法糖。
+    `TrMptpClientBumpExt` 的通用方法糖。
 - **`rpc_core_v1::ClientPolicy` 尚未迁移**：当前 RPC typed 调用仍有策略层路径；#12 负责
   将其迁移到 `mptp_client` 的插件客户端，并移除旧策略面。
 - **`rpc_svc_macro` 当前未纳入 workspace**：`Cargo.toml` 的 members 中该行仍被注释；

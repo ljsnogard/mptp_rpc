@@ -34,7 +34,7 @@ use abs_mptp::{
 use abs_str::str_alloc::String as AllocString;
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
-use mptp_request::TrMptpClientBumpExt;
+use mptp_msging::TrMptpClientBumpExt;
 use mptp_smux::{
     ClientError, DefaultBump,
     client::{MptpClient, MptpSession, RespBodyRead, RespSuffixRead, config::TrConfig},

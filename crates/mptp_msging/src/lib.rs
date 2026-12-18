@@ -1,8 +1,8 @@
-//! `mptp_request`：`TrMptpClient` 可复用的传输无关请求构建层。
+//! `mptp_msging`：`TrMptpClient` 可复用的传输无关请求构建层。
 //!
 //! 本 crate 只依赖 `abs_mptp` 的客户端 / 会话 trait 与 `mptp_wire` 的前缀工具，不依赖
 //! smux 的 dock、ring、prepare 工厂或具体 `MptpClient`。客户端实现
-//! [`TrMptpClientExt`]（关联 `Bump` 需满足
+//! [`TrMptpClientBumpExt`]（关联 `Bump` 需满足
 //! `TrBumpListAlloc + AllocatorClone + Send + Sync`，且自身实现 `Borrow<Bump>`）后即可
 //! 使用 `request` / `head` / `view` / `post` / `drop` / `push` / `pull` / `invoke` 与
 //! `request_prefix` 方法糖。
@@ -17,7 +17,7 @@
 //! #![feature(allocator_ext)]
 //!
 //! use core::borrow::Borrow;
-//! use mptp_request::TrMptpClientBumpExt;
+//! use mptp_msging::TrMptpClientBumpExt;
 //!
 //! fn assert_method_sugar<C, B>()
 //! where

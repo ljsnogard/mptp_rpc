@@ -95,8 +95,8 @@ let value = decode(&mut body).await?;
 `MptpClient::request_async` / `request_to_dock_async`。
 
 以上是低层 `MptpClient` 的专属方法糖，保留 `.dock()` 与旧 `Response<C>` 路径。传输无关的
-通用方法糖、`RequestBuilder` 与 `Response` 在 `mptp_request`；`MptpClient` 也实现了其中的
-`TrMptpClientExt`，通用层不包含 dock / prepare / ring 逻辑。
+通用方法糖、`RequestBuilder` 与 `Response` 在 `mptp_msging`；`MptpClient` 也实现了其中的
+`TrMptpClientBumpExt`，通用层不包含 dock / prepare / ring 逻辑。
 
 `Body_Size` / `Body_Transfer` 由 `.body_bytes` / `.body_sized` / `.body_chunked` 写入；
 `.suffix` 只挂请求后缀源，不写头。

@@ -8,7 +8,7 @@
 //! ```
 //! #![feature(allocator_ext)]
 //!
-//! use mptp_request::{
+//! use mptp_msging::{
 //!    NilBody, NoSuffix, RequestBuilder,
 //!    x_deps::abs_mptp,
 //! };
@@ -56,7 +56,7 @@ use crate::{
 /// ```
 /// #![feature(allocator_ext)]
 ///
-/// use mptp_request::{
+/// use mptp_msging::{
 ///     NilBody, NoSuffix, RequestBuilder,
 ///     x_deps::abs_mptp,
 /// };
@@ -312,7 +312,7 @@ where
 ///
 /// ```
 /// use abs_mptp::{client::TrMptpClient, messaging::TrRequestPrefix};
-/// use mptp_request::{Response, x_deps::abs_mptp};
+/// use mptp_msging::{Response, x_deps::abs_mptp};
 ///
 /// fn assert_response<'a, C, P>()
 /// where
@@ -402,7 +402,7 @@ where
 /// #![feature(allocator_ext)]
 ///
 /// use core::borrow::Borrow;
-/// use mptp_request::{NilBody, NoSuffix, TrMptpClientBumpExt};
+/// use mptp_msging::{NilBody, NoSuffix, TrMptpClientBumpExt};
 ///
 /// fn assert_ext<C, B>()
 /// where

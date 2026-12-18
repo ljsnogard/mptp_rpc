@@ -88,14 +88,14 @@ let client = PluggableMptpClient::new(low_level_client, plugins);
 
 ## 通用方法糖
 
-`PluggableMptpClient` 实现了 `mptp_request::TrMptpClientExt`：引入该 trait 后可以直接使用
+`PluggableMptpClient` 实现了 `mptp_msging::TrMptpClientBumpExt`：引入该 trait 后可以直接使用
 `request` / `head` / `view` / `post` / `drop` / `push` / `pull` / `invoke` 与
 `request_prefix`。它只使用 `TrMptpClient::request_roundtrip_async` 的默认目标路径，
 不包含 `MptpClient` 的 `.dock()` / prepare / ring 逻辑；请求前缀的 bump 由客户端通过
 `Borrow<Bump>` 提供，构造完成后随前缀移交给会话。
 
 ```rust
-use mptp_client::{MptpPlugins, PluggableMptpClient, TrMptpClientExt};
+use mptp_client::{MptpPlugins, PluggableMptpClient, TrMptpClientBumpExt};
 
 let client = PluggableMptpClient::new(low_level_client, MptpPlugins::empty());
 let response = client
@@ -107,7 +107,7 @@ let response = client
 
 低层 `MptpClient` 仍保留原有 `RequestBuilder`、`.dock()`、`Response<C>` 与
 `rpc_core_v1` 兼容路径；通用层是并行的共享实现。完整的请求体 / 后缀类型与通用
-`Response` 由 `mptp_request` 提供。
+`Response` 由 `mptp_msging` 提供。
 
 ## 错误与 allocator
 

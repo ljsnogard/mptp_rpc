@@ -5,7 +5,7 @@
 //! # Examples
 //!
 //! ```
-//! use mptp_request::{NilBody, NoSuffix};
+//! use mptp_msging::{NilBody, NoSuffix};
 //!
 //! let _body = NilBody;
 //! let _suffix = NoSuffix;
@@ -26,7 +26,7 @@ pub struct NilBody;
 /// # Examples
 ///
 /// ```
-/// let _ = core::mem::size_of::<mptp_request::BytesBody<'static>>();
+/// let _ = core::mem::size_of::<mptp_msging::BytesBody<'static>>();
 /// ```
 pub struct BytesBody<'a> {
     /// 体字节读源。
@@ -39,13 +39,13 @@ pub struct BytesBody<'a> {
 ///
 /// ```
 /// use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
-/// use mptp_request::x_deps::abs_buff;
+/// use mptp_msging::x_deps::abs_buff;
 ///
 /// fn assert_sized<R>()
 /// where
 ///     R: TrBuffRead<u8> + TrConsumerState + 'static,
 /// {
-///     let _ = core::mem::size_of::<mptp_request::SizedBody<'static, R>>();
+///     let _ = core::mem::size_of::<mptp_msging::SizedBody<'static, R>>();
 /// }
 /// ```
 pub struct SizedBody<'a, R>
@@ -65,13 +65,13 @@ where
 ///
 /// ```
 /// use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
-/// use mptp_request::x_deps::*;
+/// use mptp_msging::x_deps::*;
 ///
 /// fn assert_chunked<R>()
 /// where
 ///     R: TrBuffRead<u8> + TrConsumerState + 'static,
 /// {
-///     let _ = core::mem::size_of::<mptp_request::ChunkedBody<'static, R>>();
+///     let _ = core::mem::size_of::<mptp_msging::ChunkedBody<'static, R>>();
 /// }
 /// ```
 pub struct ChunkedBody<'a, R> {
@@ -88,13 +88,13 @@ pub struct NoSuffix;
 ///
 /// ```
 /// use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
-/// use mptp_request::x_deps::abs_buff;
+/// use mptp_msging::x_deps::abs_buff;
 ///
 /// fn assert_suffix<R>()
 /// where
 ///     R: TrBuffRead<u8> + TrConsumerState + 'static,
 /// {
-///     let _ = core::mem::size_of::<mptp_request::Suffix<'static, R>>();
+///     let _ = core::mem::size_of::<mptp_msging::Suffix<'static, R>>();
 /// }
 /// ```
 pub struct Suffix<'a, R> {
@@ -109,7 +109,7 @@ pub struct Suffix<'a, R> {
 ///
 /// ```
 /// use abs_mptp::client::{TrRoundtripSession, config::TrConfig};
-/// use mptp_request::{TrRequestBodySend, x_deps::*};
+/// use mptp_msging::{TrRequestBodySend, x_deps::*};
 ///
 /// fn assert_body_send<'a, C, S, B>()
 /// where
@@ -147,7 +147,7 @@ where
 ///
 /// ```
 /// use abs_mptp::client::{TrRoundtripSession, config::TrConfig};
-/// use mptp_request::{TrRequestSuffixSend, x_deps::*};
+/// use mptp_msging::{TrRequestSuffixSend, x_deps::*};
 ///
 /// fn assert_suffix_send<'a, C, S, B>()
 /// where
