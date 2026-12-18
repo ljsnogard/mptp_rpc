@@ -33,14 +33,17 @@
 //! cargo run -p mptp_serving --example im_session
 //! ```
 
+#![feature(allocator_ext)]
+
 use std::{alloc::Global, sync::Arc};
 
+use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffRead, TrBuffWrite, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use mptp_serving::{
-    Endpoint, EndpointMetadata, HandlerFuture, MethodSet, MiddlewareFuture, MptpContext, NextFn,
-    RadixRouter, TrEndpointHandler, TrMiddleware, box_future_,
+    DefaultBump, Endpoint, EndpointMetadata, HandlerFuture, MethodSet, MiddlewareFuture,
+    MptpContext, NextFn, RadixRouter, TrEndpointHandler, TrMiddleware, box_future_,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -255,6 +258,11 @@ where
 // 装配：router + 组元数据 + 端点（编译期示例）
 //-- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 
+fn request_bump_() -> DefaultBump {
+    BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(Global, PageSize::P2K)
+        .expect("示例 bump 初始化")
+}
+
 /// 装配一条连接的 IM router。
 ///
 /// 真实调用点（`im_server`）在 accept 到子流后：
@@ -274,14 +282,17 @@ where
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     ChannelTx<C>: TrBuffWrite<u8>,
 {
-    let router = RadixRouter::<C>::new(Arc::new(FallbackHandler_));
+    let bump = request_bump_();
+    let root: Arc<dyn TrEndpointHandler<C>, DefaultBump> =
+        Arc::new_in(FallbackHandler_, bump.clone());
+    let router = RadixRouter::<C>::new(root);
     let router = router.use_middleware(TypeCheckMiddleware_);
     let router = router
         .bind_endpoint(
             Endpoint::new(
                 "im/v1/session/display_name",
                 MethodSet::CALL,
-                Arc::new(DisplayNameHandler_),
+                Arc::new_in(DisplayNameHandler_, bump.clone()),
             )
             .with_metadata(RpcEndpointInfo {
                 namespace: "im/v1",
@@ -295,7 +306,7 @@ where
             Endpoint::new(
                 "im/v1/room/events/{room_id}",
                 MethodSet::PULL,
-                Arc::new(RoomEventsHandler_),
+                Arc::new_in(RoomEventsHandler_, bump.clone()),
             )
             .with_metadata(RpcEndpointInfo {
                 namespace: "im/v1",
@@ -309,7 +320,7 @@ where
             Endpoint::new(
                 "im/v1/room/messages/{room_id}",
                 MethodSet::PUSH,
-                Arc::new(PushMessagesHandler_),
+                Arc::new_in(PushMessagesHandler_, bump.clone()),
             )
             .with_metadata(RpcEndpointInfo {
                 namespace: "im/v1",
@@ -331,7 +342,7 @@ fn main() {
     println!("mptp_serving::im_session —— 一个 IM session 的标准装配");
     println!("（路由 / 中间件 / handler 只做类型检查；运行需要具体 C 与真实子流）");
 
-    let mut metadata = EndpointMetadata::default();
+    let mut metadata = EndpointMetadata::new_in(request_bump_());
     metadata.insert(RpcEndpointInfo {
         namespace: "im/v1",
         service: "room",

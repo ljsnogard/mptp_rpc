@@ -14,12 +14,17 @@
 //! Matching, `405` and the root fallback are handled here; teardown stays with the servlet.
 
 use alloc::boxed::Box;
-use core::alloc::Allocator;
 
-use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::spec::{Status, access_method::AccessMethod};
-use gen_mcf2::gen_may_cancel_future;
-use mptp_wire::path::normalize_path;
+use crate::{
+    DefaultBump,
+    bump_future_::new_request_bump_,
+    x_deps::{
+        abs_cancel::{self, TrCancellationToken, TrMayCancel},
+        abs_mptp::spec::{Status, access_method::AccessMethod},
+        gen_mcf2::gen_may_cancel_future,
+        mptp_wire::path::normalize_path,
+    },
+};
 use mptp_smux::{
     HeaderKey, HeaderVal, ResponsePrefix, ServeError,
     serving::{K_TMP_ALLOW_HEADER_KEY, ServingSession, TrServeHandler, config::TrConfig},
@@ -28,21 +33,16 @@ use mptp_smux::{
 use super::{
     MatchOutcome, MptpContext, RadixRouter, RouteParams, TrRouteMatcher, router_::ErrorHook,
 };
-use crate::{
-    bump_future_::new_request_bump_,
-    x_deps::{abs_cancel, abs_mptp, gen_mcf2},
-};
 
-impl<C, S, R, A> TrServeHandler<C> for RadixRouter<C, S, R, A>
+impl<C, S, R> TrServeHandler<C> for RadixRouter<C, S, R, DefaultBump>
 where
     C: TrConfig + 'static,
     S: Send + Sync + 'static,
     R: Default + 'static,
-    A: Allocator + Send + Sync + 'static,
 {
     type Err = ServeError;
 
-    type HandleAsync<'f> = RouterHandleAsync<'f, 'f, C, S, R, A>
+    type HandleAsync<'f> = RouterHandleAsync<'f, 'f, C, S, R>
     where
         Self: 'f,
         C: 'f,
@@ -60,15 +60,14 @@ where
 /// [`RadixRouter`] 作为 [`TrServeHandler`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(RouterHandle, pub, new(pub(crate)))]
-async fn router_handle_async_<'f, C, S, R, A, K>(
-    router: &'f RadixRouter<C, S, R, A>,
+async fn router_handle_async_<'f, C, S, R, K>(
+    router: &'f RadixRouter<C, S, R, DefaultBump>,
     method: AccessMethod,
     session: &'f mut ServingSession<C>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
     C: TrConfig + 'static,
-    A: Allocator + Send + Sync + 'static,
     S: Send + Sync + 'static,
     R: Default + 'static,
     K: TrCancellationToken,
@@ -151,7 +150,7 @@ where
 /// `500 Internal Server Error` 的无体回复；错误本身只经观测回调上报，**不**写到线上。
 /// 已经写出回复前缀的请求不再改写状态码（回复已经开始，改不了）。
 async fn settle_reply_<'f, C, S, R>(
-    ctx: &mut MptpContext<'f, C, S, R>,
+    ctx: &mut MptpContext<'f, C, S, R, DefaultBump>,
     result: Result<(), ServeError>,
     hook: Option<&ErrorHook>,
 ) -> Result<(), ServeError>

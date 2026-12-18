@@ -15,6 +15,8 @@
 
 use alloc::string::ToString;
 
+use bumplist_alloc::TrBumpListAlloc;
+use core::alloc::AllocatorClone;
 use mptp_smux::{
     ServeError, StateError,
     serving::{TrReqHandler, config::TrConfig},
@@ -43,14 +45,18 @@ impl<H> ReqHandlerTarget<H> {
     }
 }
 
-impl<C, H, S> TrEndpointHandler<C, S> for ReqHandlerTarget<H>
+impl<C, H, S, B> TrEndpointHandler<C, S, (), B> for ReqHandlerTarget<H>
 where
     C: TrConfig + 'static,
     S: 'static,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     H: TrReqHandler<C> + Send + Sync + 'static,
     H::Err: 'static,
 {
-    fn handle<'f, 'x, 'a>(&'x self, ctx: &'x mut MptpContext<'f, C, S>) -> HandlerFuture<'x>
+    fn handle<'f, 'x, 'a>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C, S, (), B>,
+    ) -> HandlerFuture<'x, B>
     where
         'f: 'x,
     {
