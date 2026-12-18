@@ -20,7 +20,7 @@ use abs_smux::{
     chan::{TrChannelHalf, TrChannelHandle},
     conn::{TrChannelListener, TrDockBinding},
 };
-use bumplist_alloc::{PageSize, TrBumpListAlloc};
+use bumplist_alloc::{BigPage, PageSize, SegregatedFit, TrBumpListAlloc};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{
     HeaderKey, HeaderVal, ResponsePrefix, XtReadPrefixAsync,
@@ -87,7 +87,12 @@ where
     /// 构造 servlet 的 root arena 时 panic。需要显式处理时用
     /// [`MptpServlet::new_with`] 直接交入一个 root arena。
     pub fn new(handler: H) -> Self {
-        let bump = BumpListAlloc::new(PageSize::P2K).expect("PageSize::P2K 应当在当前平台受支持");
+        let bump =
+            bumplist_alloc::BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(
+                alloc::alloc::Global,
+                PageSize::P2K,
+            )
+            .expect("PageSize::P2K 应当在当前平台受支持");
         Self::new_with(handler, bump)
     }
 }

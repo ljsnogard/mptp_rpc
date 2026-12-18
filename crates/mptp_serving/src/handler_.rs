@@ -8,9 +8,9 @@
 //! The terminal handler only writes business replies. It sees the request context and knows
 //! nothing about the routing tree or middleware.
 
-use bumplist_alloc::TrBumpListAlloc;
 use core::{alloc::AllocatorClone, future::Future};
 
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::ServeError;
 
 use super::{
@@ -42,7 +42,7 @@ pub type HandlerFuture<'f, B = DefaultBump> = BumpFuture<'f, Result<(), ServeErr
 /// 边界放在分派层，不在 handler / 中间件这一层。
 pub trait TrEndpointHandler<C, S = (), R = (), B = DefaultBump>: Send + Sync
 where
-    C: mptp_smux::serving::config::TrConfig,
+    C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 处理一次已完成路由的请求。

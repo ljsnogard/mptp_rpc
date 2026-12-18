@@ -16,16 +16,16 @@ use alloc::{
     string::{String as StdString, ToString},
     vec::Vec,
 };
-use bumplist_alloc::TrBumpListAlloc;
 use core::alloc::AllocatorClone;
 
-use crate::x_deps::abs_cancel::TrMayCancel;
-use crate::x_deps::abs_mptp::{
+use abs_cancel::TrMayCancel;
+use abs_mptp::{
     auth::AuthChallengeError,
     cookies::{K_AUTH_TOKEN_COOKIE_KEY, Expiration},
     spec::{Status, StdHeaderKey},
 };
-use crate::x_deps::mptp_wire::{
+use bumplist_alloc::TrBumpListAlloc;
+use mptp_wire::{
     Headers,
     auth::{AuthChallenge, auth_challenge_to_header_val},
     cookies::{
@@ -38,6 +38,7 @@ use mptp_smux::ServeError;
 
 use crate::{
     Endpoint, MiddlewareFuture, MptpContext, NextFn, TrMiddleware, box_future_,
+    x_deps::{abs_cancel, abs_mptp, mptp_wire, mptp_smux},
 };
 
 /// 受保护端点的认证要求元数据。
@@ -516,9 +517,9 @@ impl<V> AuthMiddleware<V> {
 
 impl<C, S, R, B, V> TrMiddleware<C, S, R, B> for AuthMiddleware<V>
 where
-    C: mptp_smux::serving::config::TrConfig,
+    C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    V: TrAuthVerifier<mptp_smux::BumpListAlloc>,
+    V: TrAuthVerifier<B>,
 {
     fn call<'x, 'f>(
         &'x self,
@@ -599,8 +600,6 @@ mod tests_ {
     use alloc::vec::Vec;
     use core::time::Duration;
 
-    use bumplist_alloc::PageSize;
-
     use crate::x_deps::abs_mptp::{
         auth::AuthChallengeError,
         cookies::{Expiration, K_AUTH_TOKEN_COOKIE_KEY},
@@ -621,9 +620,10 @@ mod tests_ {
         AuthMiddleware, AuthOutcome, RequireAuth, SyncVerifier, apply_challenge_, authorize_async,
         clear_auth_token_cookie_header, extract_credentials, issue_auth_token_cookie_header,
     };
+    use crate::bump_future_::new_request_bump_;
 
     fn test_bump_() -> mptp_smux::BumpListAlloc {
-        mptp_smux::BumpListAlloc::new(PageSize::P4K).expect("测试 bump 初始化")
+        new_request_bump_().expect("测试 bump 初始化")
     }
 
     fn auth_cookie_headers_(token: &[u8]) -> Headers<mptp_smux::BumpListAlloc> {

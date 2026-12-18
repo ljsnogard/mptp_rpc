@@ -154,8 +154,8 @@ struct TestState {
 
 impl TestState {
     /// 构造一份测试状态。
-    fn new_(reject_all: bool) -> Arc<Self> {
-        Arc::new(TestState {
+    fn new_(reject_all: bool) -> TestStateArc {
+        Arc::new_in(TestState {
             public_hits_: AtomicUsize::new(0usize),
             protected_hits_: AtomicUsize::new(0usize),
             login_hits_: AtomicUsize::new(0usize),
@@ -164,15 +164,18 @@ impl TestState {
             last_source_: Mutex::new(Option::None),
             last_location_: Mutex::new(String::new()),
             reject_all_: reject_all,
-        })
+        }, request_bump_())
     }
 }
+
+/// 测试共享状态的共享引用。
+type TestStateArc = Arc<TestState, DefaultBump>;
 
 /// 测试认证验证器：按 token 文本给出身份与 scope。
 #[derive(Clone)]
 struct TestVerifier {
     /// 服务端共享状态。
-    state_: Arc<TestState>,
+    state_: TestStateArc,
 }
 
 impl TrAuthVerifier for TestVerifier {
@@ -429,7 +432,7 @@ fn request_bump_() -> DefaultBump {
 }
 
 /// 装配测试 router：探针中间件 → 认证中间件 → 端点。
-fn build_router_(state: Arc<TestState>) -> TestRouter {
+fn build_router_(state: TestStateArc) -> TestRouter {
     let bump = request_bump_();
     let root: Arc<dyn TrEndpointHandler<TestServerCfg, TestState>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
@@ -556,9 +559,9 @@ where
 }
 
 /// 在真实连接上执行一段客户端动作；服务端监听循环与之并发运行。
-async fn with_connection_<F, Fut, T>(state: Arc<TestState>, action: F) -> T
+async fn with_connection_<F, Fut, T>(state: TestStateArc, action: F) -> T
 where
-    F: FnOnce(MptpClient<TestClientCfg>, MptpClient<TestClientCfg>, Arc<TestState>) -> Fut,
+    F: FnOnce(MptpClient<TestClientCfg>, MptpClient<TestClientCfg>, TestStateArc) -> Fut,
     Fut: core::future::Future<Output = T>,
 {
     let listener = TcpListener::bind("127.0.0.1:0")

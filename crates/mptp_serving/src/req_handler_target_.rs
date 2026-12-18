@@ -47,10 +47,10 @@ impl<H> ReqHandlerTarget<H> {
 
 impl<C, H, S, B> TrEndpointHandler<C, S, (), B> for ReqHandlerTarget<H>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     S: 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    H: TrReqHandler<C> + Send + Sync + 'static,
+    H: TrReqHandler<C, B> + Send + Sync + 'static,
     H::Err: 'static,
 {
     fn handle<'f, 'x, 'a>(

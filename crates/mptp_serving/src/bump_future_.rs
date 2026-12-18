@@ -28,7 +28,9 @@
 //! `Global` fallback. The allocator may be an owned bump or a `&B` borrow that cannot
 //! outlive its context.
 
-use alloc::{alloc::Global, boxed::Box};
+#[cfg(test)]
+use alloc::alloc::Global;
+use alloc::boxed::Box;
 use core::{
     alloc::AllocatorClone,
     future::Future,
@@ -36,6 +38,7 @@ use core::{
     task::{Context, Poll},
 };
 
+#[cfg(test)]
 use bumplist_alloc::{BigPage, BumpListAllocError, PageSize, SegregatedFit};
 
 use crate::DefaultBump;
@@ -44,6 +47,7 @@ use crate::DefaultBump;
 ///
 /// 每个请求一份，随 [`MptpContext`](crate::MptpContext) 一起 drop；克隆只增加句柄引用
 /// 计数，不重新申请页。
+#[cfg(test)]
 pub(crate) fn new_request_bump_() -> Result<DefaultBump, BumpListAllocError> {
     bumplist_alloc::BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(
         Global,

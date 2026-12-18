@@ -15,34 +15,34 @@
 
 use alloc::boxed::Box;
 
-use crate::{
-    DefaultBump,
-    bump_future_::new_request_bump_,
-    x_deps::{
-        abs_cancel::{self, TrCancellationToken, TrMayCancel},
-        abs_mptp::spec::{Status, access_method::AccessMethod},
-        gen_mcf2::gen_may_cancel_future,
-        mptp_wire::path::normalize_path,
-    },
-};
+use bumplist_alloc::TrBumpListAlloc;
+use core::alloc::AllocatorClone;
+
+use abs_cancel::{TrCancellationToken, TrMayCancel};
+use abs_mptp::spec::{Status, access_method::AccessMethod};
+use gen_mcf2::gen_may_cancel_future;
 use mptp_smux::{
     HeaderKey, HeaderVal, ResponsePrefix, ServeError,
     serving::{K_TMP_ALLOW_HEADER_KEY, ServingSession, TrServeHandler, config::TrConfig},
 };
+use mptp_wire::path::normalize_path;
+
+use crate::x_deps::{abs_cancel, abs_mptp, gen_mcf2, mptp_wire};
 
 use super::{
     MatchOutcome, MptpContext, RadixRouter, RouteParams, TrRouteMatcher, router_::ErrorHook,
 };
 
-impl<C, S, R> TrServeHandler<C> for RadixRouter<C, S, R, DefaultBump>
+impl<C, S, R, B> TrServeHandler<C, B> for RadixRouter<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     S: Send + Sync + 'static,
     R: Default + 'static,
+    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     type Err = ServeError;
 
-    type HandleAsync<'f> = RouterHandleAsync<'f, 'f, C, S, R>
+    type HandleAsync<'f> = RouterHandleAsync<'f, 'f, C, S, R, B>
     where
         Self: 'f,
         C: 'f,
@@ -51,7 +51,7 @@ where
     fn handle_async<'f>(
         &'f self,
         method: AccessMethod,
-        session: &'f mut ServingSession<C>,
+        session: &'f mut ServingSession<C, B>,
     ) -> Self::HandleAsync<'f> {
         RouterHandleAsync::new(self, method, session)
     }
@@ -60,24 +60,23 @@ where
 /// [`RadixRouter`] 作为 [`TrServeHandler`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(RouterHandle, pub, new(pub(crate)))]
-async fn router_handle_async_<'f, C, S, R, K>(
-    router: &'f RadixRouter<C, S, R, DefaultBump>,
+async fn router_handle_async_<'f, C, S, R, B, K>(
+    router: &'f RadixRouter<C, S, R, B>,
     method: AccessMethod,
-    session: &'f mut ServingSession<C>,
+    session: &'f mut ServingSession<C, B>,
     cancel: K,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     S: Send + Sync + 'static,
     R: Default + 'static,
+    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
     K: TrCancellationToken,
 {
-    // 请求级 bump：每个请求一份，独立于会话自己的 bump。location、路由参数所借用的
-    // 文本、请求级运行期状态以及 handler / 中间件 future 都从它分配，随 context 结束
-    // 整体释放。`BigPage<SegregatedFit>` 允许跨页分配，因此不再需要 Global 兜底。
-    let bump = new_request_bump_().map_err(|err| ServeError::Target {
-        detail: alloc::format!("请求级 bump 初始化失败：{err}"),
-    })?;
+    // 请求级 bump 直接克隆当前会话的 arena：同一请求的位置、路由参数、请求状态以及
+    // handler / 中间件 future 都从会话 arena 分配；默认 arena 使用 BigPage，可容纳
+    // 任意大小的 future。
+    let bump = session.allocator();
     // 克隆并规范化 location：匹配结果的 params 借用 location，而调用 handler 需要
     // `&mut session`；两者不能同时借 session，因此把 canonical path 放到请求级 bump
     // 上（带分配器的 String）。路由入口统一规范化一次，路由、上下文与中间件共用。
@@ -149,13 +148,14 @@ where
 /// 设计稿 §7④/⑤：处理器返回 `Ok` 但没写回复、或返回错误但还没写回复时，框架补一个
 /// `500 Internal Server Error` 的无体回复；错误本身只经观测回调上报，**不**写到线上。
 /// 已经写出回复前缀的请求不再改写状态码（回复已经开始，改不了）。
-async fn settle_reply_<'f, C, S, R>(
-    ctx: &mut MptpContext<'f, C, S, R, DefaultBump>,
+async fn settle_reply_<'f, C, S, R, B>(
+    ctx: &mut MptpContext<'f, C, S, R, B>,
     result: Result<(), ServeError>,
     hook: Option<&ErrorHook>,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     S: Send + Sync + 'static,
     R: 'static,
 {

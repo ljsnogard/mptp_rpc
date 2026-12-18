@@ -68,7 +68,7 @@ pub type NextFn<'x, 'f, C, S = (), R = (), B = DefaultBump> =
 /// 使管线在一次 `.await` 之后能重新借用 `ctx`。
 pub trait TrMiddleware<C, S = (), R = (), B = DefaultBump>: Send + Sync
 where
-    C: TrConfig,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 包裹一次请求处理：在调用 `next` 之前 / 之后做本中间件的事。
@@ -88,7 +88,7 @@ where
 /// 装配期 bump 分配器（缺省 [`DefaultBump`]）。装配期构建、请求路径只读。
 pub struct Pipeline<C, S = (), R = (), B = DefaultBump>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 按装配顺序排列的中间件。
@@ -98,7 +98,7 @@ where
 
 impl<C, S, R, B> Default for Pipeline<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync + Default,
 {
     fn default() -> Self {
@@ -108,7 +108,7 @@ where
 
 impl<C, S, R, B> Pipeline<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 造一条空管线。
