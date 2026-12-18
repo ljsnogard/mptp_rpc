@@ -343,11 +343,9 @@ let directive = SetCookieDirective::new(
 .with_path("/", alloc.clone());
 let value = set_cookie_directive_to_header_val(&directive, alloc)?;
 
-session
-    .response(Status::Ok)
-    .add_header(StdHeaderKey::Set_Cookie, value)
-    .no_body_async()
-    .await?;
+let mut builder = session.response(Status::Ok);
+builder.add_header(StdHeaderKey::Set_Cookie, value);
+builder.no_body_async().await?;
 ```
 
 回复前缀中的头表会多出一条（或多条，如果调用多次 `add_header`）：

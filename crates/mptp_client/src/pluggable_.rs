@@ -133,14 +133,12 @@ where
 
     type Err = MptpClientError<B>;
 
-    type Roundtrip<'f, R>
-        = PluggableRoundtrip<'f, C, P, B>
+    type Roundtrip<'f, R> = PluggableRoundtrip<'f, C, P, B>
     where
         R: 'f + TrRequestPrefix,
         Self: 'f;
 
-    type RequestAsync<'f, R>
-        = PluggableRequestAsync<'f, 'f, C, P, B>
+    type RequestAsync<'f, R> = PluggableRequestAsync<'f, 'f, C, P, B>
     where
         R: 'f + TrRequestPrefix,
         Self: 'f;
