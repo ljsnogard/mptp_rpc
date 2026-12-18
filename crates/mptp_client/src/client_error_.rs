@@ -17,6 +17,8 @@ use core::{alloc::Allocator, fmt};
 use mptp_smux::ClientError;
 use mptp_wire::cookies::CookieError;
 
+use crate::x_deps::{mptp_smux, mptp_wire};
+
 /// 一次标准插件客户端操作失败的原因。
 ///
 /// 插件错误以关联插件的 [`core::error::Error`] 装箱保存，客户端只决定放置错误对象的
@@ -28,15 +30,6 @@ use mptp_wire::cookies::CookieError;
 /// plugin's internal allocator. `source()` preserves the original error chain. Non-200
 /// statuses and final challenges are not errors; they are returned through the normal
 /// response prefix.
-///
-/// # Examples
-///
-/// ```
-/// use mptp_client::client_error_::MptpClientError;
-///
-/// let error: MptpClientError = MptpClientError::Cancelled;
-/// assert_eq!(error.to_string(), "MPTP 操作被取消");
-/// ```
 pub enum MptpClientError<A: Allocator = Global> {
     /// 低层传输或协议失败（取消已单独映射到 [`Self::Cancelled`]）。
     ///
@@ -142,7 +135,7 @@ mod tests_ {
     use mptp_smux::{ClientError, TransportError};
 
     use super::*;
-    use crate::plugins::MptpPluginError;
+    use crate::{plugins::MptpPluginError, x_deps::abs_str};
 
     /// 测试客户端错误保留插件错误的来源与显示文本。
     /// Test that the client error preserves the plugin error's source and display text.

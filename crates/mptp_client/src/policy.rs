@@ -26,6 +26,8 @@ use gen_mcf2::gen_may_cancel_future;
 use mm_ptr::Shared;
 use mptp_wire::auth::AuthChallenge;
 
+use crate::x_deps::{abs_cancel, abs_mm, abs_mptp, gen_mcf2, mm_ptr, mptp_wire};
+
 /// 一次操作的能力声明。
 ///
 /// 能力由调用方在构造操作时声明；框架据它生成 [`AttemptPlan`]。默认的 unary 操作是

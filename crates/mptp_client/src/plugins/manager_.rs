@@ -85,8 +85,9 @@ pub trait TrMptpPluginsManager {
 ///
 /// ```
 /// use abs_mptp::spec::access_method::AccessMethod;
-/// use mptp_client::plugins::{
-///     MptpPlugins, MptpRequestMeta, TrMptpCookiesPlugin, TrMptpPluginsManager,
+/// use mptp_client::{
+///     plugins::{MptpPlugins, MptpRequestMeta, TrMptpCookiesPlugin, TrMptpPluginsManager},
+///     x_deps::*,
 /// };
 ///
 /// let plugins = MptpPlugins::empty();
@@ -197,9 +198,12 @@ mod tests_ {
     use abs_mptp::spec::access_method::AccessMethod;
 
     use super::*;
-    use crate::plugins::{
-        MptpAttemptAction, MptpAttemptBudget, MptpOutcomeClass, MptpRequestMeta,
-        TrMptpCookiesPlugin,
+    use crate::{
+        plugins::{
+            MptpAttemptAction, MptpAttemptBudget, MptpOutcomeClass, MptpRequestMeta,
+            TrMptpCookiesPlugin,
+        },
+        x_deps::abs_mptp,
     };
 
     /// 测试默认管理器返回的槽位均为无害 no-op。

@@ -25,7 +25,10 @@ use mm_ptr::{Shared, Weak};
 use mptp_wire::cookies::{CookieError, InMemCookiesJar};
 
 use super::{error_::MptpPluginError, request_meta_::MptpRequestMeta};
-use crate::clock_::TrMptpElapsedClock;
+use crate::{
+    clock_::TrMptpElapsedClock,
+    x_deps::{abs_cancel, abs_mm, abs_mptp, abs_str, gen_mcf2, mm_ptr, mptp_wire},
+};
 
 /// cookie 目标配置：只借用插件自身的 host/secure 配置，不拥有分配。
 ///
@@ -93,8 +96,9 @@ impl<'a> MptpCookieTargetSpec<'a> {
 ///
 /// ```
 /// use abs_mptp::spec::access_method::AccessMethod;
-/// use mptp_client::plugins::{
-///     MptpRequestMeta, NoCookies, TrMptpCookiesPlugin,
+/// use mptp_client::{
+///     plugins::{MptpRequestMeta, NoCookies, TrMptpCookiesPlugin},
+///     x_deps::abs_mptp,
 /// };
 ///
 /// let cookies = NoCookies;
@@ -222,7 +226,10 @@ where
 ///
 /// ```
 /// use abs_mptp::spec::access_method::AccessMethod;
-/// use mptp_client::plugins::{MptpRequestMeta, NoCookies, TrMptpCookiesPlugin};
+/// use mptp_client::{
+///     plugins::{MptpRequestMeta, NoCookies, TrMptpCookiesPlugin},
+///     x_deps::abs_mptp,
+/// };
 ///
 /// let meta = MptpRequestMeta::new(AccessMethod::View, "/api");
 /// assert!(NoCookies
@@ -301,8 +308,11 @@ where
 /// use abs_art_mock_clock::ManualClock;
 /// use abs_mm::CoreAlloc;
 /// use mm_ptr::Shared;
-/// use mptp_client::clock_::{MptpElapsedClock, TrMptpElapsedClock};
-/// use mptp_client::plugins::MptpCookiePlugin;
+/// use mptp_client::{
+///     MptpElapsedClock, TrMptpElapsedClock,
+///     plugins::MptpCookiePlugin,
+///     x_deps::{abs_mm, mm_ptr, mptp_wire},
+/// };
 /// use mptp_wire::cookies::InMemCookiesJar;
 ///
 /// let jar = Shared::new(InMemCookiesJar::new(std::alloc::Global), CoreAlloc);

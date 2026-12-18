@@ -13,6 +13,7 @@ use abs_mptp::{
     auth::{AuthChallengeError, TrAuthChallenge},
     spec::Status,
 };
+use crate::x_deps::abs_mptp;
 
 /// 一次响应前缀的策略观察结果。
 ///
@@ -142,7 +143,7 @@ impl MptpAttemptBudget {
 ///
 /// ```
 /// use abs_mptp::auth::AuthChallengeError;
-/// use mptp_client::plugins::MptpOutcomeClass;
+/// use mptp_client::{plugins::MptpOutcomeClass, x_deps::abs_mptp};
 ///
 /// let class = MptpOutcomeClass::AuthChallenge {
 ///     error: AuthChallengeError::MissingToken,

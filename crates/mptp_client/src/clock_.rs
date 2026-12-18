@@ -29,8 +29,9 @@ use abs_art::TrClock;
 ///
 /// ```
 /// use core::time::Duration;
+///
 /// use abs_art_mock_clock::{ManualClock, ManualClockApi};
-/// use mptp_client::clock_::{MptpElapsedClock, TrMptpElapsedClock};
+/// use mptp_client::{MptpElapsedClock, TrMptpElapsedClock};
 ///
 /// let clock = ManualClock::new();
 /// let elapsed = MptpElapsedClock::new(clock.clone());
@@ -61,7 +62,7 @@ pub trait TrMptpElapsedClock {
 /// ```
 /// use core::time::Duration;
 /// use abs_art_mock_clock::{ManualClock, ManualClockApi};
-/// use mptp_client::clock_::{MptpElapsedClock, TrMptpElapsedClock};
+/// use mptp_client::{MptpElapsedClock, TrMptpElapsedClock};
 ///
 /// let clock = ManualClock::new();
 /// let elapsed = MptpElapsedClock::new(clock.clone());
@@ -113,6 +114,7 @@ mod tests_ {
     use abs_mm::CoreAlloc;
     use mm_ptr::Shared;
 
+    use crate::x_deps::{abs_mm, mm_ptr};
     use super::*;
 
     /// 测试 elapsed 适配器随手动时钟单调推进。

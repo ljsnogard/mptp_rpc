@@ -48,6 +48,7 @@ use crate::{
         TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin, TrMptpCredentialsPlugin,
         TrMptpPluginsManager,
     },
+    x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2, mptp_wire},
 };
 
 /// 带插件系统的标准 MPTP 客户端。
@@ -73,8 +74,11 @@ use crate::{
 ///
 /// use abs_mptp::{client::TrMptpClient, spec::access_method::AccessMethod};
 /// use bumplist_alloc::TrBumpListAlloc;
-/// use mptp_client::plugins::MptpPlugins;
-/// use mptp_client::pluggable_::PluggableMptpClient;
+/// use mptp_client::{
+///     PluggableMptpClient,
+///     plugins::MptpPlugins,
+///     x_deps::*,
+/// };
 /// use mptp_smux::client::{MptpClient, config::TrConfig};
 /// use mptp_wire::RequestPrefix;
 ///
@@ -165,11 +169,15 @@ where
 /// ```
 /// #![feature(allocator_ext)]
 ///
-/// use abs_mptp::client::{TrRoundtripSession, TrMptpClient};
 /// use core::alloc::AllocatorClone;
+///
 /// use bumplist_alloc::TrBumpListAlloc;
-/// use mptp_client::plugins::TrMptpPluginsManager;
-/// use mptp_client::pluggable_::{PluggableMptpClient, PluggableRoundtrip};
+/// use abs_mptp::client::{TrRoundtripSession, TrMptpClient};
+/// use mptp_client::{
+///     PluggableMptpClient, PluggableRoundtrip,
+///     plugins::TrMptpPluginsManager,
+///     x_deps::{abs_mptp, mptp_smux},
+/// };
 /// use mptp_smux::client::config::TrConfig;
 ///
 /// fn assert_roundtrip<'f, C, P, B, R>()
@@ -1098,10 +1106,13 @@ mod tests_ {
     };
 
     use super::*;
-    use crate::plugins::{
-        MptpAuthAttemptPolicy, MptpCookieTargetSpec, MptpOutcomeClass, MptpPluginError,
-        MptpPlugins, MptpTokenCredentialsPlugin, TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin,
-        TrMptpCredentialProvider, TrMptpCredentialsPlugin,
+    use crate::{
+        plugins::{
+            MptpAuthAttemptPolicy, MptpCookieTargetSpec, MptpOutcomeClass, MptpPluginError,
+            MptpPlugins, MptpTokenCredentialsPlugin, TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin,
+            TrMptpCredentialProvider, TrMptpCredentialsPlugin,
+        },
+        x_deps::{abs_mm, mm_ptr},
     };
 
     type Events_ = Rc<RefCell<Vec<&'static str>>>;

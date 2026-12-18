@@ -30,6 +30,7 @@ use gen_mcf2::gen_may_cancel_future;
 use mm_ptr::{Shared, Weak};
 use mptp_wire::auth::{AuthChallenge, auth_challenge_from_header_value_in};
 
+use crate::x_deps::{abs_cancel, abs_mm, abs_mptp, abs_str, gen_mcf2, mm_ptr, mptp_wire};
 use super::{error_::MptpPluginError, request_meta_::MptpRequestMeta};
 
 /// credential 登录提供者契约。
@@ -73,8 +74,9 @@ pub trait TrMptpCredentialProvider {
 /// ```
 /// use abs_mptp::spec::access_method::AccessMethod;
 /// use abs_mptp::spec::Status;
-/// use mptp_client::plugins::{
-///     MptpRequestMeta, NoCredentials, TrMptpCredentialsPlugin,
+/// use mptp_client::{
+///     plugins::{MptpRequestMeta, NoCredentials, TrMptpCredentialsPlugin},
+///     x_deps::{abs_mptp, mptp_wire},
 /// };
 /// use mptp_wire::Headers;
 ///
@@ -374,9 +376,12 @@ where
 ///
 /// ```
 /// use core::convert::Infallible;
-/// use mptp_client::plugins::{
-///     MptpTokenCredentialsPlugin, TrMptpCredentialProvider,
-///     TrMptpCredentialsPlugin,
+///
+/// use abs_cancel::TrMayCancel;
+/// use mptp_client::{
+///     plugins::{MptpTokenCredentialsPlugin, TrMptpCredentialProvider,
+///     TrMptpCredentialsPlugin},
+///     x_deps::{abs_cancel, abs_mptp},
 /// };
 ///
 /// struct Provider;
@@ -387,10 +392,7 @@ where
 ///     fn login_async<'f, C>(
 ///         &'f self,
 ///         _challenge: &'f C,
-///     ) -> impl abs_cancel::TrMayCancel<
-///             'f,
-///             MayCancelOutput = Result<(), Self::Error>,
-///         > + 'f
+///     ) -> impl 'f + TrMayCancel<'f, MayCancelOutput = Result<(), Self::Error>>
 ///     where
 ///         C: abs_mptp::auth::TrAuthChallenge + ?Sized,
 ///     {

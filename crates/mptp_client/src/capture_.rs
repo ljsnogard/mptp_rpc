@@ -23,6 +23,8 @@ use abs_buff::{
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use gen_mcf2::gen_may_cancel_future;
 
+use crate::x_deps::{abs_buff, abs_cancel, gen_mcf2};
+
 /// 把底层读源读到的字节同时记录到 `buffer_` 的捕获读取器。
 ///
 /// `consumed_` 由返回的段在回收时推进；它与 `buffer_.len()` 相等说明已读出的所有

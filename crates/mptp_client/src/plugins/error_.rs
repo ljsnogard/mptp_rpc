@@ -14,6 +14,7 @@ use core::{
 };
 
 use abs_str::String;
+use crate::x_deps::abs_str;
 
 /// 默认 cookie/credential 插件使用的错误类型。
 ///
@@ -26,7 +27,7 @@ use abs_str::String;
 ///
 /// ```
 /// use abs_str::String;
-/// use mptp_client::plugins::MptpPluginError;
+/// use mptp_client::{plugins::MptpPluginError, x_deps::*};
 ///
 /// let error: MptpPluginError = MptpPluginError::Failed(
 ///     String::from_str_in("无效的 cookie", std::alloc::Global),

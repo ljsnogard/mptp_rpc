@@ -27,7 +27,7 @@ use abs_mptp::{
 };
 use gen_mcf2::gen_may_cancel_future;
 // 协议无关的策略词汇与凭据管理已迁入 `mptp_client`；这里只做转出，供本 crate 与宏生成代码使用。
-pub use mptp_client::policy_::{
+pub use mptp_client::policy::{
     AttemptAction, AttemptBudget, AttemptFailureKind, AttemptObservation, AttemptPlan, AuthManager,
     AuthOutcomeClassifier, AuthRetryPolicy, CredentialError, CredentialRequest,
     NoCredentialManager, OperationCapabilities, OutcomeClass, TrAttemptPolicy, TrCredentialManager,

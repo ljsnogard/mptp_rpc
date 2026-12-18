@@ -10,13 +10,15 @@
 
 use abs_mptp::spec::access_method::AccessMethod;
 
+use crate::x_deps::abs_mptp;
+
 /// 一次插件钩子的请求元数据视图。
 ///
 /// # Examples
 ///
 /// ```
 /// use abs_mptp::spec::access_method::AccessMethod;
-/// use mptp_client::plugins::MptpRequestMeta;
+/// use mptp_client::{plugins::MptpRequestMeta, x_deps::*};
 ///
 /// let meta = MptpRequestMeta::new(AccessMethod::View, "/api/me");
 /// assert_eq!(meta.method(), AccessMethod::View);

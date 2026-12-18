@@ -28,16 +28,15 @@ extern crate alloc;
 extern crate std;
 
 mod capture_;
-pub mod client_error_;
-pub mod clock_;
-pub mod pluggable_;
+mod client_error_;
+mod clock_;
+mod pluggable_;
 pub mod plugins;
-pub mod policy_;
-pub mod x_deps;
+pub mod policy;
 
 pub use client_error_::MptpClientError;
 pub use clock_::{MptpElapsedClock, TrMptpElapsedClock};
-pub use pluggable_::PluggableMptpClient;
+pub use pluggable_::{PluggableMptpClient, PluggableRoundtrip};
 pub use plugins::{
     MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation, MptpAuthAttemptPolicy,
     MptpCookiePlugin, MptpCookieTargetSpec, MptpOutcomeClass, MptpPluginError, MptpPlugins,
@@ -45,3 +44,13 @@ pub use plugins::{
     TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin, TrMptpCredentialProvider,
     TrMptpCredentialsPlugin, TrMptpPluginsManager,
 };
+
+pub mod x_deps {
+    pub use abs_art;
+    pub use atomic_sync;
+    pub use cantok_rs;
+    pub use mptp_smux;
+    pub use mptp_smux::x_deps::{
+        abs_buff, abs_cancel, abs_mm, abs_mptp, abs_str, gen_mcf2, mm_ptr, mptp_wire,
+    };
+}
