@@ -82,7 +82,7 @@ pub use auth::{
 };
 pub use context_::MptpContext;
 pub use endpoint_::Endpoint;
-pub use handler_::{HandlerFuture, TrEndpointHandler, box_future_};
+pub use handler_::{HandlerFuture, TrEndpointHandler};
 pub use metadata_::EndpointMetadata;
 pub use middleware_::{MiddlewareFuture, NextFn, Pipeline, TrMiddleware};
 /// 访问方法集合：来自 [`mptp_smux`]，本 crate 不重复定义。

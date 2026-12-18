@@ -29,7 +29,7 @@ use super::{handler_::TrEndpointHandler, metadata_::EndpointMetadata};
 /// （缺省 [`DefaultBump`]），由 router 在绑定时传入。
 pub struct Endpoint<C, S = (), R = (), B = DefaultBump>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 路径模式（相对所属 router），如 `"feeds/{id}"`；静态字符串，零拷贝。
@@ -47,7 +47,7 @@ where
 
 impl<C, S, R, B> Endpoint<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用指定分配器构造元数据集合。
@@ -121,7 +121,7 @@ where
 /// 方法集合互不相交。
 pub(crate) struct EndpointSet<C, S = (), R = (), B = DefaultBump>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 按插入顺序保存的端点。
@@ -130,7 +130,7 @@ where
 
 impl<C, S, R, B> EndpointSet<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用指定分配器造一个空集合。

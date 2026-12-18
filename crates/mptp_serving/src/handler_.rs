@@ -8,13 +8,13 @@
 //! The terminal handler only writes business replies. It sees the request context and knows
 //! nothing about the routing tree or middleware.
 
-use bumplist_alloc::TrBumpListAlloc;
-use core::{alloc::AllocatorClone, future::Future};
+use core::alloc::AllocatorClone;
 
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::ServeError;
 
 use super::{
-    bump_future_::{BumpFuture, bump_future_},
+    bump_future_::BumpFuture,
     context_::MptpContext,
 };
 use crate::DefaultBump;
@@ -42,7 +42,7 @@ pub type HandlerFuture<'f, B = DefaultBump> = BumpFuture<'f, Result<(), ServeErr
 /// 边界放在分派层，不在 handler / 中间件这一层。
 pub trait TrEndpointHandler<C, S = (), R = (), B = DefaultBump>: Send + Sync
 where
-    C: mptp_smux::serving::config::TrConfig,
+    C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 处理一次已完成路由的请求。
@@ -55,18 +55,4 @@ where
     ) -> HandlerFuture<'x, B>
     where
         'f: 'x;
-}
-
-/// 把 future 分配进请求级 bump，返回类型擦除的 bump box。
-///
-/// 终端处理器 / 中间件先经 [`MptpContext::bump_clone`] 取出一份拥有所有权的 bump，
-/// 构造好 future 后交给本函数；句柄随 future 一起持有，因此 future 的 `'f` 只描述它
-/// 捕获的数据，不要求 `&MptpContext` 活到 `'f`。需要把 future 绑在 context 借用上时，
-/// 也可以直接传 [`MptpContext::bump`] 借出的 `&B`。
-pub fn box_future_<'f, F, O, B>(bump: B, fut: F) -> BumpFuture<'f, O, B>
-where
-    B: AllocatorClone + Send + Sync,
-    F: Future<Output = O> + 'f,
-{
-    bump_future_(bump, fut)
 }

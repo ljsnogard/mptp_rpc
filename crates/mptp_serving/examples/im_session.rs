@@ -43,7 +43,8 @@ use abs_buff::{TrBuffRead, TrBuffWrite, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use mptp_serving::{
     DefaultBump, Endpoint, EndpointMetadata, HandlerFuture, MethodSet, MiddlewareFuture,
-    MptpContext, NextFn, RadixRouter, TrEndpointHandler, TrMiddleware, box_future_,
+    MptpContext, NextFn, RadixRouter, TrEndpointHandler, TrMiddleware,
+    bump_future_,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -122,9 +123,9 @@ where
             && let Err(rejection) = validate_request_types(method, headers, &info)
         {
             let status = rejection.status();
-            return box_future_(bump, async move { Ok(Option::Some(status)) });
+            return bump_future_(bump, async move { Ok(Option::Some(status)) });
         }
-        box_future_(bump, async move { next(ctx).await })
+        bump_future_(bump, async move { next(ctx).await })
     }
 }
 
@@ -145,7 +146,7 @@ where
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let user = format!("user:{name}");
             write_ok_async(ctx.session_mut(), &user).await?;
@@ -175,7 +176,7 @@ where
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             let info = room_events_info_();
             let stream = typed_response(ctx.session_mut(), Status::Ok, AccessMethod::Pull, &info)
                 .suffix_stream_async()
@@ -210,7 +211,7 @@ where
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             let view = ctx.req_suffix_async().await?;
             let mut flux = TypedJustFlux::<_, String>::new(view);
             let mut items = flux.pull_async().await;
@@ -244,7 +245,7 @@ where
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             ctx.session_mut()
                 .response(Status::NotFound)
                 .no_body_async()

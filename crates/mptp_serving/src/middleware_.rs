@@ -25,18 +25,18 @@
 //! `Ok(None)` without calling `next`.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use bumplist_alloc::TrBumpListAlloc;
 use core::alloc::AllocatorClone;
 
+use bumplist_alloc::TrBumpListAlloc;
+use abs_mptp::spec::Status;
 use mptp_smux::{ServeError, serving::config::TrConfig};
 
 use super::{
-    bump_future_::BumpFuture,
+    bump_future_::{self, BumpFuture},
     context_::MptpContext,
     endpoint_::Endpoint,
-    handler_::box_future_,
 };
-use crate::{DefaultBump, x_deps::abs_mptp::spec::Status};
+use crate::{DefaultBump, x_deps::abs_mptp};
 
 /// 中间件 `call` 返回的 future：分配在请求级 bump 里、类型擦除的 [`BumpFuture`]。
 ///
@@ -68,7 +68,7 @@ pub type NextFn<'x, 'f, C, S = (), R = (), B = DefaultBump> =
 /// 使管线在一次 `.await` 之后能重新借用 `ctx`。
 pub trait TrMiddleware<C, S = (), R = (), B = DefaultBump>: Send + Sync
 where
-    C: TrConfig,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 包裹一次请求处理：在调用 `next` 之前 / 之后做本中间件的事。
@@ -88,7 +88,7 @@ where
 /// 装配期 bump 分配器（缺省 [`DefaultBump`]）。装配期构建、请求路径只读。
 pub struct Pipeline<C, S = (), R = (), B = DefaultBump>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 按装配顺序排列的中间件。
@@ -98,7 +98,7 @@ where
 
 impl<C, S, R, B> Default for Pipeline<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync + Default,
 {
     fn default() -> Self {
@@ -108,7 +108,7 @@ where
 
 impl<C, S, R, B> Pipeline<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 造一条空管线。
@@ -169,7 +169,7 @@ where
         };
         let next = move |ctx: &'x mut MptpContext<'f, C, S, R, B>| -> MiddlewareFuture<'x, B> {
             let bump = ctx.bump_clone();
-            box_future_(bump, self.run_from_(index + 1usize, endpoint, ctx))
+            bump_future_::bump_future_(bump, self.run_from_(index + 1usize, endpoint, ctx))
         };
         // `next` 只在本次 `call` 期间被使用。这里用拥有所有权的 bump 克隆分配盒子，
         // await 完成后立刻按同一个 allocator 重建并 drop，既不借 ctx（否则无法同时

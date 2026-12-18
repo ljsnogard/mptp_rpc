@@ -23,8 +23,9 @@ use mptp_smux::{
 };
 
 use super::{
+    bump_future_,
     context_::MptpContext,
-    handler_::{HandlerFuture, TrEndpointHandler, box_future_},
+    handler_::{HandlerFuture, TrEndpointHandler},
 };
 
 /// 把一个旧 [`TrReqHandler`] 包成新框架的终端处理器。
@@ -47,10 +48,10 @@ impl<H> ReqHandlerTarget<H> {
 
 impl<C, H, S, B> TrEndpointHandler<C, S, (), B> for ReqHandlerTarget<H>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     S: 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    H: TrReqHandler<C> + Send + Sync + 'static,
+    H: TrReqHandler<C, B> + Send + Sync + 'static,
     H::Err: 'static,
 {
     fn handle<'f, 'x, 'a>(
@@ -65,12 +66,11 @@ where
         // 先同步取走两半，再装箱：异步块只捕获拥有所有权的两半与 handler 引用，
         // 不需要 `&mut ServingSession` 满足 `Send`。
         let Option::Some((tx, rx, mut headers, location)) = ctx.session_mut().take_parts() else {
-            return box_future_(bump, async {
+            return bump_future_(bump, async {
                 Result::Err(ServeError::State(StateError::ChannelTaken))
             });
         };
-
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             self.handler_
                 .handle_async(method, &location, &mut headers, tx, rx)
                 .await

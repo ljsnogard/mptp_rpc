@@ -29,16 +29,17 @@
 //! held by the router as `Arc<S>` and handed to handlers/middleware as a shared `&S`.
 
 use alloc::{sync::Arc, vec::Vec};
-use bumplist_alloc::TrBumpListAlloc;
 use core::{alloc::AllocatorClone, any::Any};
 
+use abs_mptp::spec::access_method::AccessMethod;
+use bumplist_alloc::TrBumpListAlloc;
 use matchit_route::Router as Trie;
 use mptp_smux::{
     serving::config::TrConfig,
     MethodSet, ServeError,
 };
 
-use crate::{DefaultBump, x_deps::abs_mptp::spec::access_method::AccessMethod};
+use crate::{DefaultBump, x_deps::abs_mptp};
 use super::{
     endpoint_::{Endpoint, EndpointSet},
     handler_::TrEndpointHandler,
@@ -89,7 +90,7 @@ pub type MatchOutcome<'f, C, S = (), R = (), B = DefaultBump> = Matched<'f, Endp
 /// [`alloc::sync::Arc<dyn TrRouteMatcher>`](alloc::sync::Arc) 擦除。
 pub trait TrRouteMatcher<C, S = (), R = (), B = DefaultBump>: Send + Sync
 where
-    C: TrConfig,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 在「相对于本 router 根」的 `location` 上匹配。
@@ -113,7 +114,7 @@ where
 /// `bind_router`，无运行期增删）；运行期增删需要 no_std 读多写少锁，属后续 round。
 pub struct RadixRouter<C, S = (), R = (), B = DefaultBump>
 where
-    C: 'static + TrConfig,
+    C: 'static + TrConfig<B>,
     S: 'static + Send + Sync,
     R: 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -126,7 +127,7 @@ where
 
     /// 子 router 规则：静态前缀 → 子 router 匹配器（与父层共用同一个分配器类型）。
     #[allow(clippy::type_complexity)]
-    routers_: Vec<(&'static str, Arc<dyn TrRouteMatcher<C, S, R, B>>), B>,
+    routers_: Vec<(&'static str, Arc<dyn TrRouteMatcher<C, S, R, B>, B>), B>,
 
     /// 组默认元数据：绑定时继承给本 router 的每个端点（端点自己的标记优先）。
     ///
@@ -137,10 +138,10 @@ where
     pipeline_: Pipeline<C, S, R, B>,
 
     /// 连接作用域状态（每连接一份，跨 session 共享只读）。
-    state_: Arc<S>,
+    state_: Arc<S, B>,
 
     /// 连接级取消源：`MptpContext` 的请求级取消句柄从它派生。
-    cancel_source_: Arc<CancellationSource>,
+    cancel_source_: Arc<CancellationSource, B>,
 
     /// 错误观测回调（装配期设置，请求路径只读；缺省无）。
     error_hook_: Option<ErrorHook>,
@@ -148,7 +149,7 @@ where
 
 impl<C, B> RadixRouter<C, (), (), B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用根 handler 构造一个空 router（无连接状态）；bump 取自根 handler 的 Arc。
@@ -158,9 +159,9 @@ where
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump),
-            state_: Arc::new(()),
-            cancel_source_: Arc::new(CancellationSource::new()),
+            pipeline_: Pipeline::new_in(bump.clone()),
+            state_: Arc::new_in((), bump.clone()),
+            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
@@ -169,7 +170,7 @@ where
 
 impl<C, B> RadixRouter<C, (), (), B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用根 handler 与显式分配器构造（无连接状态）；显式 bump 用于内部集合。
@@ -178,9 +179,9 @@ where
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump),
-            state_: Arc::new(()),
-            cancel_source_: Arc::new(CancellationSource::new()),
+            pipeline_: Pipeline::new_in(bump.clone()),
+            state_: Arc::new_in((), bump.clone()),
+            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
@@ -189,23 +190,23 @@ where
 
 impl<C, S, B> RadixRouter<C, S, (), B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     S: Send + Sync + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用根 handler 与连接状态构造；bump 取自根 handler 的 Arc。
     pub fn new_with_state(
         root: Arc<dyn TrEndpointHandler<C, S, (), B>, B>,
-        state: Arc<S>,
+        state: Arc<S, B>,
     ) -> Self {
         let bump = Arc::allocator(&root).clone();
         RadixRouter {
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump),
+            pipeline_: Pipeline::new_in(bump.clone()),
             state_: state,
-            cancel_source_: Arc::new(CancellationSource::new()),
+            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
@@ -214,7 +215,7 @@ where
 
 impl<C, R, B> RadixRouter<C, (), R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     R: Default + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
@@ -226,13 +227,17 @@ where
         root: Arc<dyn TrEndpointHandler<C, (), R, B>, B>,
     ) -> Self {
         let bump = Arc::allocator(&root).clone();
-        RadixRouter::new_in_with_state_and_request(root, Arc::new(()), bump)
+        RadixRouter::new_in_with_state_and_request(
+            root,
+            Arc::new_in((), bump.clone()),
+            bump,
+        )
     }
 }
 
 impl<C, S, R, B> RadixRouter<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     S: Send + Sync + 'static,
     R: Default + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -243,16 +248,16 @@ where
     /// 写入即可。
     pub fn new_in_with_state_and_request(
         root: Arc<dyn TrEndpointHandler<C, S, R, B>, B>,
-        state: Arc<S>,
+        state: Arc<S, B>,
         bump: B,
     ) -> Self {
         RadixRouter {
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump),
+            pipeline_: Pipeline::new_in(bump.clone()),
             state_: state,
-            cancel_source_: Arc::new(CancellationSource::new()),
+            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
@@ -261,23 +266,23 @@ where
 
 impl<C, S, B> RadixRouter<C, S, (), B>
 where
-    C: 'static + TrConfig,
+    C: 'static + TrConfig<B>,
     S: 'static + Send + Sync,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用根 handler、连接状态与显式分配器构造（请求级状态为 `()`）。
     pub fn new_in_with_state(
         root: Arc<dyn TrEndpointHandler<C, S, (), B>, B>,
-        state: Arc<S>,
+        state: Arc<S, B>,
         bump: B,
     ) -> Self {
         RadixRouter {
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump),
+            pipeline_: Pipeline::new_in(bump.clone()),
             state_: state,
-            cancel_source_: Arc::new(CancellationSource::new()),
+            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
@@ -286,7 +291,7 @@ where
 
 impl<C, S, R, B> RadixRouter<C, S, R, B>
 where
-    C: 'static + TrConfig,
+    C: 'static + TrConfig<B>,
     S: 'static + Send + Sync,
     R: 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -318,7 +323,7 @@ where
     pub fn bind_router(
         mut self,
         prefix: &'static str,
-        child: Arc<dyn TrRouteMatcher<C, S, R, B>>,
+        child: Arc<dyn TrRouteMatcher<C, S, R, B>, B>,
     ) -> Self {
         self.routers_.push((prefix, child));
         self
@@ -353,7 +358,7 @@ where
 
 impl<C, S, R, B> RadixRouter<C, S, R, B>
 where
-    C: 'static + TrConfig,
+    C: 'static + TrConfig<B>,
     S: 'static + Send + Sync,
     R: 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -510,7 +515,7 @@ where
 
 impl<C, S, R, B> TrRouteMatcher<C, S, R, B> for RadixRouter<C, S, R, B>
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
     S: Send + Sync + 'static,
     R: 'static,

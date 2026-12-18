@@ -20,7 +20,7 @@ use core::alloc::AllocatorClone;
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
-use bumplist_alloc::{BumpListAlloc, TrBumpListAlloc};
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{
     serving::{
         RequestBodyAsync, RequestSuffixAsync, ResponseBuilder, ServingSession,
@@ -43,7 +43,7 @@ use super::{RequestCancel, route_params_::RouteParams};
 /// 的运行期事实**（已通过鉴权、主体是谁、配额余量……）。它由装配者定义，框架不解释它。
 pub struct MptpContext<'f, C, S = (), R = (), B = DefaultBump>
 where
-    C: TrConfig,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 本次请求的方法。
@@ -62,7 +62,7 @@ where
     route_: RouteParams<'f>,
 
     /// 服务端会话（借用自 servlet）。
-    session_: &'f mut ServingSession<C>,
+    session_: &'f mut ServingSession<C, B>,
 
     /// 连接作用域状态（共享借用）。
     state_: &'f S,
@@ -76,7 +76,7 @@ where
 
 impl<'f, C, S, R, B> MptpContext<'f, C, S, R, B>
 where
-    C: TrConfig,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 由「方法 + 位置 + 路由参数 + 会话 + 连接状态 + 请求级状态 + 取消句柄」构造。
@@ -89,7 +89,7 @@ where
         method: AccessMethod,
         location: &'f str,
         route: RouteParams<'f>,
-        session: &'f mut ServingSession<C>,
+        session: &'f mut ServingSession<C, B>,
         state: &'f S,
         request_state: &'f mut R,
         cancel: RequestCancel<'f>,
@@ -144,7 +144,7 @@ where
     ///
     /// 处理器 / 中间件经它读取请求头（例如 `#[from_header]` 参数来源）；需要改写头表时用
     /// [`headers_mut`](Self::headers_mut)。
-    pub fn headers(&self) -> &mptp_smux::Headers<BumpListAlloc> {
+    pub fn headers(&self) -> &mptp_smux::Headers<B> {
         self.session_.headers()
     }
 
@@ -152,7 +152,7 @@ where
     ///
     /// 改写的是会话持有的请求头副本，**不**写回已经解码好的请求前缀；因此可以用它做
     /// 「中间件把规范化后的头交给后续处理器」这类请求内改写。
-    pub fn headers_mut(&mut self) -> &mut mptp_smux::Headers<BumpListAlloc> {
+    pub fn headers_mut(&mut self) -> &mut mptp_smux::Headers<B> {
         self.session_.headers_mut()
     }
 
@@ -160,7 +160,7 @@ where
     ///
     /// 这些头会在任意回复前缀写出前合并（含 401/403 短路与框架兜底 500）：
     /// `Set-Cookie` 追加，其余键只在前缀未包含该键时补充。
-    pub fn pending_headers(&self) -> &mptp_smux::Headers<BumpListAlloc> {
+    pub fn pending_headers(&self) -> &mptp_smux::Headers<B> {
         self.session_.pending_headers()
     }
 
@@ -168,7 +168,7 @@ where
     ///
     /// 中间件可在业务 handler 执行前暂存挑战头或 `Set-Cookie`，即使随后短路成 401/403
     /// 也会被写出。
-    pub fn pending_headers_mut(&mut self) -> &mut mptp_smux::Headers<BumpListAlloc> {
+    pub fn pending_headers_mut(&mut self) -> &mut mptp_smux::Headers<B> {
         self.session_.pending_headers_mut()
     }
 
@@ -182,7 +182,7 @@ where
     }
 
     /// 只读会话视图。
-    pub fn session(&self) -> &ServingSession<C> {
+    pub fn session(&self) -> &ServingSession<C, B> {
         self.session_
     }
 
@@ -191,7 +191,7 @@ where
     /// 这是逃逸口：多数处理器应优先用 [`req_body_async`](Self::req_body_async) /
     /// [`req_suffix_async`](Self::req_suffix_async) / [`response`](Self::response) 这些
     /// 一级 helper，只有需要会话层面的操作（如 `finish_async`、`take_parts`）时才用它。
-    pub fn session_mut(&mut self) -> &mut ServingSession<C> {
+    pub fn session_mut(&mut self) -> &mut ServingSession<C, B> {
         self.session_
     }
 
@@ -204,7 +204,7 @@ where
     ///
     /// `await` 后可能返回 [`mptp_smux::ServeError`]：会话状态不允许读体、请求前缀缺失或
     /// 底层传输读失败。
-    pub fn req_body_async<'x>(&'x mut self) -> RequestBodyAsync<'x, 'x, C, BumpListAlloc>
+    pub fn req_body_async<'x>(&'x mut self) -> RequestBodyAsync<'x, 'x, C, B>
     where
         C: 'x,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -221,7 +221,7 @@ where
     ///
     /// `await` 后可能返回 [`mptp_smux::ServeError`]：会话状态不允许读后缀、请求前缀缺失或
     /// 排空请求体时传输失败。
-    pub fn req_suffix_async<'x>(&'x mut self) -> RequestSuffixAsync<'x, 'x, C, BumpListAlloc>
+    pub fn req_suffix_async<'x>(&'x mut self) -> RequestSuffixAsync<'x, 'x, C, B>
     where
         C: 'x,
         ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
@@ -237,7 +237,7 @@ where
     /// ```text
     /// ctx.response(Status::Ok).no_body_async().await?;
     /// ```
-    pub fn response(&mut self, status: Status) -> ResponseBuilder<'_, C> {
+    pub fn response(&mut self, status: Status) -> ResponseBuilder<'_, C, B> {
         self.session_.response(status)
     }
 
