@@ -251,8 +251,7 @@ impl<A> TrMsgPrefix for RequestPrefix<A>
 where
     A: AllocatorClone,
 {
-    type Headers<'f>
-        = Headers<A>
+    type Headers<'f> = Headers<A>
     where
         Self: 'f;
 
