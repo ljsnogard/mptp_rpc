@@ -14,9 +14,6 @@ license.workspace = true
 bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
 # 服务端会话与单一 handler 契约；本 crate 的分层 router 实现 `TrServeHandler`。
 mptp_smux = { path = "../mptp_smux" }
-# 认证中间件直接使用协议词汇与结构化 cookie 编解码。
-abs_mptp = { path = "../abs_mptp" }
-mptp_wire = { path = "../mptp_wire" }
 # 克隆 `location` 用带分配器的 String（no_std 纪律：String 一律 abs_str::String<A>）。
 abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
     "str_alloc",

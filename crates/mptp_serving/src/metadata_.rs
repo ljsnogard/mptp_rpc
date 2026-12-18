@@ -11,31 +11,39 @@
 //!
 //! Metadata is a declaration, not runtime state. It says which policies an endpoint obeys;
 //! runtime state lives on the request context. The collection is an allocator-parameterised
-//! `Vec`; each marker is an `Arc<dyn Any>`.
+//! `Vec<_, B>`; each marker is an `Arc<dyn Any, B>`.
 
-use alloc::{alloc::Global, sync::Arc, vec::Vec};
-use core::{alloc::Allocator, any::Any};
+use alloc::{sync::Arc, vec::Vec};
+use core::{
+    alloc::AllocatorClone,
+    any::Any,
+};
+
+use bumplist_alloc::TrBumpListAlloc;
+
+use crate::DefaultBump;
 
 /// 一个端点上的类型化元数据集合。
 ///
-/// `A` 是元数据集合的分配器（缺省 [`Global`]）。查询按类型进行：`get::<T>()` 用
-/// `downcast_ref` 命中第一个同类型的标记，缺失代表「本端点不需要这项策略」。
-pub struct EndpointMetadata<A = Global>
+/// `B` 是元数据集合及其 `Arc` 标记的装配期 bump 分配器（缺省 [`DefaultBump`]）。查询按
+/// 类型进行：`get::<T>()` 用 `downcast_ref` 命中第一个同类型的标记，缺失代表「本端点
+/// 不需要这项策略」。
+pub struct EndpointMetadata<B = DefaultBump>
 where
-    A: Allocator,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 按插入顺序保存的标记。
-    entries_: Vec<Arc<dyn Any + Send + Sync>, A>,
+    entries_: Vec<Arc<dyn Any + Send + Sync, B>, B>,
 }
 
-impl<A> EndpointMetadata<A>
+impl<B> EndpointMetadata<B>
 where
-    A: Allocator,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用指定分配器造一个空元数据集合。
-    pub fn new_in(alloc: A) -> Self {
+    pub fn new_in(bump: B) -> Self {
         EndpointMetadata {
-            entries_: Vec::new_in(alloc),
+            entries_: Vec::new_in(bump),
         }
     }
 
@@ -46,14 +54,15 @@ where
     where
         T: Any + Send + Sync + 'static,
     {
-        self.entries_.push(Arc::new(value));
+        let bump = self.entries_.allocator();
+        self.entries_.push(Arc::new_in(value, bump.clone()));
     }
 
     /// 继承一组默认标记：只补本集合里**没有的类型**，已有类型保持原值。
     ///
     /// 用于「router 组默认元数据 → 端点」的继承：先插入先命中，因此端点显式声明的标记
     /// 覆盖组默认值。[`EndpointMetadata::get`] 按插入顺序取第一个同类型标记。
-    pub fn inherit(&mut self, parent: &EndpointMetadata<A>) {
+    pub fn inherit(&mut self, parent: &EndpointMetadata<B>) {
         for entry in parent.entries_.iter() {
             let type_id = entry.as_ref().type_id();
             let present = self
@@ -87,15 +96,24 @@ where
     }
 }
 
-impl Default for EndpointMetadata<Global> {
+impl<B> Default for EndpointMetadata<B>
+where
+    B: Default + Send + Sync
+        + TrBumpListAlloc + AllocatorClone,
+{
     fn default() -> Self {
-        Self::new_in(Global)
+        Self::new_in(B::default())
     }
 }
 
 #[cfg(test)]
 mod tests_ {
     use super::*;
+    use crate::bump_future_::new_request_bump_;
+
+    fn test_metadata_() -> EndpointMetadata<DefaultBump> {
+        EndpointMetadata::new_in(new_request_bump_().expect("测试 bump 初始化"))
+    }
 
     /// 一个只读声明式标记。
     struct Authorize {
@@ -113,7 +131,7 @@ mod tests_ {
     /// - Verdict: the former returns the inserted value, the latter `None`.
     #[test]
     fn insert_and_get_by_type_() {
-        let mut metadata = EndpointMetadata::default();
+        let mut metadata = test_metadata_();
         metadata.insert(Authorize { allow_: "admin" });
 
         assert_eq!(
@@ -142,10 +160,10 @@ mod tests_ {
         #[derive(Debug)]
         struct GroupTag(&'static str);
 
-        let mut endpoint = EndpointMetadata::default();
+        let mut endpoint = test_metadata_();
         endpoint.insert(Authorize { allow_: "endpoint" });
 
-        let mut group = EndpointMetadata::default();
+        let mut group = test_metadata_();
         group.insert(Authorize { allow_: "group" });
         group.insert(GroupTag("scene"));
 
@@ -165,14 +183,14 @@ mod tests_ {
     /// 测试空集合对任何类型都返回 `None`。
     /// Test that an empty collection returns `None` for every type.
     ///
-    /// - 手段：对 `EndpointMetadata::default()` 查询一个类型。
+    /// - 手段：对 `test_metadata_()` 查询一个类型。
     /// - 判断：`get` 为 `None`，且 `is_empty` 为真。
     ///
     /// - Means: query one type against a default collection.
     /// - Verdict: `get` is `None` and `is_empty` is true.
     #[test]
     fn empty_metadata_() {
-        let metadata = EndpointMetadata::default();
+        let metadata = test_metadata_();
         assert!(metadata.get::<Authorize>().is_none());
         assert!(metadata.is_empty());
     }
@@ -206,7 +224,7 @@ mod tests_ {
             pattern: "api/v1/chat/push_messages",
         };
 
-        let mut metadata = EndpointMetadata::default();
+        let mut metadata = test_metadata_();
         metadata.insert(info);
         metadata.insert(endpoint_info);
 

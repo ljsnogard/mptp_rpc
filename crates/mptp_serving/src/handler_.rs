@@ -8,6 +8,7 @@
 //! The terminal handler only writes business replies. It sees the request context and knows
 //! nothing about the routing tree or middleware.
 
+use bumplist_alloc::TrBumpListAlloc;
 use core::{alloc::AllocatorClone, future::Future};
 
 use mptp_smux::ServeError;
@@ -39,15 +40,19 @@ pub type HandlerFuture<'f, B = DefaultBump> = BumpFuture<'f, Result<(), ServeErr
 /// 注意：返回的 future **不带 `Send`**（见 integration-decisions 的 !Send 结论）——
 /// `gen_mcf2` 生成的带高阶类型的 future 无法被编译器穿透，future 链天然 `!Send`，`Send`
 /// 边界放在分派层，不在 handler / 中间件这一层。
-pub trait TrEndpointHandler<C, S = (), R = ()>: Send + Sync
+pub trait TrEndpointHandler<C, S = (), R = (), B = DefaultBump>: Send + Sync
 where
     C: mptp_smux::serving::config::TrConfig,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 处理一次已完成路由的请求。
     ///
     /// `'a` 是本次借用的生命周期，`'f` 是 [`MptpContext`] 内部借用的生命周期；两者分离，
     /// 这样调用方可以在一次 `.await` 之后重新借用 `ctx`（中间件链的关键）。
-    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R>) -> HandlerFuture<'x>
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+    ) -> HandlerFuture<'x, B>
     where
         'f: 'x;
 }

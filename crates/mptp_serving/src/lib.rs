@@ -5,7 +5,7 @@
 //! 半关闭与收尾仍由 [`mptp_smux`] 承担；本 crate 只负责“在会话之上如何路由与分派”。
 //!
 //! 目标运行环境是 `#![no_std]` + `alloc`。所有堆上对象要么带分配器参数、要么进
-//! [`matchit_route`] 的 `bumpalo` arena；`String` 一律用 [`abs_str::String<A>`]，
+//! [`matchit_route`] 的 `bumpalo` arena；`String` 一律用 [`abs_str::String<B>`]，
 //! 不引入 `std::sync::OnceLock` / `RwLock` / `Mutex`。
 //!
 //! # 分层位置
@@ -39,7 +39,7 @@
 //!   [`MptpContext::reply_written`]；
 //! - 收尾兜底：处理器 / 中间件出错或没写回复时补 `500`，错误经
 //!   [`RadixRouter::with_error_hook`] 上报，不泄漏到线上；
-//! - 元数据分配器参数化（`Endpoint<C, S, R, A>` 的 `A`）与组默认元数据继承
+//! - 元数据分配器参数化（`Endpoint<C, S, R, B>` 的 `B`）与组默认元数据继承
 //!   （[`RadixRouter::with_group_metadata`]，端点自己的标记优先）。
 
 #![no_std]
@@ -100,9 +100,7 @@ pub mod x_deps {
     pub use cantok_rs;
     pub use matchit_route;
     pub use mptp_smux;
-    pub use mptp_smux::x_deps::{abs_buff, abs_cancel, abs_mptp};
-
-    pub use abs_buff::x_deps::gen_mcf2;
+    pub use mptp_smux::x_deps::*;
 }
 
 #[cfg(test)]
@@ -113,9 +111,7 @@ mod tests_ {
         task::{Context, Poll, Waker},
     };
 
-    use abs_cancel::TrCancellationToken;
-
-    use crate::{CancellationSource, RequestCancel, x_deps::abs_cancel};
+    use crate::{CancellationSource, RequestCancel, x_deps::abs_cancel::TrCancellationToken};
 
     /// 测试 re-export 的 `RequestCancel` 是 `Copy`，取消 future 与底层 source 共享信号。
     /// Test that the re-exported `RequestCancel` is `Copy` and its future shares the source.

@@ -16,6 +16,7 @@
 //! `mptp_client::PluggableMptpClient` plugin path (401 retry and old-session release, cookie
 //! rotation/expiry, suffix/streaming, cancellation, budget and singleflight).
 
+#![feature(allocator_ext)]
 #![feature(impl_trait_in_assoc_type)]
 
 use std::{
@@ -40,9 +41,11 @@ use mptp_client::{
     TrMptpPluginsManager,
 };
 use mptp_serving::{
-    AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware, Endpoint,
-    HandlerFuture, MethodSet, MiddlewareFuture, MptpContext, NextFn, RadixRouter, RequireAuth,
-    TrAuthVerifier, TrEndpointHandler, TrMiddleware, box_future_, issue_auth_token_cookie_header,
+    AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware,
+    DefaultBump, Endpoint, HandlerFuture, MethodSet, MiddlewareFuture, MptpContext, NextFn,
+    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrMiddleware, box_future_,
+    issue_auth_token_cookie_header,
+    x_deps::bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
 };
 use mptp_smux::{
     K_DEFAULT_SERVING_DOCK, ServeError, client::MptpClient, serving::MptpServlet,
@@ -420,12 +423,17 @@ impl TrMiddleware<TestServerCfg, TestState> for ProbeMiddleware_ {
     }
 }
 
+fn request_bump_() -> DefaultBump {
+    BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(Global, PageSize::P2K)
+        .expect("测试 bump 初始化")
+}
+
 /// 装配测试 router：探针中间件 → 认证中间件 → 端点。
 fn build_router_(state: Arc<TestState>) -> TestRouter {
-    let router = RadixRouter::<TestServerCfg, TestState>::new_with_state(
-        Arc::new(FallbackHandler_),
-        Arc::clone(&state),
-    );
+    let bump = request_bump_();
+    let root: Arc<dyn TrEndpointHandler<TestServerCfg, TestState>, DefaultBump> =
+        Arc::new_in(FallbackHandler_, bump.clone());
+    let router = RadixRouter::<TestServerCfg, TestState>::new_with_state(root, Arc::clone(&state));
     let router = router
         .use_middleware(ProbeMiddleware_)
         .use_middleware(AuthMiddleware::new(TestVerifier { state_: state }));
@@ -439,38 +447,38 @@ fn build_router_(state: Arc<TestState>) -> TestRouter {
         .bind_endpoint(Endpoint::new(
             "login",
             MethodSet::CALL,
-            Arc::new(LoginHandler_),
+            Arc::new_in(LoginHandler_, bump.clone()),
         ))
         .expect("绑定 login")
         .bind_endpoint(Endpoint::new(
             "public",
             MethodSet::CALL,
-            Arc::new(PublicHandler_),
+            Arc::new_in(PublicHandler_, bump.clone()),
         ))
         .expect("绑定 public")
         .bind_endpoint(
-            Endpoint::new("protected", MethodSet::CALL, Arc::new(ProtectedHandler_))
+            Endpoint::new("protected", MethodSet::CALL, Arc::new_in(ProtectedHandler_, bump.clone()))
                 .with_metadata(require_read()),
         )
         .expect("绑定 protected")
         .bind_endpoint(
-            Endpoint::new("rotate", MethodSet::CALL, Arc::new(RotateHandler_))
+            Endpoint::new("rotate", MethodSet::CALL, Arc::new_in(RotateHandler_, bump.clone()))
                 .with_metadata(require_read()),
         )
         .expect("绑定 rotate")
         .bind_endpoint(Endpoint::new(
             "challenge-body",
             MethodSet::CALL,
-            Arc::new(ChallengeBodyHandler_),
+            Arc::new_in(ChallengeBodyHandler_, bump.clone()),
         ))
         .expect("绑定 challenge-body")
         .bind_endpoint(
-            Endpoint::new("stream-pull", MethodSet::PULL, Arc::new(FallbackHandler_))
+            Endpoint::new("stream-pull", MethodSet::PULL, Arc::new_in(FallbackHandler_, bump.clone()))
                 .with_metadata(require_read()),
         )
         .expect("绑定 stream-pull")
         .bind_endpoint(
-            Endpoint::new("stream-push", MethodSet::PUSH, Arc::new(FallbackHandler_))
+            Endpoint::new("stream-push", MethodSet::PUSH, Arc::new_in(FallbackHandler_, bump.clone()))
                 .with_metadata(require_read()),
         )
         .expect("绑定 stream-push")
