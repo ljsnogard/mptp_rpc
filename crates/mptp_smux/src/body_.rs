@@ -42,7 +42,7 @@ use mptp_wire::{
 
 use crate::{
     error_::ProtocolError,
-    x_deps::{abs_buff, abs_cancel, abs_mptp, anylr},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, anylr, mptp_wire},
 };
 
 /// 本条报文体的边界。

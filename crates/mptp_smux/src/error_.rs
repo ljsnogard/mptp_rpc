@@ -20,7 +20,7 @@ use abs_mptp::{client::RoundtripState, spec::access_method::AccessMethod};
 use crate::{
     method_set_::MethodSet,
     session_state_::ServingState,
-    x_deps::abs_mptp,
+    x_deps::{abs_mptp, mptp_wire},
 };
 
 /// 客户端错误。

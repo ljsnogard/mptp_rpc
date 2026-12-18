@@ -47,7 +47,7 @@ use bumplist_alloc::{
     BigPage, BumpListAlloc, BumpListAllocError, MostFullFirst, PageSize, TrBumpListAlloc,
 };
 use gen_mcf2::gen_may_cancel_future;
-use mptp_request::TrMptpClientExt;
+use mptp_request::TrMptpClientBumpExt;
 use mptp_wire::XtWritePrefixAsync;
 
 use super::{
@@ -59,8 +59,8 @@ use super::{
 use crate::{
     client::{NilBody, NoSuffix},
     error_::{ClientError, ProtocolError, TransportError},
-    messaging, ring_prepare_::TrPrepFactory,
-    x_deps::{abs_cancel, abs_mm, abs_mptp, abs_smux, gen_mcf2},
+    ring_prepare_::TrPrepFactory,
+    x_deps::{abs_cancel, abs_mm, abs_mptp, abs_smux, gen_mcf2, mptp_wire},
 };
 
 /// 客户端持有的连接智能指针。
@@ -138,7 +138,7 @@ where
     }
 }
 
-impl<C, B> TrMptpClientExt for MptpClient<C, B>
+impl<C, B> TrMptpClientBumpExt for MptpClient<C, B>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -185,7 +185,7 @@ where
         // builder / session 需要拥有自己的句柄，因此这里显式克隆一份；公开的
         // `bump()` 仍然只借出 `&B`。
         let alloc = self.bump_.clone();
-        let prefix = messaging::RequestPrefix::new_in(method, location, alloc.clone());
+        let prefix = mptp_wire::RequestPrefix::new_in(method, location, alloc.clone());
         RequestBuilder::new_(self, prefix, alloc)
     }
 
@@ -255,7 +255,7 @@ where
     /// 释放另一方仍在引用的页。
     pub fn request_prefix<'a>(
         &'a self,
-        prefix: messaging::RequestPrefix<B>,
+        prefix: mptp_wire::RequestPrefix<B>,
     ) -> RequestBuilder<'a, C, NilBody, NoSuffix, B> {
         let alloc = self.bump_.clone();
         RequestBuilder::new_(self, prefix, alloc)

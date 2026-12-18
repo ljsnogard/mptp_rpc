@@ -34,7 +34,7 @@ use bumplist_alloc::TrBumpListAlloc;
 use super::prep_ctx_::ServingPrepCtx;
 use crate::{
     BumpListAlloc,
-    messaging::{Headers, RequestPrefix, ResponsePrefix},
+    mptp_wire::{Headers, RequestPrefix, ResponsePrefix},
     ring_prepare_::TrPrepFactory,
     x_deps::abs_mptp,
 };

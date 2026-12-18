@@ -37,7 +37,7 @@ use crate::{
     copy_::drain_to_eof_async_,
     error_::{ProtocolError, ServeError, TransportError},
     ring_prepare_::TrPrepFactory,
-    x_deps::{abs_buff, abs_cancel, abs_mptp, abs_smux, gen_mcf2},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, abs_smux, gen_mcf2, mptp_wire},
 };
 
 /// 临时 `Allow` 头键：用户自定义区最高位。

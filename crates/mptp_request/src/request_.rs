@@ -8,7 +8,10 @@
 //! ```
 //! #![feature(allocator_ext)]
 //!
-//! use mptp_request::{NilBody, NoSuffix, RequestBuilder};
+//! use mptp_request::{
+//!    NilBody, NoSuffix, RequestBuilder,
+//!    x_deps::abs_mptp,
+//! };
 //!
 //! fn assert_builder_type<'a, C, B>()
 //! where
@@ -35,9 +38,12 @@ use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_wire::{HeaderKey, HeaderVal, RequestPrefix};
 
-use crate::body_::{
-    BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody, TrRequestBodySend, TrRequestSuffixSend,
-    bytes_body_, chunked_body_, sized_body_, suffix_,
+use crate::{
+    body_::{
+        BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody, TrRequestBodySend, TrRequestSuffixSend,
+        bytes_body_, chunked_body_, sized_body_, suffix_,
+    },
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_wire}
 };
 
 /// 客户端请求 builder。
@@ -50,7 +56,10 @@ use crate::body_::{
 /// ```
 /// #![feature(allocator_ext)]
 ///
-/// use mptp_request::{NilBody, NoSuffix, RequestBuilder};
+/// use mptp_request::{
+///     NilBody, NoSuffix, RequestBuilder,
+///     x_deps::abs_mptp,
+/// };
 ///
 /// fn assert_builder<'a, C, B>()
 /// where
@@ -69,7 +78,7 @@ where
     client_: &'a C,
 
     /// 本请求自己的 bump 句柄；前缀与头表由它分配，之后转交给会话。
-    alloc_: B,
+    bump_: B,
 
     /// 请求前缀；它的容器由 `alloc_` 分配。
     prefix_: RequestPrefix<B>,
@@ -89,7 +98,7 @@ where
     pub(crate) fn new_(client: &'a C, prefix: RequestPrefix<B>, alloc: B) -> Self {
         RequestBuilder {
             client_: client,
-            alloc_: alloc,
+            bump_: alloc,
             prefix_: prefix,
             body_: NilBody,
             suffix_: NoSuffix,
@@ -137,14 +146,14 @@ where
 {
     /// 追加 / 覆盖一个请求头。
     pub fn header(mut self, key: impl Into<HeaderKey<B>>, val: HeaderVal<B>) -> Self {
-        let alloc = self.alloc_.clone();
+        let alloc = self.bump_.clone();
         self.prefix_.headers_mut(alloc).set(key, val);
         self
     }
 
     /// 追加 / 覆盖一个文本形态的请求头。
     pub fn header_text(mut self, key: impl Into<HeaderKey<B>>, text: impl AsRef<str>) -> Self {
-        let alloc = self.alloc_.clone();
+        let alloc = self.bump_.clone();
         self.prefix_
             .headers_mut(alloc.clone())
             .set(key, HeaderVal::from_text(text.as_ref(), alloc));
@@ -153,7 +162,7 @@ where
 
     /// 追加 / 覆盖一个按名字给出的文本请求头。
     pub fn header_text_named(mut self, name: &str, text: impl AsRef<str>) -> Self {
-        let alloc = self.alloc_.clone();
+        let alloc = self.bump_.clone();
         self.prefix_.headers_mut(alloc.clone()).set(
             HeaderKey::from_text(name, alloc.clone()),
             HeaderVal::from_text(text.as_ref(), alloc),
@@ -163,12 +172,12 @@ where
 
     /// 定长请求体：自动写 `Body_Size`。
     pub fn body_bytes(self, bytes: &'a [u8]) -> RequestBuilder<'a, C, B, BytesBody<'a>, Suffix> {
-        let alloc = self.alloc_.clone();
+        let alloc = self.bump_.clone();
         let mut prefix_ = self.prefix_;
         set_sized_header_(&mut prefix_, bytes.len(), alloc);
         RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
+            bump_: self.bump_,
             prefix_,
             body_: bytes_body_(bytes),
             suffix_: self.suffix_,
@@ -184,12 +193,12 @@ where
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
-        let alloc = self.alloc_.clone();
+        let alloc = self.bump_.clone();
         let mut prefix_ = self.prefix_;
         set_sized_header_(&mut prefix_, size, alloc);
         RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
+            bump_: self.bump_,
             prefix_,
             body_: sized_body_(src, size),
             suffix_: self.suffix_,
@@ -204,12 +213,12 @@ where
     where
         R: TrBuffRead<u8> + TrConsumerState,
     {
-        let alloc = self.alloc_.clone();
+        let alloc = self.bump_.clone();
         let mut prefix_ = self.prefix_;
         set_chunked_header_(&mut prefix_, alloc);
         RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
+            bump_: self.bump_,
             prefix_,
             body_: chunked_body_(src),
             suffix_: self.suffix_,
@@ -226,7 +235,7 @@ where
     {
         RequestBuilder {
             client_: self.client_,
-            alloc_: self.alloc_,
+            bump_: self.bump_,
             prefix_: self.prefix_,
             body_: self.body_,
             suffix_: suffix_(src),
@@ -265,7 +274,7 @@ where
 {
     let RequestBuilder {
         client_,
-        alloc_: _,
+        bump_: _,
         prefix_,
         mut body_,
         mut suffix_,
@@ -302,12 +311,13 @@ where
 /// # Examples
 ///
 /// ```
-/// use mptp_request::Response;
+/// use abs_mptp::{client::TrMptpClient, messaging::TrRequestPrefix};
+/// use mptp_request::{Response, x_deps::abs_mptp};
 ///
 /// fn assert_response<'a, C, P>()
 /// where
-///     C: abs_mptp::client::TrMptpClient + 'a,
-///     P: abs_mptp::messaging::TrRequestPrefix + 'a,
+///     C: TrMptpClient + 'a,
+///     P: TrRequestPrefix + 'a,
 /// {
 ///     let _ = core::mem::size_of::<Response<'a, C, P>>();
 /// }
@@ -392,17 +402,17 @@ where
 /// #![feature(allocator_ext)]
 ///
 /// use core::borrow::Borrow;
-/// use mptp_request::{NilBody, NoSuffix, TrMptpClientExt};
+/// use mptp_request::{NilBody, NoSuffix, TrMptpClientBumpExt};
 ///
 /// fn assert_ext<C, B>()
 /// where
-///     C: TrMptpClientExt<Bump = B>,
+///     C: TrMptpClientBumpExt<Bump = B>,
 ///     B: bumplist_alloc::TrBumpListAlloc + core::alloc::AllocatorClone + Send + Sync,
 /// {
 ///     let _ = core::mem::size_of::<(NilBody, NoSuffix)>();
 /// }
 /// ```
-pub trait TrMptpClientExt: TrMptpClient + Sized
+pub trait TrMptpClientBumpExt: TrMptpClient + Sized
 where
     Self: Borrow<Self::Bump>,
     Self::Bump: TrBumpListAlloc + AllocatorClone + Send + Sync,

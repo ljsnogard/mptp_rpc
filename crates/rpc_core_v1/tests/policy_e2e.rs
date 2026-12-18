@@ -36,7 +36,7 @@ use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
     MptpAuthAttemptPolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
     MptpPlugins, MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
-    TrMptpClientExt, TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock,
+    TrMptpClientBumpExt, TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock,
     TrMptpPluginsManager,
 };
 use mptp_serving::{

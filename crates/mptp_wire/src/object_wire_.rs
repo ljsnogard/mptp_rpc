@@ -17,16 +17,16 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use crate::x_deps::abs_buff::{
+use abs_buff::{
     SliceBuffRead, SliceBuffWrite,
     buffer::{TrConsumerState, TrProducerState},
 };
+use abs_cancel::NonCancellableToken;
 use abs_denco::{TrDecode, TrEncode, message::DecodeCtx};
 
 use crate::{
-    MessagingError,
-    io_::{decode_value_async_, encode_value_async_, format_config_},
-    x_deps::abs_cancel::NonCancellableToken,
+    MessagingError, io_,
+    x_deps::{abs_buff, abs_cancel},
 };
 
 /// 在一个纯内存 future 上同步轮询到完成。
@@ -56,7 +56,7 @@ where
     T: TrEncode,
 {
     encode_payload_to_vec_(alloc, capacity, |sink| {
-        block_on_ready_(encode_value_async_(
+        block_on_ready_(io_::encode_value_async_(
             sink,
             value,
             NonCancellableToken::new(),
@@ -97,10 +97,10 @@ where
     T: TrDecode<Alloc = A>,
 {
     let mut source = SliceBuffRead::new(bytes);
-    let value = block_on_ready_(decode_value_async_(
+    let value = block_on_ready_(io_::decode_value_async_(
         &mut source,
         <T as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-            format_config_().message,
+            io_::format_config_().message,
             alloc,
         )),
         NonCancellableToken::new(),

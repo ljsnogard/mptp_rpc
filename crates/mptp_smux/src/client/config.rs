@@ -28,7 +28,7 @@ use bumplist_alloc::TrBumpListAlloc;
 use super::prep_ctx_::ClientPrepCtx;
 use crate::{
     DefaultBump,
-    messaging::ResponsePrefix,
+    mptp_wire::ResponsePrefix,
     ring_prepare_::TrPrepFactory,
     x_deps::abs_mptp,
 };

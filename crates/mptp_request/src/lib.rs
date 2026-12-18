@@ -17,11 +17,11 @@
 //! #![feature(allocator_ext)]
 //!
 //! use core::borrow::Borrow;
-//! use mptp_request::TrMptpClientExt;
+//! use mptp_request::TrMptpClientBumpExt;
 //!
 //! fn assert_method_sugar<C, B>()
 //! where
-//!     C: TrMptpClientExt<Bump = B>,
+//!     C: TrMptpClientBumpExt<Bump = B>,
 //!     B: bumplist_alloc::TrBumpListAlloc + core::alloc::AllocatorClone + Send + Sync,
 //! {
 //! }
@@ -35,7 +35,16 @@ mod body_;
 mod request_;
 
 pub use body_::{
-    BytesBody, ChunkedBody, NilBody, NoSuffix, ReadyMayCancel, SizedBody, Suffix,
+    BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody, Suffix,
     TrRequestBodySend, TrRequestSuffixSend,
 };
-pub use request_::{RequestBuilder, Response, TrMptpClientExt};
+pub use request_::{RequestBuilder, Response, TrMptpClientBumpExt};
+
+pub mod x_deps {
+    pub use mptp_wire;
+
+    pub use mptp_wire::x_deps::{
+        abs_buff, abs_cancel, abs_denco, abs_mm, abs_mptp, abs_smux, abs_str,
+        anylr, gen_mcf2, mp_denco,
+    };
+}

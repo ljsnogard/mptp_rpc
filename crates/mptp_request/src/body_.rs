@@ -11,16 +11,12 @@
 //! let _suffix = NoSuffix;
 //! ```
 
-use core::{
-    future::{Future, Ready, ready},
-    pin::Pin,
-    task::{Context, Poll},
-};
-
 use abs_buff::{IntoBuffRead, SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::TrMayCancel;
 use abs_mptp::client::{RoundtripState, TrRoundtripSession, config as client_config};
 use mptp_wire::limited::LimitedReader;
+
+use crate::x_deps::{abs_buff, abs_cancel, abs_mptp};
 
 /// 没有请求体。
 pub struct NilBody;
@@ -42,11 +38,12 @@ pub struct BytesBody<'a> {
 /// # Examples
 ///
 /// ```
-/// use abs_buff::{SliceBuffRead, buffer::TrConsumerState};
+/// use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
+/// use mptp_request::x_deps::abs_buff;
 ///
 /// fn assert_sized<R>()
 /// where
-///     R: abs_buff::TrBuffRead<u8> + TrConsumerState + 'static,
+///     R: TrBuffRead<u8> + TrConsumerState + 'static,
 /// {
 ///     let _ = core::mem::size_of::<mptp_request::SizedBody<'static, R>>();
 /// }
@@ -67,11 +64,12 @@ where
 /// # Examples
 ///
 /// ```
-/// use abs_buff::{SliceBuffRead, buffer::TrConsumerState};
+/// use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
+/// use mptp_request::x_deps::*;
 ///
 /// fn assert_chunked<R>()
 /// where
-///     R: abs_buff::TrBuffRead<u8> + TrConsumerState + 'static,
+///     R: TrBuffRead<u8> + TrConsumerState + 'static,
 /// {
 ///     let _ = core::mem::size_of::<mptp_request::ChunkedBody<'static, R>>();
 /// }
@@ -89,11 +87,12 @@ pub struct NoSuffix;
 /// # Examples
 ///
 /// ```
-/// use abs_buff::{SliceBuffRead, buffer::TrConsumerState};
+/// use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
+/// use mptp_request::x_deps::abs_buff;
 ///
 /// fn assert_suffix<R>()
 /// where
-///     R: abs_buff::TrBuffRead<u8> + TrConsumerState + 'static,
+///     R: TrBuffRead<u8> + TrConsumerState + 'static,
 /// {
 ///     let _ = core::mem::size_of::<mptp_request::Suffix<'static, R>>();
 /// }
@@ -103,53 +102,6 @@ pub struct Suffix<'a, R> {
     pub(crate) src_: &'a mut R,
 }
 
-/// 一个立即就绪、且忽略取消令牌的可取消 future。
-///
-/// # Examples
-///
-/// ```
-/// use mptp_request::ReadyMayCancel;
-///
-/// let _future = ReadyMayCancel::new(1usize);
-/// ```
-pub struct ReadyMayCancel<T> {
-    inner_: Ready<T>,
-}
-
-impl<T> ReadyMayCancel<T> {
-    /// 用 `value` 造一个立即就绪的 future。
-    pub fn new(value: T) -> Self {
-        ReadyMayCancel {
-            inner_: ready(value),
-        }
-    }
-}
-
-impl<T> Future for ReadyMayCancel<T> {
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.get_mut().inner_).poll(cx)
-    }
-}
-
-impl<'a, T: 'a> TrMayCancel<'a> for ReadyMayCancel<T> {
-    type MayCancelFuture<'f, C>
-        = Self
-    where
-        'f: 'a,
-        Self: 'f,
-        C: 'f + abs_cancel::TrCancellationToken;
-
-    type MayCancelOutput = T;
-
-    fn may_cancel_with<C>(self, _cancel: C) -> Self::MayCancelFuture<'a, C>
-    where
-        C: 'a + abs_cancel::TrCancellationToken,
-    {
-        self
-    }
-}
 
 /// 请求体源如何交给任意 [`TrRoundtripSession`]。
 ///
@@ -157,7 +109,7 @@ impl<'a, T: 'a> TrMayCancel<'a> for ReadyMayCancel<T> {
 ///
 /// ```
 /// use abs_mptp::client::{TrRoundtripSession, config::TrConfig};
-/// use mptp_request::TrRequestBodySend;
+/// use mptp_request::{TrRequestBodySend, x_deps::*};
 ///
 /// fn assert_body_send<'a, C, S, B>()
 /// where
@@ -173,14 +125,18 @@ where
     S: TrRoundtripSession<'a, C>,
 {
     /// 发送 future 的类型。
-    type SendBodyAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, S::Err>>
+    type SendBodyAsync<'f>: TrMayCancel<'f, MayCancelOutput =
+        Result<RoundtripState, S::Err>>
     where
         Self: 'f,
         S: 'f,
         S::Err: 'f;
 
     /// 把请求体写进会话。
-    fn send_body_async<'f>(&'f mut self, session: &'f mut S) -> Self::SendBodyAsync<'f>
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut S,
+    ) -> Self::SendBodyAsync<'f>
     where
         S::Err: 'f;
 }
@@ -191,7 +147,7 @@ where
 ///
 /// ```
 /// use abs_mptp::client::{TrRoundtripSession, config::TrConfig};
-/// use mptp_request::TrRequestSuffixSend;
+/// use mptp_request::{TrRequestSuffixSend, x_deps::*};
 ///
 /// fn assert_suffix_send<'a, C, S, B>()
 /// where
@@ -207,14 +163,18 @@ where
     S: TrRoundtripSession<'a, C>,
 {
     /// 发送 future 的类型。
-    type SendSuffixAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<RoundtripState, S::Err>>
+    type SendSuffixAsync<'f>: TrMayCancel<'f, MayCancelOutput =
+        Result<RoundtripState, S::Err>>
     where
         Self: 'f,
         S: 'f,
         S::Err: 'f;
 
     /// 把请求后缀写进会话。
-    fn send_suffix_async<'f>(&'f mut self, session: &'f mut S) -> Self::SendSuffixAsync<'f>
+    fn send_suffix_async<'f>(
+        &'f mut self,
+        session: &'f mut S,
+    ) -> Self::SendSuffixAsync<'f>
     where
         S::Err: 'f;
 }
@@ -224,18 +184,18 @@ where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
 {
-    type SendBodyAsync<'f>
-        = ReadyMayCancel<Result<RoundtripState, S::Err>>
+    type SendBodyAsync<'f> =
+        core::future::Ready<Result<RoundtripState, S::Err>>
     where
         Self: 'f,
         S: 'f,
         S::Err: 'f;
 
-    fn send_body_async<'f>(&'f mut self, session: &'f mut S) -> Self::SendBodyAsync<'f>
-    where
-        S::Err: 'f,
-    {
-        ReadyMayCancel::new(Result::Ok(session.state()))
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut S,
+    ) -> Self::SendBodyAsync<'f> where S::Err: 'f {
+        core::future::ready(Result::Ok(session.state()))
     }
 }
 
@@ -244,18 +204,17 @@ where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
 {
-    type SendBodyAsync<'f>
-        = S::SendReqBodyAsync<'f, SliceBuffRead<'b, u8>>
+    type SendBodyAsync<'f> = S::SendReqBodyAsync<'f, SliceBuffRead<'b, u8>>
     where
         Self: 'f,
         S: 'f,
         'b: 'f,
         S::Err: 'f;
 
-    fn send_body_async<'f>(&'f mut self, session: &'f mut S) -> Self::SendBodyAsync<'f>
-    where
-        S::Err: 'f,
-    {
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut S,
+    ) -> Self::SendBodyAsync<'f> where S::Err: 'f, {
         session.send_req_body_async(&mut self.src_)
     }
 }
@@ -266,18 +225,17 @@ where
     S: TrRoundtripSession<'a, C>,
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SendBodyAsync<'f>
-        = S::SendReqBodyAsync<'f, LimitedReader<'b, R>>
+    type SendBodyAsync<'f> = S::SendReqBodyAsync<'f, LimitedReader<'b, R>>
     where
         Self: 'f,
         S: 'f,
         'b: 'f,
         S::Err: 'f;
 
-    fn send_body_async<'f>(&'f mut self, session: &'f mut S) -> Self::SendBodyAsync<'f>
-    where
-        S::Err: 'f,
-    {
+    fn send_body_async<'f>(
+        &'f mut self,
+        session: &'f mut S,
+    ) -> Self::SendBodyAsync<'f> where S::Err: 'f {
         let _ = self.size_;
         session.send_req_body_async(&mut self.limited_)
     }
@@ -289,8 +247,7 @@ where
     S: TrRoundtripSession<'a, C>,
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SendBodyAsync<'f>
-        = S::SendReqBodyAsync<'f, R>
+    type SendBodyAsync<'f> = S::SendReqBodyAsync<'f, R>
     where
         Self: 'f,
         S: 'f,
@@ -310,18 +267,21 @@ where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
 {
-    type SendSuffixAsync<'f>
-        = ReadyMayCancel<Result<RoundtripState, S::Err>>
+    type SendSuffixAsync<'f> =
+        core::future::Ready<Result<RoundtripState, S::Err>>
     where
         Self: 'f,
         S: 'f,
         S::Err: 'f;
 
-    fn send_suffix_async<'f>(&'f mut self, session: &'f mut S) -> Self::SendSuffixAsync<'f>
+    fn send_suffix_async<'f>(
+        &'f mut self,
+        session: &'f mut S,
+    ) -> Self::SendSuffixAsync<'f>
     where
         S::Err: 'f,
     {
-        ReadyMayCancel::new(Result::Ok(session.state()))
+        core::future::ready(Result::Ok(session.state()))
     }
 }
 
@@ -331,8 +291,7 @@ where
     S: TrRoundtripSession<'a, C>,
     R: TrBuffRead<u8> + TrConsumerState,
 {
-    type SendSuffixAsync<'f>
-        = S::SendReqSuffixAsync<'f, R>
+    type SendSuffixAsync<'f> = S::SendReqSuffixAsync<'f, R>
     where
         Self: 'f,
         S: 'f,

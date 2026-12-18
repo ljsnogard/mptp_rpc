@@ -38,7 +38,7 @@ use crate::{
     error_::{ProtocolError, ServeError, StateError},
     session_core_::SessionCore,
     session_state_::ServingState,
-    x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2, mptp_wire},
 };
 
 /// 服务端请求体的读视图。

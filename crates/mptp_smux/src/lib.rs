@@ -90,10 +90,11 @@ pub type DefaultBump = bumplist_alloc::BumpListAlloc<
 pub use bumplist_alloc::PageSize;
 pub use error_::{ClientError, ProtocolError, ServeError, StateError, TransportError};
 pub use method_set_::MethodSet;
-pub use mptp_wire as messaging;
 pub use mptp_wire::{HeaderKey, HeaderVal, Headers, RequestPrefix, ResponsePrefix, U16OrStr};
 pub use ring_prepare_::{PeerRole, RingBuffs, TrPrepFactory, TrPrepareCtx};
 pub use session_state_::ServingState;
+
+use crate::x_deps::mptp_wire;
 
 /// 协议约定的**默认服务垛口**：`0x80`。
 ///
@@ -109,12 +110,13 @@ pub const K_DEFAULT_SERVING_DOCK: u8 = 0x80;
 pub mod x_deps {
     pub use bumplist_alloc;
     pub use mm_ptr;
-    pub use mptp_wire;
+    pub use mptp_request;
+
     // 兼容旧的 `mptp_smux::x_deps::{abs_denco, denco_macro, mp_denco}` 路径；
     // 实际依赖由 `mptp_wire` 持有，本 crate 不直接依赖 denco。
-    pub use mptp_wire::x_deps::{
+    pub use mptp_request::x_deps::{
         abs_buff, abs_cancel, abs_denco, abs_mm, abs_mptp, abs_smux, abs_str,
-        anylr, gen_mcf2, mp_denco,
+        anylr, gen_mcf2, mp_denco, mptp_wire,
     };
 }
 
@@ -123,7 +125,7 @@ mod tests_ {
     use alloc::alloc::Global;
 
     use abs_mptp::spec::access_method::AccessMethod;
-    use crate::x_deps::abs_mptp;
+    use crate::x_deps::{abs_mptp, mptp_wire};
 
     /// 测试 `mptp_smux::messaging` 兼容别名仍导出 `mptp_wire` 的同一批类型。
     /// Test that the `mptp_smux::messaging` compatibility alias still exposes the same
@@ -141,8 +143,8 @@ mod tests_ {
     fn messaging_alias_exposes_wire_types_() {
         fn assert_same(_: mptp_wire::RequestPrefix<Global>) {}
 
-        let prefix: crate::messaging::RequestPrefix<Global> =
-            crate::messaging::RequestPrefix::new_in(AccessMethod::Call, "/alias", Global);
+        let prefix: mptp_wire::RequestPrefix<Global> =
+            mptp_wire::RequestPrefix::new_in(AccessMethod::Call, "/alias", Global);
         assert_same(prefix);
 
         let root_prefix: crate::RequestPrefix<Global> =

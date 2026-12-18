@@ -25,7 +25,7 @@ use mptp_wire::limited::LimitedWriter;
 
 use crate::{
     error_::ProtocolError,
-    x_deps::{abs_buff, abs_cancel, anylr, gen_mcf2},
+    x_deps::{abs_buff, abs_cancel, anylr, gen_mcf2, mptp_wire},
 };
 
 /// 搬运过程中的局部错误；调用方负责映射到方向性的协议错误。

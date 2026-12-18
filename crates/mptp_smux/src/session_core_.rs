@@ -18,7 +18,7 @@ use crate::{
     body_::{BodyPlan, BodyState},
     copy_::drain_to_end_async_,
     error_::StateError,
-    x_deps::{abs_buff, abs_cancel, abs_mptp},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, mptp_wire},
 };
 
 /// 一次会话的共享核心。

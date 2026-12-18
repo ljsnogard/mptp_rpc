@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{
     error_::ClientError,
-    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2}
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_wire}
 };
 
 /// 客户端请求 builder。

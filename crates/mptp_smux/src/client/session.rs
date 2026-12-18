@@ -76,7 +76,7 @@ use crate::{
     copy_::{CopyError, copy_all_async_, copy_sized_async_},
     error_::{ClientError, ProtocolError, StateError},
     session_core_::SessionCore,
-    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2},
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_wire},
 };
 
 /// 回复体的读视图。
