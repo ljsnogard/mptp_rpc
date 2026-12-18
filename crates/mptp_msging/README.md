@@ -1,6 +1,6 @@
-# mptp_request
+# mptp_msging
 
-传输无关的 MPTP 请求构建层。它向实现 `TrMptpClientExt`（关联 `Bump` 满足
+传输无关的 MPTP 请求构建层。它向实现 `TrMptpClientBumpExt`（关联 `Bump` 满足
 `TrBumpListAlloc + AllocatorClone + Send + Sync`，且客户端实现 `Borrow<Bump>`）的客户端
 提供 `request` / `head` / `view` / `post` / `drop` / `push` / `pull` / `invoke` 方法糖，
 以及携带独立 Bump 的 `RequestBuilder` 和通用 `Response`。当前 `mptp_smux::MptpClient` 与

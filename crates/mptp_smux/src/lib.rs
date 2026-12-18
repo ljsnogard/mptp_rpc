@@ -110,11 +110,11 @@ pub const K_DEFAULT_SERVING_DOCK: u8 = 0x80;
 pub mod x_deps {
     pub use bumplist_alloc;
     pub use mm_ptr;
-    pub use mptp_request;
+    pub use mptp_msging;
 
     // 兼容旧的 `mptp_smux::x_deps::{abs_denco, denco_macro, mp_denco}` 路径；
     // 实际依赖由 `mptp_wire` 持有，本 crate 不直接依赖 denco。
-    pub use mptp_request::x_deps::{
+    pub use mptp_msging::x_deps::{
         abs_buff, abs_cancel, abs_denco, abs_mm, abs_mptp, abs_smux, abs_str,
         anylr, gen_mcf2, mp_denco, mptp_wire,
     };

@@ -15,7 +15,7 @@ abs_art = { git = "https://github.com/ljsnogard/abs_art.git" }
 atomic_sync = { git = "https://github.com/ljsnogard/abs_sync.rs.git" }
 bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
 cantok_rs = { git = "https://github.com/ljsnogard/cancel_rs.git" }
-mptp_request = { path = "../mptp_request" }
+mptp_msging = { path = "../mptp_msging" }
 mptp_smux = { path = "../mptp_smux", default-features = false, features = ["client"] }
 
 [dev-dependencies]

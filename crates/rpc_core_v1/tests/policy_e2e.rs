@@ -1572,7 +1572,7 @@ async fn raw_pluggable_cancel_acquire_scenario_() {
     .await;
 }
 
-/// 通过通用 `TrMptpClientExt` 方法糖在真实连接上发送带请求体与后缀的 `Call`。
+/// 通过通用 `TrMptpClientBumpExt` 方法糖在真实连接上发送带请求体与后缀的 `Call`。
 async fn generic_request_builder_scenario_() {
     let state = TestState::new_(false);
     with_connection_(state, move |client, _login_client, state| async move {
@@ -1768,8 +1768,8 @@ fn policy_e2e_raw_pluggable_cancel_acquire_() {
     run_isolated_(raw_pluggable_cancel_acquire_scenario_);
 }
 
-/// 测试通用 `TrMptpClientExt` 方法糖在真实连接上共享请求体、后缀、半关闭与响应路径。
-/// Test that the generic `TrMptpClientExt` method sugar shares the request body, suffix,
+/// 测试通用 `TrMptpClientBumpExt` 方法糖在真实连接上共享请求体、后缀、半关闭与响应路径。
+/// Test that the generic `TrMptpClientBumpExt` method sugar shares the request body, suffix,
 /// half-close and response path over a real connection.
 ///
 /// - 手段：用空插件管理器包装真实连接上的 `PluggableMptpClient`，先构造七个方法糖的

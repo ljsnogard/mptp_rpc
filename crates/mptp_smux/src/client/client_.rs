@@ -47,7 +47,7 @@ use bumplist_alloc::{
     BigPage, BumpListAlloc, BumpListAllocError, MostFullFirst, PageSize, TrBumpListAlloc,
 };
 use gen_mcf2::gen_may_cancel_future;
-use mptp_request::TrMptpClientBumpExt;
+use mptp_msging::TrMptpClientBumpExt;
 use mptp_wire::XtWritePrefixAsync;
 
 use super::{
