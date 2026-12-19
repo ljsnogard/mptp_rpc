@@ -132,7 +132,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 | 步骤 | 子计划文档 | 核心问题 | 主要产出 | 完成门槛 |
 | --- | --- | --- | --- | --- |
-| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；当前 T1.1 初稿见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md) | 每条需求可追溯；同步与异步交流均覆盖；供步骤 2/3 直接使用 |
+| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；当前 T1.1/T1.2 初稿见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md) | 每条需求可追溯；同步与异步交流均覆盖；供步骤 2/3 直接使用 |
 | 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
 | 3 | [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
 
@@ -255,6 +255,6 @@ issue、不设时间盒）不再重复提问：
 | 项目 | 状态 |
 | --- | --- |
 | 总纲 | 草案 v0.2，等待讨论 |
-| 步骤 1 需求总结 | T1.1 初稿完成，T1.2–T1.5 待做；产出见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md) |
+| 步骤 1 需求总结 | T1.1/T1.2 初稿完成，T1.3–T1.5 待做；产出见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md) |
 | 步骤 2 ASP.NET Core 参考应用 | 未开始；子计划已建 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |

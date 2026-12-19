@@ -4,7 +4,7 @@
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 下一步：[步骤 2 子计划：ASP.NET Core 参考应用](rpc-framework-aspnetcore-plan-20261219-0935.md)。
 > 当前产出：[`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
-> （T1.1 初稿，T1.2–T1.5 待补充）。
+> （T1.1/T1.2 初稿，T1.3–T1.5 待补充）。
 >
 > 本阶段只做需求梳理与文档产出，不写 Rust/C# 实现代码，也不定稿框架设计。
 > “同步/异步交流”的术语以总纲 §1.3 为准（同步 = Push/Pull 实时流；异步 = View/Post
@@ -159,3 +159,4 @@
 | 2026-12-19 | 待执行时填写 | 建立子计划 | 本文件 | 草案 |
 | 2026-12-19 | b282856 之后 | 吸收术语与范围澄清（v0.2） | 本文件 | 草案 |
 | 2026-12-19 | `258bec1` | T1.1：从 `DESIGN_BLUEPRINT` 提炼需求线索 | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `eb81903` | T1.2：聊天室应用场景细化（`S-*`/`S-Q-*`） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.3，待评审 |
