@@ -160,3 +160,4 @@
 | 2026-12-19 | b282856 之后 | 吸收术语与范围澄清（v0.2） | 本文件 | 草案 |
 | 2026-12-19 | `258bec1` | T1.1：从 `DESIGN_BLUEPRINT` 提炼需求线索 | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.1，待评审 |
 | 2026-12-19 | `eb81903` | T1.2：聊天室应用场景细化（`S-*`/`S-Q-*`） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.3，待评审 |
+| 2026-12-19 | `396b7a3` | 按评审修订 T1.2（session/Pull/Push 分流、房间生命周期、历史 View、ring 背压等） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.4，待评审 |
