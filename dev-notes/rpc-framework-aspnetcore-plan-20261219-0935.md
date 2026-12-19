@@ -1,7 +1,10 @@
 # 步骤 2 子计划：ASP.NET Core 参考聊天室应用与组件调研
 
-> 状态：**草案 v0.6（2026-12-19，执行中；开工阅读摘要与探针清单见
-> [`rpc-framework-aspnetcore-startup-20261219-1815.md`](rpc-framework-aspnetcore-startup-20261219-1815.md)）**。
+> 状态：**草案 v0.7（2026-12-19，步骤 2 产出完成，待用户评审）**。组件协作/代码解析见
+> [`rpc-framework-aspnetcore-20261219-1830.md`](rpc-framework-aspnetcore-20261219-1830.md)，
+> 源码原理见 [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)，
+> 开工阅读摘要与探针清单见
+> [`rpc-framework-aspnetcore-startup-20261219-1815.md`](rpc-framework-aspnetcore-startup-20261219-1815.md)。
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 上一步：[步骤 1 子计划：需求总结](rpc-framework-requirements-plan-20261219-0934.md)。
 > 下一步：[步骤 3 子计划：对比与缺口结论](rpc-framework-gap-plan-20261219-0936.md)。
@@ -23,6 +26,11 @@
 > v0.6（2026-12-19）：按交接提示词开工。记录 .NET SDK 10.0.404 / ASP.NET Core 10.0.15
 > 与基线 `9d6bb3a`，产出步骤 2 开工阅读摘要与探针清单（见上）；后续按 T2.1–T2.8
 > 小批次提交，不修改 Rust 实现，不创建 issue。
+>
+> v0.7（2026-12-19）：步骤 2 T2.1–T2.8 产出完成，待用户评审。参考应用已落地到
+> `external/aspnetcore-chat/`，29 个真实 Kestrel 端口测试通过，浏览器最小页面完成一次
+> Chromium + Playwright 冒烟；组件协作/代码解析、源码原理、R/C 覆盖、O-01–O-13 观察与
+> 隐藏需求见上述两份 dev-notes；步骤 3 未开始，未修改 Rust 实现，未创建 issue。
 >
 > 步骤 2 交接提示词见
 > [`rpc-framework-next-session-20261219-1802.md`](rpc-framework-next-session-20261219-1802.md)；
@@ -240,3 +248,8 @@ Q-01/Q-03/Q-05/Q-08。均非最终设计。
 | 2026-12-19 | 待执行时填写 | 按再评审同步 T2.4/T2.5/T2.6/T2.7：Call/默认 Head、创建/删除必需、WebSocket 对照、身份与自省观察线 | 本文件 | 草案 v0.4，未开始 |
 | 2026-12-19 | 待执行时填写 | 生成步骤 2 交接提示词，锁定参考框架目的、技术路线与代码解析文档要求 | 交接提示词、本文件 | 草案 v0.5，待执行 |
 | 2026-12-19 | .NET SDK 10.0.404 / ASP.NET Core 10.0.15 | 开工阅读并记录基线、环境与探针清单（v0.6） | [`rpc-framework-aspnetcore-startup-20261219-1815.md`](rpc-framework-aspnetcore-startup-20261219-1815.md) | 执行中 |
+| 2026-12-19 | 同上 | T2.1–T2.3：项目骨架、领域模型/内存存储、Cookie 认证/挑战/授权与测试 | `external/aspnetcore-chat/`；提交 `6820c3e`、`ba20e0f`、`a88a6e0` | 已完成 |
+| 2026-12-19 | 同上 | T2.4：资源端点、Call 等价路径、默认 Head 自省、请求头分页、错误语义 | 提交 `867be17`；`ResourceTests`/`HeadTests` | 已完成 |
+| 2026-12-19 | 同上 | T2.5：SignalR、SSE、最小 WebSocket Push、取消/背压/撤销测试；SSE 委托 .NET 10 内建 `ServerSentEventsResult` | 提交 `f8946f8`、`99e525a` | 已完成 |
+| 2026-12-19 | 同上 | T2.6：浏览器最小页面、SignalR JS、真实端口端到端测试与浏览器冒烟 | 提交 `efb215c`；`BrowserPageTests`、本地 Chromium + Playwright 冒烟 | 已完成 |
+| 2026-12-19 | 同上 | T2.7/T2.8：组件协作/代码解析、源码原理、R/C 覆盖、T1.5 O 观察与隐藏需求；补充竞态/观测测试 | 提交 `1d63402` 与两份 dev-notes；29/29 测试通过 | 产出完成，待评审 |
