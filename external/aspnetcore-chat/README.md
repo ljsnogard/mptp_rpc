@@ -61,6 +61,24 @@ dotnet run --project src/AspNetCoreChat
 默认监听 `http://localhost:5209`（见 `Properties/launchSettings.json`；也可用
 `--urls http://127.0.0.1:8080` 覆盖）。浏览器打开首页；健康检查：`GET /health`。
 
+### HTTPS 启动与端口冲突
+
+HTTPS 使用 SDK 的开发证书（需要时运行 `dotnet dev-certs https --trust`）；证书未受信任时
+Kestrel 只给警告，仍可启动。**启动前请确认端口空闲**：
+
+```bash
+ss -ltnp 'sport = :8080'
+cd mptp_rpc/external/aspnetcore-chat
+dotnet run --project src/AspNetCoreChat --urls https://0.0.0.0:8443
+```
+
+在本研究环境里，**8080 通常由平台的 Caddy（DSH Web GUI 反向代理到 `127.0.0.1:3080`）占用**，
+因此 `--urls https://0.0.0.0:8080` 会报 `address already in use`；这不是参考应用或 HTTPS
+证书配置的问题，需换一个空闲端口（上面的 8443 只是示例），或先停止占用 8080 的其他服务。
+应用已把绑定冲突/证书缺失转换成简短的启动提示，而不是直接打印长堆栈。
+若在 `mptp_rpc` 根目录运行，需把项目路径写成
+`external/aspnetcore-chat/src/AspNetCoreChat`（或先 `cd` 到本目录）。
+
 测试（真实 Kestrel 端口，不使用 TestServer）：
 
 ```bash

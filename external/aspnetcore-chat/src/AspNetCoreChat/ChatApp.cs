@@ -27,6 +27,9 @@ public static class ChatApp
     {
         var builder = WebApplication.CreateBuilder(args);
 
+        // 启动失败时 Program 统一输出简短提示；这里避免 Host 再重复打印整段堆栈。
+        builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.Critical);
+
         builder.Services.Configure<ChatOptions>(builder.Configuration.GetSection(ChatOptions.SectionName));
         if (configure is not null)
         {
