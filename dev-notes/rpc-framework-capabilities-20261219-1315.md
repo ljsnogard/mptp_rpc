@@ -1,6 +1,6 @@
 # RPC 框架能力清单（T1.4）
 
-> 状态：**草案 v0.3（2026-12-19，未定稿）**。本文件把 T1.3 的 `R-*` 映射为可用于步骤 3
+> 状态：**草案 v0.4（2026-12-19，未定稿）**。本文件把 T1.3 的 `R-*` 映射为可用于步骤 3
 > 逐项核对框架能力的 `C-*`；**不评估现有代码是否已支持，也不创建 crate/代码**。
 >
 > 本次重构依据：
@@ -12,7 +12,9 @@
 > - 用户 2026-12-19 确认的决定（`mptp_absmq` 附录化、`Call`/`Head` 最小场景与默认
 >   `Head` 自省、暂不创建 issue）。
 >
-> 基线：本轮修订起点 commit `6846ad6`；T1.3 重构提交 `105586f`。
+> 基线：本轮修订起点 commit `6846ad6`；T1.3 重构提交 `105586f`；T1.4 重塑提交
+> `96f85dc`。用户已于 2026-12-19 确认 T1.5 Q-01–Q-08 的步骤 2 工作默认；这些仍不是
+> 最终设计。
 > `mptp_absmq`、Iggy/Kafka 与跨进程 MQ 参考已移到
 > [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
 > **不进入核心能力矩阵**。
@@ -104,21 +106,21 @@ RadixRouter::new(
 | --- | --- | --- | --- | --- |
 | `C-ROUTE-01` | 路由匹配：路径模式 + 方法集合、分层前缀、根兜底、同路径多方法端点；路径存在但方法不允许返回 405，允许集合为同一路径所有端点方法集合的并集；路由装配后只读。 | 服务端 | `R-ROUTE-01`、`R-API-07` | `crates/mptp_serving/src/{router_,endpoint_,serve_handler_}.rs`（`RadixRouter`、`MatchOutcome::MethodNotAllowed`、`MethodSet`） |
 | `C-ROUTE-02` | 路由参数原始提取与 typed 解析：按参数名取字符串或经 `TrFromRouteParam` 解析为 Rust 类型，并保留缺失/解析失败的区别。 | 服务端 | `R-BIND-01`、`R-API-02` | `crates/mptp_serving/src/{route_params_,route_param_}.rs`（`RouteParams::get`/`get_typed`、`TrFromRouteParam`） |
-| `C-ROUTE-03` | **调用者感知的方法自省**：根据调用者身份/角色、已匹配资源、端点元数据与策略计算可用方法集合；供默认 `Head` 和权限诊断复用，且不能通过执行业务 handler 产生副作用。自省是否包含只读资源解析/资源级授权待设计评审。 | 服务端/目标 | `R-API-05`、`R-AUTH-02` | 目标能力；现有已知仅 `EndpointSet::allowed()`/405 `Allow` 的静态方法并集（`router_.rs`、`endpoint_.rs`）；默认 `Head` 无已知入口 |
+| `C-ROUTE-03` | **调用者感知的方法自省**：根据调用者身份/角色、已匹配资源、端点元数据与策略计算可用方法集合；供默认 `Head` 和权限诊断复用，且不能通过执行业务 handler 产生副作用。T1.5 Q-07 的步骤 2 工作默认是只做端点集合/身份/端点策略的静态部分，资源级自省留待后续设计评审。 | 服务端/目标 | `R-API-05`、`R-AUTH-02`、T1.5 Q-07 | 目标能力；现有已知仅 `EndpointSet::allowed()`/405 `Allow` 的静态方法并集（`router_.rs`、`endpoint_.rs`）；默认 `Head` 无已知入口 |
 | `C-BIND-01` | 宏/controller 的路由参数强类型绑定：将 pattern 捕获值按 handler 参数类型解析、校验并注入，失败在进入 handler 前返回 400；保留手写 `get_typed` 逃生口。 | 服务端/宏 | `R-BIND-01`、`R-MACRO-03/04` | `rpc_svc_macro`（目标）、`mptp_serving` 的 `TrFromRouteParam`/`RouteParams` |
-| `C-BIND-02` | 非路径请求输入绑定：查询/分页、请求头与 Cookie 的提取与 typed 转换；历史 `View` 的载体由 T1.5 决定；缺失/重复/非法参数有确定状态。 | 服务端/目标 | `R-BIND-02`、`R-API-03`、`R-MACRO-03` | 目标能力；现有 `MptpContext::headers()`/Cookie 解析可手工读取，未发现声明式查询绑定（步骤 3 核对） |
+| `C-BIND-02` | 非路径请求输入绑定：查询/分页、请求头与 Cookie 的提取与 typed 转换；T1.5 Q-02 已确认历史 `View` 的分页参数由请求头承载；缺失/重复/非法参数有确定状态。 | 服务端/目标 | `R-BIND-02`、`R-API-03`、`R-MACRO-03`、T1.5 Q-02 | 目标能力；现有 `MptpContext::headers()`/Cookie 解析可手工读取，未发现声明式查询绑定（步骤 3 核对） |
 | `C-BIND-03` | 请求体与上传：定长/分块读取、元数据与二进制组合、内容类型/大小限制、流式上传；错误映射与无副作用保证。 | 服务端 | `R-BIND-03`、`R-API-02` | `mptp_smux` 请求体/分块读取、`mptp_serving` handler API、`mptp_wire::chunked`、`rpc_core_v1` codec |
-| `C-RESP-01` | 响应构造：状态、头（内容类型、`Set-Cookie`）、typed/无体回复；middleware/auth 的 pending response headers 在收尾时保留；`Head`/`Drop` 不写体。 | 服务端 | `R-RESP-01`、`R-API-01/02/05/07` | `mptp_serving` 的 `pending_headers_mut`、`ServingSession` 响应前缀、`Endpoint`/handler、`RpcError` 映射 |
+| `C-RESP-01` | 响应构造：状态、头（内容类型、`Set-Cookie`）、typed/无体回复；middleware/auth 的 pending response headers 在收尾时保留；`Head`/`Drop` 不写体。默认 `Head` 按 T1.5 Q-06 用专用结构化响应头承载方法集合（头键/schema 待评审）。 | 服务端 | `R-RESP-01`、`R-API-01/02/05/07`、T1.5 Q-06 | `mptp_serving` 的 `pending_headers_mut`、`ServingSession` 响应前缀、`Endpoint`/handler、`RpcError` 映射 |
 | `C-RESP-02` | 流式响应：先写回响应前缀，再逐项写 suffix；支持结束、半关闭、取消和中途错误；流开始后不再用普通状态改写错误。 | 服务端 | `R-RESP-02`、`R-STREAM-01/03`、`R-API-03` | `mptp_smux` 回复 suffix 写端、`ServingSession`/`ResponsePrefix`、`rpc_core_v1::stream` |
 | `C-AUTH-01` | 认证中间件/协议：从 Cookie/凭据提取并验证身份，读取 `RequireAuth` 等端点条件，在 handler 前短路并生成 401/403 与 `AuthChallenge`；支持 Cookie 签发/清除的接线。 | 服务端 | `R-AUTH-01`、`R-API-01/07` | `crates/mptp_serving/src/auth.rs`（`AuthMiddleware`、`RequireAuth`、`SyncVerifier`、`apply_challenge_`）；`crates/mptp_wire/src/auth.rs` |
 | `C-AUTH-02` | 身份与认证结果传递：验证后的身份/会话能进入 typed 请求状态，供下游中间件、Call dispatcher 与 controller handler 读取；不能要求业务手工重读 Cookie。 | 服务端/目标 | `R-CTX-01`、`R-API-05` | 目标能力；当前 `MptpContext::request_state` 泛型存在；`AuthMiddleware` 的 Allowed 分支未写入 `AuthIdentity`（`crates/mptp_serving/src/auth.rs`，步骤 3 复核） |
-| `C-AUTH-03` | 端点授权与资源授权分离：端点声明策略，资源加载/解析后按 `Caller + Operation + Resource` 判定；401/403 可区分；策略可扩展到会话、表情包、房间，并可供方法自省。 | 服务端 | `R-AUTH-02`、`R-API-02/05/07`、`R-PIPE-01` | 目标能力；现有 `RequireAuth`/scope 检查可覆盖端点条件，未发现通用资源授权服务入口（步骤 3 核对） |
+| `C-AUTH-03` | 端点授权与资源授权分离：端点声明策略，资源加载/解析后按 `Caller + Operation + Resource` 判定；401/403 可区分；策略可扩展到会话、表情包、房间，并可供方法自省。T1.5 Q-03 的步骤 2 默认用 `/auth/sessions/{id}` 表达管理员目标会话。 | 服务端 | `R-AUTH-02`、`R-API-02/05/07`、`R-PIPE-01`、T1.5 Q-03 | 目标能力；现有 `RequireAuth`/scope 检查可覆盖端点条件，未发现通用资源授权服务入口（步骤 3 核对） |
 | `C-AUTH-04` | 流建立前认证与撤销级联：未认证不建立 suffix 流；流与会话/连接绑定；注销、过期、权限变化及时终止相关流；连接断开清理流/订阅。 | 服务端/目标 | `R-AUTH-03`、`R-STREAM-02`、`R-API-03/06` | 目标能力；`mptp_serving` 请求认证与 `mptp_smux` 流取消/断开可组合，但未发现统一的流/会话撤销接线（步骤 3 核对） |
 | `C-PIPE-01` | 洋葱中间件与端点元数据：固定顺序、前置短路、后置收尾；端点声明元数据/切面/策略标识；中间件与默认 Head 自省读取同一元数据；宏只声明关联，不实现策略。 | 服务端/框架契约 | `R-PIPE-01`、`R-AUTH-02`、`R-API-05`、`R-MACRO-05` | `mptp_serving` 的 `TrMiddleware`/`Pipeline`、`EndpointMetadata`、`Endpoint::with_metadata`、`RadixRouter::use_middleware`；切面/策略关联形式待定 |
 | `C-STATE-01` | 状态注入：请求级状态（每请求新建）、连接级状态（每连接共享）、跨连接共享服务（应用单例/共享句柄）可区分地进入 handler；明确只读/可变和生命周期，业务不需直接操作原始 `MptpContext`。 | 服务端 | `R-CTX-01`、`R-API-03/06`、`R-MACRO-02` | `mptp_serving`：`RadixRouter<C,S,R,B>`、`MptpContext::{state,request_state}`；Call service 当前拿不到 `MptpContext`，需核对注入方案 |
-| `C-STREAM-01` | 服务端流语义：每条 `Pull`/`Push` 有界、独立、可取消/关闭；慢订阅者不阻塞发布者或其他订阅者；同一连接多流互不阻塞；不把共享竞争队列当作广播。 | 服务端/流 | `R-STREAM-01`、`R-API-03` | `mptp_smux` 请求/回复 suffix 与 `ChannelRx`、`rpc_core_v1::stream`、`mptp_serving` handler；应用层广播策略不在框架核心 |
+| `C-STREAM-01` | 服务端流语义：每条 `Pull`/`Push` 有界、独立、可取消/关闭；慢订阅者不阻塞发布者或其他订阅者；同一连接多流互不阻塞；不把共享竞争队列当作广播。T1.5 Q-08 的步骤 2 默认是有界缓冲满时断开该订阅者，策略可在步骤 3 调整。 | 服务端/流 | `R-STREAM-01`、`R-API-03`、T1.5 Q-08 | `mptp_smux` 请求/回复 suffix 与 `ChannelRx`、`rpc_core_v1::stream`、`mptp_serving` handler；应用层广播策略不在框架核心 |
 | `C-STREAM-02` | 流生命周期：流结束/取消/连接断开/会话撤销时清理关联流、订阅与缓冲；普通请求 deadline 与长流空闲/寿命策略分开；可观察清理结果。 | 服务端/流 | `R-STREAM-02`、`R-API-03/06`、`R-AUTH-03` | `mptp_serving` 的请求取消源/`MptpContext`、`mptp_smux` 流关闭与连接生命周期；应用/注册表接线待核对 |
-| `C-ERROR-01` | 统一错误/状态边界：请求阶段的 400/401/403/404/405 与挑战；错误不产生副作用；请求超时、取消和 stream 阶段错误分开；流中途错误/结束表达按 T1.5 确认。 | 服务端/流 | `R-API-07`、`R-RESP-01/02`、`R-STREAM-03` | `mptp_serving` 错误钩子/`settle_reply_`、`RpcError`/`Status` 映射、`AuthMiddleware` 挑战短路 |
+| `C-ERROR-01` | 统一错误/状态边界：请求阶段的 400/401/403/404/405 与挑战；错误不产生副作用；请求超时、取消和 stream 阶段错误分开；流中途错误/结束表达采用 T1.5 Q-08 的工作默认，最终语义待设计评审。 | 服务端/流 | `R-API-07`、`R-RESP-01/02`、`R-STREAM-03` | `mptp_serving` 错误钩子/`settle_reply_`、`RpcError`/`Status` 映射、`AuthMiddleware` 挑战短路 |
 | `C-HANDLER-01` | 手写端点逃生口：`TrEndpointHandler` 与宏/controller 端点混挂，可读写上下文、路由、头和流、控制无体收尾，并挂元数据；使用当前 bump/分配器约定。 | 服务端 | `R-MACRO-04`、`R-API-05` | `crates/mptp_serving/src/{handler_,context_,endpoint_}.rs`；`DESIGN_BLUEPRINT` 旧示例需按 `bump`/`bump_clone` 校正 |
 | `C-OBS-01` | 关键生命周期可观察：连接/会话、流建立/结束、认证/授权失败、消息接受/广播/丢弃、取消与清理事件；提供日志/指标/追踪扩展点且不泄漏凭据。 | 服务端/质量 | `R-OBS-01`、`R-API-06` | `mptp_serving` error hook/日志点、`mptp_smux`/`mptp_client` 诊断；模式为 P1 扩展 |
 
@@ -201,26 +203,31 @@ RadixRouter::new(
 ## 5. 关于默认 `Head` 与自省的能力核对重点
 
 用户已确认要提供 `Head` 默认实现，并让默认回复告知调用者按其角色/身份可采用的方法；
-具体线上格式与自省边界留待设计评审。T1.4 先把能力边界拆清：
+T1.5 Q-06/Q-07 又确认了步骤 2 的工作默认：回复用**专用结构化响应头**且不返回体，
+自省先只做**端点方法集合 + 身份/角色 + 端点级策略**的静态过滤，资源级自省留待后续。
+具体头键、schema、状态语义与资源级边界仍待设计评审。T1.4 先把能力边界拆清：
 
-1. **计算输入**：已匹配资源、注册的端点方法集合、端点元数据/策略、认证后的调用者身份/
-   角色；资源级策略是否参与，取决于只读资源解析能否在不产生副作用的前提下完成；
+1. **计算输入**：步骤 2 使用已匹配端点的方法集合、端点元数据/策略、认证后的调用者
+   身份/角色；资源级策略是否参与留待后续设计评审，届时取决于只读资源解析能否在不
+   产生副作用的前提下完成；
 2. **计算输出**：该调用者可用的方法集合；对不存在资源、未认证或无权查看的情况如何
    映射为 404/401/403 及是否泄漏资源存在性，留待设计评审；
 3. **不执行的逻辑**：默认 `Head` 不执行业务 handler 的写路径；自省应复用授权策略而不是
    复制一份权限判断；
-4. **承载能力**：`C-ROUTE-03`（计算）、`C-RESP-01`（头/状态/无体回复）、`C-PIPE-01`
-   （元数据与策略关联）、`C-AUTH-02`（身份传递）、`C-HANDLER-01`（必要时自定义回复）；
+4. **承载能力**：`C-ROUTE-03`（计算）、`C-RESP-01`（专用结构化头/状态/无体回复）、
+   `C-PIPE-01`（元数据与策略关联）、`C-AUTH-02`（身份传递）、`C-HANDLER-01`（必要时
+   自定义回复）；
 5. **现状线索**：现有 405 `Allow` 仅基于路径静态方法并集，未发现“按调用者过滤”的
    接口；默认 `Head` 不是普通业务 handler 自动附带的能力。以上均需步骤 3 复核，不在本
    文件判定缺失。
 
 ## 6. 与 T1.5、步骤 2/3 的衔接
 
-- T1.5 需要记录并在进入步骤 2 前确认：房间参与者/历史（`S-Q-12`）、历史分页载体
-  （`S-Q-13`）、管理员删除 session 的寻址（`S-Q-14`）、SSE 路线的 `Push` 对照方式、
-  `Call` 最小场景具体操作，以及 `Head` 默认回复格式/自省边界；未经用户确认不写成
-  最终设计；
+- T1.5 已记录并获用户确认：房间参与者/历史（Q-01）、历史分页由请求头承载（Q-02）、
+  管理员删除 session 的寻址（Q-03）、SSE 路线的 `Push` 用最小 WebSocket 对照
+  （Q-04）、`Call` 最小场景为当前用户资料查询（Q-05）、`Head` 步骤 2 使用专用结构化
+  头（Q-06）、自省先做最小静态过滤（Q-07）以及其余工作默认（Q-08）；这些不是最终设计；
+- 步骤 2 可引用这些已确认工作假设，但不得进入本轮未授权的步骤 2 代码工作；
 - 步骤 2 按 `R-*` 与 `C-*` 观察 ASP.NET Core 的实现；`C-APP-01` 用于组合验证，不能拿
   ASP.NET Core 的组件名反推 MPTP 必须拥有同名组件；
 - 步骤 3 逐项给 `C-*` 标注“已支持/部分支持/缺失/不适用”，并附文件/符号/测试/issue
@@ -249,3 +256,4 @@ RadixRouter::new(
 | 2026-12-19 | `d639f72` | T1.4 初稿：从 `R-*` 推导能力项，加入 `mptp_absmq` 候选与通信代价 | 草案 v0.1 |
 | 2026-12-19 | `a969bdf` | 补充分层含义与 Rust 协作示例 | 草案 v0.2 |
 | 2026-12-19 | `105586f` | 按评审重塑：核心能力细化到符号粒度，`mptp_absmq` 外移到附录，纠正与真实 API 不符的示例，增加 `Head`/自省能力 | 草案 v0.3，待评审 |
+| 2026-12-19 | `570fbcd` | 同步 T1.5 用户确认的步骤 2 工作默认（Q-01–Q-08）；仅作工作假设，未定稿 | 草案 v0.4，待评审 |
