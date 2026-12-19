@@ -1,6 +1,6 @@
 # 步骤 2 子计划：ASP.NET Core 参考聊天室应用与组件调研
 
-> 状态：**草案 v0.2（2026-12-19，未定稿）**。
+> 状态：**草案 v0.3（2026-12-19，未开始；待步骤 1 用户确认收口）**。
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 上一步：[步骤 1 子计划：需求总结](rpc-framework-requirements-plan-20261219-0934.md)。
 > 下一步：[步骤 3 子计划：对比与缺口结论](rpc-framework-gap-plan-20261219-0936.md)。
@@ -10,6 +10,10 @@
 > 客户端固定为浏览器，研究重点是服务端如何接住、分解、组织和应对请求；认证只用
 > Cookie；实时部分同时实现 SignalR 与 SSE；参考应用入库到 `external/`；需要阅读关键
 > 源码并抽象实现原理。推进不设时间盒，按用户评审迭代，可回退上一阶段，并小批量提交。
+>
+> 本版（v0.3）同步步骤 1 收口：输入改为 `R-*`/`C-*` 与 T1.5 已确认的步骤 2 工作默认；
+> SSE 路线的 `Push` 对照确定为最小 WebSocket；补充关键源码最小必读清单。**尚未执行
+> 步骤 2**，不包含任何 Rust/C# 实现改动。
 
 ## 1. 目标
 
@@ -28,6 +32,8 @@
 ## 2. 输入
 
 - 步骤 1 产出的需求总结（`R-*` 清单与 MPTP 语义映射）；
+- 步骤 1 的 `C-*` 能力清单与 T1.5 已确认的步骤 2 工作默认
+  [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)；
 - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
 - 总纲 §1.3 的“同步/异步交流”术语约定、总纲中的待确认问题与已确认的技术选型；
 - 执行时的 .NET SDK / ASP.NET Core 版本与目标环境。
@@ -40,7 +46,7 @@
 | HTTP 宿主 | ASP.NET Core / Kestrel | 用真实 HTTP 端口，便于浏览器客户端演示与观察 |
 | 资源端点 | MVC Controller + 特性路由（`[HttpGet]` / `[HttpPost]` / `[HttpDelete]` / `[Authorize]`） | 最接近“注解把请求映射到服务端 API”的原型；重点记录特性如何被路由、元数据、过滤器和认证/授权消费 |
 | 实时流（SignalR） | SignalR Hub：服务端到客户端流（订阅/拉取）+ 客户端到服务端流（发送/推送） | 由 Hub 分组/应用层广播 channel 完成一对多 fan-out；记录其与 MPTP suffix 流的差异 |
-| 实时流（SSE） | 基于 `text/event-stream` 的服务端到客户端订阅端点 | 与 SignalR **两套都实现**并对照；SSE 是单向通道，`Push` 对照需用 Fetch 流式请求体或最小 WebSocket 补齐，具体方式见待确认问题 |
+| 实时流（SSE） | 基于 `text/event-stream` 的服务端到客户端订阅端点 | 与 SignalR **两套都实现**并对照；SSE 是单向通道，`Push` 对照按 T1.5 Q-04 使用最小 WebSocket，不把 WebSocket 当作 MPTP 抽象 |
 | 认证 | **只用 Cookie 认证** + 自定义内存用户存储 | 不引入 ASP.NET Core Identity；记录 Cookie 认证的挑战行为，以及服务端如何区分 401/403 |
 | 授权/切面 | `[Authorize]` / `[AllowAnonymous]` + 授权策略/角色/声明，必要时自定义特性和过滤器 | 重点观察并记录**C# 注解如何表达认证、授权等切面需求**；对照 `RequireAuth`、端点元数据与中间件短路 |
 | 存储 | 内存中的用户、房间、消息历史、表情包元数据与文件 | 不引入数据库，聚焦框架机制 |
@@ -133,6 +139,20 @@
 - SSE 与响应流如何保持连接、写入事件、处理背压与断开；
 - Channel/有界缓冲、Hosted Service 等在服务端的组织方式。
 
+**最小必读源码清单（作为下限，不追求穷尽；以执行时 .NET 版本源码为准并记录实际路径）**：
+
+- 路由与端点：`EndpointRoutingMiddleware`、`EndpointMiddleware`、Endpoint 元数据与
+  `DefaultEndpointDataSource` 相关类型；
+- 认证/授权：`AuthenticationMiddleware`、`AuthorizationMiddleware`、
+  `IAuthorizationService`、`IAuthorizationHandler` 及资源授权调用路径；
+- MVC 动作与过滤器：`ControllerActionInvoker`、`ResourceInvoker`/过滤器管线、
+  参数绑定与验证结果到响应的路径；
+- SignalR 实时管线：`HubDispatcher`、`HubLifetimeManager`/`DefaultHubLifetimeManager`、
+  连接/组/用户管理与流取消；
+- SSE/流式响应：响应体写入、断开检测、`IAsyncEnumerable`/`ChannelReader` 与
+  背压/缓冲边界；必要时记录 `System.Threading.Channels` 的实际语义；
+- 宿主/DI 生命周期：作用域、单例、Hosted Service 与请求/连接级状态的归属。
+
 每条原理记录：解决的问题、关键顺序/不变量、失败与取消路径、状态归属，以及写 Rust 实现
 时值得借鉴或应避免的点。只做原理抽象，不在本阶段实现 Rust 框架。
 
@@ -171,17 +191,21 @@
 - ASP.NET Core 版本、NuGet 包可用性与网络环境会影响构建；执行前检查并记录；
 - 浏览器端只做最小验证页面，不追求完整 GUI；客户端技术不作为研究重点。
 
-## 8. 待确认问题
+## 8. 执行前待确认项与已确认默认
 
 已明确：浏览器客户端、SignalR + SSE 都实现、仅 Cookie 认证、参考应用入库
-`external/`、阅读关键源码、不创建本研究 issue、不设时间盒。仍需在步骤 2 开始前确认的
-执行细节：
+`external/`、阅读关键源码、不创建本研究 issue、不设时间盒。步骤 1 T1.5 已确认的
+工作默认也适用于本阶段：SSE `Push` 用最小 WebSocket（Q-04）、历史分页用请求头
+（Q-02）、默认 `Head` 用专用结构化头且自省先做最小静态部分（Q-06/Q-07），以及
+Q-01/Q-03/Q-05/Q-08。均非最终设计。
 
-1. **SSE 分支的 `Push` 对照方式**：用 Fetch 流式请求体，还是补充一个最小 WebSocket？
-   两者对服务端“接住/拆解推流”的观察不同；建议至少记录所选方式及理由。
+仍需在步骤 2 开始前确认的执行细节：
+
+1. **步骤 1 收口确认与启动授权**：用户确认步骤 1 完成后再开始步骤 2。
 2. **目标 .NET 版本与子目录名**：建议最新 LTS 与 `external/aspnetcore-chat/`；以执行时
    本机可用的 SDK 为准并记录实际版本。
-3. **源码阅读深度**：以上 T2.8 清单是否足够，是否还需深入 API 约定或特定版本源码。
+3. **源码阅读深度**：T2.8 已给出最小必读清单；如用户要求更深的 API/版本源码，需在开始
+   前补充范围。
 
 ## 9. 执行记录
 
@@ -189,3 +213,4 @@
 | --- | --- | --- | --- | --- |
 | 2026-12-19 | 待执行时填写 | 建立子计划 | 本文件 | 草案 |
 | 2026-12-19 | 待执行时填写 | 吸收范围与术语澄清（v0.2） | 本文件 | 草案 |
+| 2026-12-19 | 待执行时填写 | 同步步骤 1 收口：`R-*`/`C-*`/T1.5 默认、SSE `Push` 方式、T2.8 最小源码清单 | 本文件 | 草案 v0.3，未开始 |

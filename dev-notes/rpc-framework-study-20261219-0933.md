@@ -1,6 +1,6 @@
 # RPC 框架可行性研究计划总纲（DESIGN_BLUEPRINT + ASP.NET Core 对照）
 
-> 状态：**草案 v0.3（2026-12-19，未定稿）**。本文用于共同讨论、修正和跨会话执行，
+> 状态：**草案 v0.4（2026-12-19，未定稿）**。本文用于共同讨论、修正和跨会话执行，
 > 不构成最终设计结论。**本研究本身不创建 GitHub issue**；只有形成与 `mptp_rpc`
 > 直接相关的设计决定时，才发布到 GitHub issue。dev-notes 保留计划、草稿讨论与结论摘要
 > （规则见 [`README.md`](README.md)）。
@@ -16,6 +16,10 @@
 > `mptp_absmq` 降为可选框架间协作附录，不作为核心或 P0 需求；目标应用必须包含
 > `Call` 与 `Head` 最小验证场景，`Head` 默认实现需要“按调用者身份计算可用方法”的
 > 服务端自省能力。具体线上表示与自省边界留待设计评审确认。本轮暂不创建 GitHub issue。
+>
+> v0.4 修订（2026-12-19）：T1.5 草案完成并获用户逐项确认；同步本总纲导航、状态与
+> 基线。步骤 1 主文档完成，待用户最终确认收口；步骤 2/3 未开始。确认内容仍是步骤 2
+> 工作假设，不是最终设计。
 >
 > 基线：`mptp_rpc` 当前 HEAD 与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
 > 相关开放 issue：[#12](https://github.com/ljsnogard/mptp_rpc/issues/12)、
@@ -193,7 +197,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 | 步骤 | 子计划文档 | 核心问题 | 主要产出 | 完成门槛 |
 | --- | --- | --- | --- | --- |
-| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)，T1.3 `R-*` 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，T1.4 能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 待补 | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
+| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)，T1.3 `R-*` 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，T1.4 能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 见 [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md) | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
 | 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
 | 3 | [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
 
@@ -283,17 +287,17 @@ issue、不设时间盒）不再重复提问：
    调用者按其角色/身份该资源可采用的访问方法；这要求服务端框架具备自省能力。具体
    线上表示与自省能力边界留待设计评审确认；
 3. 本轮暂不创建 GitHub issue。
+4. 步骤 2 工作默认（T1.5 Q-01–Q-08）已逐项确认：房间参与者/历史、历史分页用请求头、
+   管理员会话按标识寻址、SSE `Push` 用最小 WebSocket、`Call` 最小场景为当前用户资料
+   查询、`Head` 用专用结构化头且自省先做最小静态部分等。详见 T1.5，均非最终设计。
 
-1. **SSE 分支中的客户端到服务端推流（`Push` 对照）如何补齐**：SSE 是服务端到客户端的
-   单向通道，建议在浏览器端用 Fetch 流式请求体或补充一个最小 WebSocket 来对照；重点是
-   观察服务端如何接住和拆解客户端推流，而不是客户端实现技术。
-2. **参考应用目录名与 .NET 目标版本**：建议 `mptp_rpc/external/aspnetcore-chat/` 和
+1. **参考应用目录名与 .NET 目标版本**：建议 `mptp_rpc/external/aspnetcore-chat/` 和
    本机可用的最新 LTS；执行步骤 2 前记录实际版本。
-3. **#12 迁移期间的客户端基线**：不设等待时间盒；步骤 3 以执行当天的 HEAD 与 issue
+2. **#12 迁移期间的客户端基线**：不设等待时间盒；步骤 3 以执行当天的 HEAD 与 issue
    状态为准，并注明基线。若 #12 在步骤 3 期间完成，需重新核对客户端相关结论。
-4. **`Head` 默认回复载体与自省边界**：复用现有 `Allow` 头、增加专用头/体，还是以其他
-   结构化形式回复；自省是否只考虑端点静态策略与认证身份，还是也包含只读资源解析与
-   资源级授权。该问题留待需求/设计评审，不在本轮定稿。
+3. **`Head` 默认回复与自省的最终设计**：T1.5 Q-06/Q-07 已确认步骤 2 用专用结构化
+   响应头、先做最小静态自省；头键、字段 schema、状态语义以及资源级自省边界仍留待
+   设计评审，不在本轮定稿。
 
 ## 6. 初始风险与已知背景
 
@@ -331,7 +335,15 @@ issue、不设时间盒）不再重复提问：
 
 | 项目 | 状态 |
 | --- | --- |
-| 总纲 | 草案 v0.3，等待讨论 |
-| 步骤 1 需求总结 | T1.1/T1.2 完成；T1.3/T1.4 待按本轮评审重构；T1.5 待补。R-* 清单见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md) |
-| 步骤 2 ASP.NET Core 参考应用 | 未开始；子计划已建 |
+| 总纲 | 草案 v0.4，等待用户最终评审 |
+| 步骤 1 需求总结 | T1.1–T1.5 已完成，步骤 1 待用户最终确认收口。R-* 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，C-* 见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 见 [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)，可选附录见 [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md) |
+| 步骤 2 ASP.NET Core 参考应用 | 未开始；待步骤 1 确认收口后启动 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |
+
+### 8.1 本轮收口修订记录
+
+| 日期 | 基线 commit | 范围 | 状态 |
+| --- | --- | --- | --- |
+| 2026-12-19 | `6846ad6` | 明确核心范围/语义分层、`mptp_absmq` 附录、重构 T1.3/T1.4、补 T1.5 | 步骤 1 主文档已修订 |
+| 2026-12-19 | `fe0341c` | 用户确认 T1.5 Q-01–Q-08 的步骤 2 工作默认 | 工作假设已确认 |
+| 2026-12-19 | `08a50e8` | 同步 T1.1/T1.2 的 Call/Head 场景与 T1.5 结论 | 本总纲收口同步 |

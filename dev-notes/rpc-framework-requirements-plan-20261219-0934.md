@@ -1,12 +1,15 @@
 # 步骤 1 子计划：需求总结（DESIGN_BLUEPRINT + 聊天室应用）
 
-> 状态：**草案 v0.2（2026-12-19，未定稿）**。
+> 状态：**草案 v0.3（2026-12-19，步骤 1 主文档完成、待用户最终确认收口）**。
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 下一步：[步骤 2 子计划：ASP.NET Core 参考应用](rpc-framework-aspnetcore-plan-20261219-0935.md)。
 > 当前产出：[`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)、
 > [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)、
-> [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)
-> （T1.1/T1.2 初稿、T1.3 R-* 清单与 T1.4 能力清单，T1.5 待补充）。
+> [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)、
+> [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)
+> （T1.1/T1.2 需求与场景、T1.3 R-*、T1.4 C-*、T1.5 已确认的步骤 2 工作默认）；
+> 另见模式报告与可选附录
+> [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
 >
 > 本阶段只做需求梳理与文档产出，不写 Rust/C# 实现代码，也不定稿框架设计。
 > “同步/异步交流”的术语以总纲 §1.3 为准（同步 = Push/Pull 实时流；异步 = View/Post
@@ -124,17 +127,20 @@
 
 实际产出文档：
 
-[`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
-
-包含：
-
-1. 使用背景与范围；
-2. 使用者模型摘要（来自 `DESIGN_BLUEPRINT`）；
-3. 聊天室应用场景与 MPTP 语义映射表（含总纲第 2 节表格的细化版）；
-4. `R-*` 需求清单（完整字段）；
-5. 框架能力清单（按层）；
-6. 待决问题与假设列表；
-7. 与步骤 2/3 的追踪说明（如何使用 `R-*`）。
+1. [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)：
+   使用背景与范围、使用者模型摘要、T1.2 聊天室/表情包/认证场景、MPTP 语义映射、
+   `Call`/`Head` 最小场景、E2E 剧本与 `B-*` 来源线索；
+2. [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)：
+   T1.3 正式 `R-*`（完整字段、七种方法矩阵、来源与 `B-BOUND-*` 处理）；
+3. [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)：
+   T1.4 `C-*` 能力清单与模块/符号候选，含默认 `Head`/自省能力；
+4. [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)：
+   T1.5 开放问题、步骤 2 工作默认与用户确认记录；
+5. 参考与附录：
+   [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
+   （重复模式/组件组合，仅来源参考）与
+   [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)
+   （`mptp_absmq` 可选规范，不进入核心矩阵）。
 
 ## 5. 验收门槛
 
@@ -145,14 +151,21 @@
   多房间订阅、一对多 fan-out、发送消息的推流方式都有需求落点；
 - 认证挑战、匿名/登录权限差异、Cookie/凭据语义有对应需求；
 - 每条需求都有 MPTP 语义和 ASP.NET Core 对照点，且没有把尚待验证的假设写成结论；
+- `R-*` 字段完整（交流模型、步骤 2/3 验收口径、优先级），P0 收敛到核心 RPC 形状与
+  最小聊天室场景；中间件到 handler 的身份/状态传递、请求绑定、响应构造、`Call`/`Head`
+  与客户端需求均有落点；
+- `mptp_absmq` 只作为可选附录，不进入核心需求/P0；七种方法覆盖矩阵已核对；
+- T1.5 的步骤 2 工作默认已获用户确认（Q-01–Q-08），并明确仍非最终设计；
 - 文档明确标识为草案；本研究本身不新建 GitHub issue，只有形成与 `mptp_rpc` 直接相关
   的设计决定时才发布到 issue。
 
 ## 6. 下一步衔接
 
-- 步骤 2 按 `R-*` 实现参考应用，并在代码/测试中以 `R-*` 标注覆盖关系；
-- 步骤 3 逐条评估 `R-*` 在 MPTP 现状中的支持程度；无法在步骤 2 实现或验证的需求需在
-  需求文档中说明原因。
+- 步骤 1 主文档已完成，等待用户最终确认收口；本轮不进入步骤 2。
+- 用户确认后，步骤 2 按 `R-*`、`C-*` 与 T1.5 已确认工作默认实现参考应用，并在代码/
+  测试中以 `R-*` 标注覆盖关系；
+- 步骤 3 逐条评估 `R-*`/`C-*` 在 MPTP 现状中的支持程度；无法在步骤 2 实现或验证的
+  需求需在需求文档中说明原因。
 
 ## 7. 执行记录
 
@@ -166,5 +179,14 @@
 | 2026-12-19 | `2497cff` | 需求重复模式与组件组合建模（独立报告，未进入 T1.3） | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.1，参考用 |
 | 2026-12-19 | `8aabc03` | 按评审意见将组件模型按层重组，区分通用基础设施与 demo，并补充消息日志/Kafka 类抽象分析 | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.2，参考用 |
 | 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、`S-*` 与模式报告的隐含服务端自组织需求 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `d639f72` | T1.4：能力清单（`C-*`）、`mptp_absmq` 候选规范与通信代价选型 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `a969bdf` | 按评审补充 T1.4：L0–L4 含义/实现阶段、层间协作与 Rust 代码示例 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.2，待评审 |
+| 2026-12-19 | `d639f72` | T1.3：完成正式 `R-*` 清单 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `a969bdf` | T1.4：能力清单（`C-*`）、`mptp_absmq` 候选规范与通信代价选型 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `0a363ee` | 补充 T1.4：分层含义/实现阶段、层间协作与 Rust 代码示例 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.2，待评审 |
+| 2026-12-19 | `6846ad6` | 记录独立评审与下一会话交接提示词 | 评审/交接文档 | 参考 |
+| 2026-12-19 | `c23e8b2` | 任务 A：核心范围/语义分层与 `mptp_absmq` 可选附录 | 总纲、附录 | 已完成 |
+| 2026-12-19 | `105586f` | 任务 B：重构 T1.3（字段、去设计化、P0 收敛、Call/Head、上下文/绑定/响应、客户端） | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.2 |
+| 2026-12-19 | `96f85dc` | 任务 C：重塑 T1.4（核心能力细化、示例纠正、Head 自省） | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.3 |
+| 2026-12-19 | `570fbcd` | 任务 D：补齐 T1.5 待确认草案 | `rpc-framework-open-questions-20261219-1516.md` | 草案 v0.1，待确认 |
+| 2026-12-19 | `fe0341c` | 用户确认 T1.5 Q-01–Q-08 并同步 R/C 工作假设 | 三份主文档 | 工作假设已确认 |
+| 2026-12-19 | `08a50e8` | 任务 E：同步 T1.1/T1.2 的 Call/Head 场景与确认结果 | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.7 |
+| 2026-12-19 | `08a50e8` | 任务 E：同步总纲、子计划与 README 的链接/状态/基线 | 本文件及导航文档 | 步骤 1 主文档完成，待用户收口 |
