@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -37,7 +38,12 @@ public static class ChatApp
             options.Limits.MaxRequestBodySize = 2 * 1024 * 1024;
         });
 
-        builder.Services.AddControllers()
+        builder.Services.AddControllers(options =>
+            {
+                // 请求头分页 → 强类型 HistoryPaging 的显式绑定器（O-12 观察点）。
+                options.ModelBinderProviders.Insert(0, new HistoryPagingModelBinderProvider());
+                options.Filters.AddService<ActionTraceFilter>();
+            })
             // 测试进程的入口程序集是 testhost 而不是 Web 项目；显式加入参考应用程序集，
             // 保证控制器在测试宿主与 dotnet run 下都能被发现。
             .AddApplicationPart(typeof(ChatApp).Assembly)
@@ -65,8 +71,10 @@ public static class ChatApp
         builder.Services.AddSingleton<EmoticonStore>();
         builder.Services.AddSingleton<SessionRegistry>();
         builder.Services.AddSingleton<RoomBroker>();
+        builder.Services.AddSingleton<EndpointCatalog>();
         builder.Services.AddSingleton<IAuthorizationHandler, ResourceOwnerHandler>();
         builder.Services.AddSingleton<IAuthorizationHandler, SessionDeleteHandler>();
+        builder.Services.AddScoped<ActionTraceFilter>();
         builder.Services.AddHostedService<SessionCleanupService>();
 
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -120,13 +128,22 @@ public static class ChatApp
 
         var app = builder.Build();
 
+        app.UseMiddleware<ExceptionHandlingMiddleware>();
         app.UseDefaultFiles();
         app.UseStaticFiles();
         app.UseRouting();
         app.UseAuthentication();
+        app.UseMiddleware<RequestLogMiddleware>();
+        app.UseMiddleware<DefaultHeadIntrospectionMiddleware>();
         app.UseAuthorization();
         app.MapControllers();
         app.MapGet("/health", () => Results.Json(new { status = "ok" }));
+
+        // 端点数据源来自 WebApplication 的 EndpointRouteBuilder 与 DI 中登记的数据源；
+        // 收集在全部映射完成后进行，供默认 Head 自省只读枚举。
+        var catalog = app.Services.GetRequiredService<EndpointCatalog>();
+        catalog.AddRange(((IEndpointRouteBuilder)app).DataSources);
+        catalog.AddRange(app.Services.GetServices<EndpointDataSource>());
 
         return app;
     }

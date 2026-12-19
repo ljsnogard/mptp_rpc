@@ -38,6 +38,7 @@ public sealed class AuthController : ControllerBase
     /// <summary>注册普通用户；注册成功不自动登录。</summary>
     [HttpPost("auth/register")]
     [AllowAnonymous]
+    [ChatAccessMethod(ChatAccessMethods.Post)]
     public ActionResult<UserDto> Register([FromBody] RegisterRequest request)
     {
         if (!_users_.TryRegister(request.Username, request.Password, request.DisplayName, out var user, out var error))
@@ -50,6 +51,7 @@ public sealed class AuthController : ControllerBase
     /// <summary>登录；成功签发 Cookie，失败返回 401 + 挑战。</summary>
     [HttpPost("auth/login")]
     [AllowAnonymous]
+    [ChatAccessMethod(ChatAccessMethods.Post)]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
     {
         var user = _users_.FindByUsername(request.Username.Trim());
@@ -93,6 +95,7 @@ public sealed class AuthController : ControllerBase
     /// <summary>本人登出：撤销当前会话并清除 Cookie。</summary>
     [HttpDelete("auth/session")]
     [Authorize]
+    [ChatAccessMethod(ChatAccessMethods.Drop)]
     public async Task<IActionResult> Logout()
     {
         var sessionId = User.GetSessionId();
@@ -107,6 +110,7 @@ public sealed class AuthController : ControllerBase
     /// <summary>管理员列出活动会话。</summary>
     [HttpGet("auth/sessions")]
     [Authorize(Roles = ChatRoles.Admin)]
+    [ChatAccessMethod(ChatAccessMethods.View)]
     public ActionResult<IReadOnlyList<SessionInfoDto>> ListSessions()
     {
         var result = new List<SessionInfoDto>();
@@ -127,6 +131,7 @@ public sealed class AuthController : ControllerBase
     /// <summary>按标识删除会话（Q-03）：本人或管理员；普通用户删除他人返回 403。</summary>
     [HttpDelete("auth/sessions/{sessionId}")]
     [Authorize]
+    [ChatAccessMethod(ChatAccessMethods.Drop)]
     public async Task<IActionResult> DeleteSession(string sessionId)
     {
         var target = _sessions_.FindActive(sessionId);
