@@ -1,24 +1,27 @@
 # 步骤 1 T1.5：开放问题与步骤 2 前默认假设
 
-> 状态：**草案 v0.3（2026-12-19，再评审后增补；步骤 2 工作默认已确认）**。本文件把
+> 状态：**草案 v0.4（2026-12-19，步骤 1 收口后作为步骤 2 输入）**。本文件把
 > T1.2/T1.3/T1.4 中仍未闭合的问题分为“步骤 2 前必须给工作假设”和“步骤 2 观察/步骤 3
 > 判定”两类，并补充再评审提出的架构张力与客观实施条件。
 >
 > 用户已于 2026-12-19 逐项确认 Q-01–Q-08（选择记录见第 4 节）。这些条目是**步骤 2 的
 > 工作默认，不是最终设计结论**；`Head` 默认回复格式与自省边界的最终设计仍需后续评审。
 > 再评审（`rpc-framework-study-review-20261219-1654.md`）判定步骤 1 已达到收口标准；
-> 本版只增补 O-10–O-13 与实施条件，**不改变 Q-01–Q-08 的确认结果**。本轮仍不进入步骤 2。
+> O-10–O-13 与实施条件已增补，**不改变 Q-01–Q-08 的确认结果**。步骤 1 已按用户指示
+> 收口，下一步按步骤 2 子计划与交接提示词执行。
 >
 > 依据：
 > - [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
 >   （T1.3 v0.3）；
 > - [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)
->   （T1.4 v0.4）；
+>   （T1.4 v0.5）；
 > - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)；
 > - [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)
 >   的待确认问题。
 > - [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)
 >   与 [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)。
+> - 步骤 2 交接：
+>   [`rpc-framework-next-session-20261219-1802.md`](rpc-framework-next-session-20261219-1802.md)。
 >
 > 基线：本轮修订起点 commit `6846ad6`；T1.3 重构 `105586f`；T1.4 重塑 `96f85dc`；
 > T1.5 草案 `570fbcd`；再评审/愿景文档基线 `2f55630`。
@@ -246,7 +249,7 @@ SSE 验证订阅，WebSocket 仅验证推流对照，不把 WebSocket 当作 MPT
 - [x] Q-07 `Head` 自省的能力边界（D：步骤 2 仅最小静态部分）
 - [x] Q-08 其余步骤 2 工作默认（全部接受）
 
-确认已记录；本轮仍不进入步骤 2，等待用户确认步骤 1 收口后再开始。
+确认已记录；步骤 1 已收口，步骤 2 由交接提示词启动。
 
 再评审新增的 Call 身份注入、默认 Head 自省、请求头绑定与插件客户端 typed 接缝属于
 步骤 2 观察/步骤 3 判定项（O-10–O-13），不新增需要用户拍板的默认假设，也不改变
