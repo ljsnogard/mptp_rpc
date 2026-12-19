@@ -94,6 +94,14 @@
 
 本目录保留**与语言无关的 MPTP 协议综述**，以及围绕 RPC 框架重构的决策与计划记录：
 
+- **RPC 框架可行性研究计划（草案，2026-12-19）**：
+  [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)
+  为总纲；子计划分别为
+  [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md)（需求总结）、
+  [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)（ASP.NET Core 参考应用）、
+  [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md)（对比与缺口结论）。
+  目标是评估现有 `mptp_msging` / `mptp_serving` 基础设施是否足以支撑基于 Rust 的 MPTP RPC
+  框架；当前均为未定稿计划，待讨论修正后按步骤执行。
 - [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：
   **使用指南**（非设计决定）：从 `MptpClient::view` 的最小请求开始，逐层解释请求前缀、
   头表、请求/回复体、结构化 `Cookie` / `Set-Cookie` 的线上字节与对端反应，直到
