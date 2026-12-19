@@ -122,7 +122,8 @@
 3. 修正 §2 的 Rust 示例：
    - 标注“现状形状”的代码必须与真实 API 一致，否则统一改为明确的“伪代码/目标形状”；
    - 已确认的错误：`AuthMiddleware::new` 实际接收 `TrAuthVerifier`；`Endpoint` 的 handler
-     是带分配器 `B` 的 `Arc<dyn TrEndpointHandler<...>, B>`，不是 `Arc::new(...)` 的
+     是带分配器 `B` 的 `Arc<dyn TrEndpointHandlerBumpExt<...>, B>`（作者实现
+     `TrEndpointHandler`，由 blanket impl 自动装箱），不是 `Arc::new(...)` 的
      Global 写法；
    - `DESIGN_BLUEPRINT.md` 的手写 handler 示例仍有旧 `ctx.arena()` 写法（若本轮要修，
      按当前 `bump`/`bump_clone` API 校正，并遵守文档修改纪律）。

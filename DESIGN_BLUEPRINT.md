@@ -22,6 +22,10 @@
 > `Head`，按调用者身份/角色告知该资源可采用的访问方法，这要求服务端具备自省能力。
 > 具体线上格式、状态语义与自省边界仍待设计评审；步骤 2 的工作假设见 T1.5 Q-06/Q-07。
 > 该目标不存在于既有宏实现或本文件旧“能力边界”中，不能据此认为已经支持。
+>
+> **Handler API 更新（2026-12-19 实现）**：`TrEndpointHandler` 现在是作者 trait，直接
+> 返回普通 `Future`；对象安全的 `TrEndpointHandlerBumpExt` 由 blanket impl 自动完成
+> 请求级 bump 装箱。业务 handler 不再手写 `HandlerFuture` 或调用 `bump_future_`。
 
 ## 本文中涉及的几个角色
 
@@ -325,8 +329,8 @@ impl GoodsAdminController {
 
 ```rust
 // 示意：省略导入与类型别名；实际按当前 mptp_serving API 编写。
-// 需要导入 bump_future_、HandlerFuture、TrEndpointHandler、TrConfig、
-// TrBumpListAlloc、AllocatorClone 等。
+// 需要导入 Future、ServeError、TrEndpointHandler、TrConfig、
+// TrBumpListAlloc、AllocatorClone 等；不需要 HandlerFuture 或 bump_future_。
 impl<C, S, R, B> TrEndpointHandler<C, S, R, B> for GoodsHeadHandler
 where
     C: TrConfig<B> + 'static,
@@ -335,19 +339,18 @@ where
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, C, S, R, B>,
-    ) -> HandlerFuture<'x, B>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
+        async move {
             let Some(Ok(_id)) = ctx.route().get_typed::<u64>("id") else {
                 ctx.response(Status::BadRequest).no_body_async().await?;
                 return Result::Ok(());
             };
             // 写自定义响应头，无体收尾
             Result::Ok(())
-        })
+        }
     }
 }
 ```
@@ -366,7 +369,8 @@ let router = router.bind_endpoint(
 ```
 
 > 装配片段只示意形状，省略了分配器与泛型参数。当前 `Endpoint::new` 的 handler 是
-> `Arc<dyn TrEndpointHandler<..., B>, B>`，必须与 router 使用同一 bump（例如
+> `Arc<dyn TrEndpointHandlerBumpExt<..., B>, B>`（作者实现 `TrEndpointHandler`，由
+> blanket impl 自动装箱），必须与 router 使用同一 bump（例如
 > `Arc::new_in(handler, bump.clone())`）；不能照抄无分配器的 `Arc::new`。
 
 - 类型化 Pull/Push 的元信息由协议端提供（`RpcDataTypeInfo`）；服务端中间件在 handler
@@ -386,7 +390,7 @@ use abs_mm::CoreAlloc;
 use bumplist_alloc::TrBumpListAlloc;
 use core::alloc::AllocatorClone;
 use mm_ptr::Shared;
-use mptp_serving::TrEndpointHandler;
+use mptp_serving::TrEndpointHandlerBumpExt;
 use mptp_smux::serving::config::TrConfig;
 use std::sync::Arc;
 
@@ -400,7 +404,7 @@ where
 {
     // 顶层 router：以自己为根，根 handler 是绝对兜底。
     // 根 handler 与端点 handler 都必须使用与该 router 相同的 B 分配器。
-    let root: Arc<dyn TrEndpointHandler<C, (), (), B>, B> =
+    let root: Arc<dyn TrEndpointHandlerBumpExt<C, (), (), B>, B> =
         Arc::new_in(FallbackHandler, bump.clone());
     let router = RadixRouter::<C, (), (), B>::new(root);
     let router = router.use_middleware(TypeCheckMiddleware);

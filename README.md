@@ -131,7 +131,7 @@ RPC 层的 `Body_Type`、`Data_Type_Id` 与 `Accept` 是建立在上述线格式
   - 自动 `Cookie` / `Set-Cookie` 处理、401 挑战观察、有限认证重试与 singleflight；
   - 当前仍保留 `policy.rs` 中的旧策略核心供 #12 迁移 `ClientPolicy`。
 - `mptp_serving`：会话之上的服务端框架：
-  - `Endpoint`、`EndpointMetadata`、`TrEndpointHandler`、`MptpContext`；
+  - `Endpoint`、`EndpointMetadata`、`TrEndpointHandler`、`TrEndpointHandlerBumpExt`、`MptpContext`；
   - `TrMiddleware` / `Pipeline`、`RequestCancel`、`RouteParams`；
   - `TrRouteMatcher` / `RadixRouter`，其中 `RadixRouter` 实现 `mptp_smux::serving::TrServeHandler`；
   - `auth` 中间件与 `RequireAuth` 元数据。

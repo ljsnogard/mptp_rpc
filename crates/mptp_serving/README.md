@@ -27,7 +27,8 @@ mptp_wire / abs_mptp / smux_v1
 
 - [`Endpoint`]：`pattern + MethodSet + 元数据 + 终端 handler`；
 - [`EndpointMetadata`]：类型化元数据标记集合（`Vec<Arc<dyn Any>, A>`，中间件按类型读取）；
-- [`TrEndpointHandler`]：对象安全的终端处理器（boxed future，收 [`MptpContext`]）；
+- [`TrEndpointHandler`]：作者 trait，收 [`MptpContext`] 并返回普通 `Future`；
+  对象安全的 [`TrEndpointHandlerBumpExt`] 由 blanket impl 自动完成请求级 bump 装箱；
 - [`MptpContext`]：请求上下文（方法 + 位置 + 零拷贝路由参数 + 会话）；
 - [`TrMiddleware`] + [`Pipeline`]：线性“前置”中间件链，按 [`EndpointMetadata`] 短路；
 - [`RequestCancel`]：对象安全的取消句柄（擦除 `abs_cancel::TrCancellationToken`）；
@@ -62,6 +63,7 @@ mptp_wire / abs_mptp / smux_v1
 [`Endpoint`]: crate::Endpoint
 [`EndpointMetadata`]: crate::EndpointMetadata
 [`TrEndpointHandler`]: crate::TrEndpointHandler
+[`TrEndpointHandlerBumpExt`]: crate::TrEndpointHandlerBumpExt
 [`MptpContext`]: crate::MptpContext
 [`TrMiddleware`]: crate::TrMiddleware
 [`Pipeline`]: crate::Pipeline

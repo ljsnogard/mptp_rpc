@@ -4,6 +4,11 @@
 >
 > 状态：**基于研究文档与现状源码的独立评估草稿**。本文中的示例代码用于检验设计愿景的清晰度与框架能力边界，**不是最终 Rust API 规范，也不构成设计定稿**。
 >
+> **后续 API 变化（2026-12-19）**：`TrEndpointHandler` 已改为作者 trait，直接返回普通
+> `Future`；对象安全的 `TrEndpointHandlerBumpExt` 由 blanket impl 自动完成请求级 bump
+> 装箱。本文的 handler 示例已同步到当前形状；其余假设（`meta` 语法、默认 `Head`、
+> 插件客户端 typed 入口）仍按步骤 2/3 验证。
+>
 > 依据：[`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)（v0.4）、[`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)（v0.3）、[`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)（v0.4）、[`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)（v0.2）、[`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、[`../README.md`](../README.md) 及核心 crate 源码。
 >
 > 配套文档：[`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)（步骤 1 产出物再评审报告）。
@@ -99,6 +104,7 @@ pub fn diag_log_push_info() -> RpcDataTypeInfo {
 ```rust
 use alloc::sync::Arc;
 use core::alloc::AllocatorClone;
+use core::future::Future;
 
 use abs_cancel::TrMayCancel;
 use abs_mm::CoreAlloc;
@@ -106,10 +112,9 @@ use abs_mptp::spec::Status;
 use bumplist_alloc::TrBumpListAlloc;
 use mm_ptr::Shared;
 use mptp_serving::{
-    AuthMiddleware, Endpoint, HandlerFuture, MethodSet, MptpContext, RadixRouter, RequireAuth,
-    TrEndpointHandler, bump_future_,
+    AuthMiddleware, Endpoint, MethodSet, MptpContext, RadixRouter, RequireAuth, TrEndpointHandler,
 };
-use mptp_smux::serving::config::TrConfig;
+use mptp_smux::{ServeError, serving::config::TrConfig};
 use rpc_core_v1::messaging::RpcResult;
 use rpc_svc_macro::rpc;
 
@@ -184,13 +189,12 @@ where
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, C, S, R, B>,
-    ) -> HandlerFuture<'x, B>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
         let hub = self.hub_.clone();
-        bump_future_(bump, async move {
+        async move {
             let Some(Ok(device_id)) = ctx.route().get_typed::<u64>("device_id") else {
                 ctx.response(Status::BadRequest).no_body_async().await?;
                 return Ok(());
@@ -201,7 +205,7 @@ where
             hub.ingest_diag_stream(device_id, &mut req_suffix, cancel).await?;
             ctx.response(Status::Ok).no_body_async().await?;
             Ok(())
-        })
+        }
     }
 }
 
@@ -299,7 +303,7 @@ async fn operate_fleet(
 | 强制拆分为 `fleet_proto` / `fleet_server` / `fleet_client` 三个 crate | [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md) 三方 crate 物理隔离：协议端不直接依赖 `mptp_serving`/`mptp_smux`，通过 `abs_denco` + `TrHasTypeId` 固化线上类型指纹 |
 | 命令式操作放 `#[rpc(service, api)]` trait，资源 CRUD 放 `#[rpc(interface)]` 固有 impl | **双轨端点模型**：`trait` 严格只表达单端点 `CALL /<prefix>`（方法名进请求枚举、零大小 marker）；非 `Call` 方法走 controller 路由模式 + 强类型参数绑定 |
 | 宏里只写 `meta(RequireAuth::...)`，认证与类型校验在 `build_fleet_router` 用 `.use_middleware(...)` 挂载 | **ASP.NET Core 四层关注点分离**：宏只做形状转换与切面元数据关联，绝不内置认证/重试/限流逻辑；策略全部由 `TrMiddleware` + `EndpointMetadata` 在 handler 前短路执行 |
-| `DiagLogPushHandler` 手写 `TrEndpointHandler` 并用 `Arc::new_in(..., bump)` + `bump_future_` 混挂 | **一等公民逃生口 + 请求级 bump 分配模型**：宏不强求包揽所有复杂流（如流式 `Push`），手写 handler 与宏端点平权挂入同一 `RadixRouter`，且全链路遵守 `no_std`/显式分配器与 `!Send` future 约定 |
+| `DiagLogPushHandler` 手写 `TrEndpointHandler`，由 `TrEndpointHandlerBumpExt` 自动装箱后混挂 | **一等公民逃生口 + 请求级 bump 分配模型**：宏不强求包揽所有复杂流（如流式 `Push`），手写 handler 与宏端点平权挂入同一 `RadixRouter`，且全链路遵守 `no_std`/显式分配器与 `!Send` future 约定 |
 | 省略手写 `Head`，客户端发 `client.head(...)` | **默认 `Head` 与调用者感知自省**愿景（`R-API-05` / `C-ROUTE-03`）：框架按端点集合、元数据与调用者身份自动回复可用方法，不触发业务副作用 |
 | `build_fleet_router` 每连接构建一份，实例用 `mm_ptr::Shared` 而非 `Arc` | **装配期只读路由器 + 显式共享所有权**：每连接构建只读 `RadixRouter` 与每连接 service 实例，跨连接只共享业务态（`FleetHub`），共享指针优先 `mm_ptr::Shared` |
 | 所有异步调用链式 `.may_cancel_with(...)`，客户端基于 `PluggableMptpClient` | **显式取消契约（`TrMayCancel`）+ 插件化客户端**：协议层 `MptpClient` 保持纯净，Cookie/凭据/401 有限重试全部收敛到 `PluggableMptpClient` 插件槽位 |
@@ -388,15 +392,17 @@ where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C, S, R, B>) -> HandlerFuture<'x, B>
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
-            // 需同时处理 bump 分配器、TrMayCancel 取消令牌、ServingSession 状态机顺序
+        async move {
+            // 仍需处理泛型分配器、TrMayCancel 取消令牌、ServingSession 状态机顺序
             Ok(())
-        })
+        }
     }
 }
 ```

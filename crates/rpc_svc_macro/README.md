@@ -101,14 +101,27 @@ fn items(&self, count: u64) -> impl TrAsyncIterator<Item = u64> {
 `impl TrEndpointHandler`，用 `router.bind_endpoint(...)` 登记；可与宏生成的端点混挂。
 
 ```rust
+// 示意，省略导入与部分类型约束。
 struct Raw;
-impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for Raw {
-    fn handle<'a, 'f>(&'a self, ctx: &'a mut MptpContext<'f, C, S, R>) -> HandlerFuture<'a> {
-        let arena = ctx.arena();
-        box_future_(arena, async move { ... })
+impl<C, S, R, B> TrEndpointHandler<C, S, R, B> for Raw
+where
+    C: TrConfig<B> + 'static,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move { ... }
     }
 }
 ```
+
+作者只需返回普通 `Future`；对象安全装箱由 `TrEndpointHandlerBumpExt` 的 blanket impl
+自动完成。当前 `rpc_svc_macro` 尚未纳入 workspace，展开代码仍需在宏重写时同步到该形状。
 
 ### 6. Call service trait：code-first 定义 RPC 业务形状
 
