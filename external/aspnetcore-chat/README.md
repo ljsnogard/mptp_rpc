@@ -7,7 +7,9 @@ WebSocket 实时流、Channel 背压与生命周期，为步骤 3 对照 `mptp_r
 
 组件协作、源码原理抽象、`R-*`/`C-*` 覆盖表与 T1.5 观察记录见 dev-notes：
 [`../../dev-notes/rpc-framework-aspnetcore-20261219-1830.md`](../../dev-notes/rpc-framework-aspnetcore-20261219-1830.md)
-（若文件名不同，以 `dev-notes/README.md` 索引为准）。
+（源码原理见
+[`../../dev-notes/rpc-framework-aspnetcore-source-20261219-1830.md`](../../dev-notes/rpc-framework-aspnetcore-source-20261219-1830.md)；
+若文件名不同，以 `dev-notes/README.md` 索引为准）。
 
 ## 环境与版本（2026-12-19 记录）
 
@@ -37,7 +39,7 @@ external/aspnetcore-chat/
     RpcController.cs           Call 等价端点（方法名在请求信封内）
     AdminController.cs         管理员观测端点（角色策略）
     ChatHub.cs                 SignalR Pull 流 / 客户端到服务端 Push 流
-    SseSubscriptionResult.cs   SSE 响应流与清理
+    SseSubscriptionResult.cs   适配内建 ServerSentEventsResult 的 SSE 订阅与清理
     WebSocketPushEndpoint.cs   最小 WebSocket Push 对照
     DefaultHeadIntrospectionMiddleware.cs  默认 Head 自省
     HistoryPaging.cs           请求头分页模型绑定器
@@ -145,8 +147,10 @@ timeout 300 dotnet test
 **SSE + 最小 WebSocket Push**：
 
 - `GET /rooms/{id}/events` + `Accept: text/event-stream`：SSE 订阅（服务端到客户端）。
-  事件：`ready`（含 roomId）、`message`（MessageDto JSON）、`closed`（房间关闭时）。
-  有界缓冲满的慢订阅者被移除（不发错误事件）；客户端断开/会话撤销结束时清理订阅。
+  .NET 10 使用内建 `Results.ServerSentEvents<JsonElement>`（`ServerSentEventsResult<T>` /
+  `SseFormatter`）设置 `text/event-stream` 头、格式化并写入事件；应用层提供
+  `ready`（含 roomId）、`message`（MessageDto JSON）、`closed`（房间关闭时）事件和每订阅
+  有界缓冲。有界缓冲满的慢订阅者被移除（不发错误事件）；客户端断开/会话撤销结束时清理订阅。
 - `WebSocket /ws/rooms/{id}/messages`：SSE 路线的 Push 对照；一条连接一条 Push 流，
   客户端发送文本帧 `{"text":"..."}`。无效消息/无效 JSON 以 `InvalidPayloadData` 关闭连接，
   不写入不广播；正常关闭 1000；会话撤销关闭描述 `session_revoked`；房间关闭描述 `room_closed`。
