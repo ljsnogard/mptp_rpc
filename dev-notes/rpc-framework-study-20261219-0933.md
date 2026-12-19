@@ -1,6 +1,6 @@
 # RPC 框架可行性研究计划总纲（DESIGN_BLUEPRINT + ASP.NET Core 对照）
 
-> 状态：**草案 v0.2（2026-12-19，未定稿）**。本文用于共同讨论、修正和跨会话执行，
+> 状态：**草案 v0.3（2026-12-19，未定稿）**。本文用于共同讨论、修正和跨会话执行，
 > 不构成最终设计结论。**本研究本身不创建 GitHub issue**；只有形成与 `mptp_rpc`
 > 直接相关的设计决定时，才发布到 GitHub issue。dev-notes 保留计划、草稿讨论与结论摘要
 > （规则见 [`README.md`](README.md)）。
@@ -10,6 +10,12 @@
 > 认证只用 Cookie，重点观察注解如何表达切面；参考应用入库到 `external/`；
 > 阅读 ASP.NET Core 关键源码并抽象实现原理；`rpc_svc_macro` 等完整结论后重写；
 > 研究不设时间盒，按评审迭代并小批量提交。
+>
+> v0.3 修订（2026-12-19 用户确认）：明确区分 RPC 框架核心与应用支撑/远期扩展；
+> 保留根 `README.md` 的 crate 栈 `L0–L4`，研究文档统一改用语义层名；
+> `mptp_absmq` 降为可选框架间协作附录，不作为核心或 P0 需求；目标应用必须包含
+> `Call` 与 `Head` 最小验证场景，`Head` 默认实现需要“按调用者身份计算可用方法”的
+> 服务端自省能力。具体线上表示与自省边界留待设计评审确认。本轮暂不创建 GitHub issue。
 >
 > 基线：`mptp_rpc` 当前 HEAD 与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
 > 相关开放 issue：[#12](https://github.com/ljsnogard/mptp_rpc/issues/12)、
@@ -58,6 +64,61 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 - **异步交流**：响应式的单次请求-回复，典型是 `View` / `Post`，也包括 `Drop` / `Head`
   及单次 `Call`。客户端发出一次请求，服务端回复一次，双方在时间上不需要持续同步；
   资源列举、下载、上传、注册/登录等属于这一类。
+
+### 1.4 评估范围与语义分层
+
+#### 1.4.1 核心必选范围
+
+本研究直接回答的问题是：现有 `mptp_msging` / `mptp_client` / `mptp_serving` 以及
+`abs_mptp` / `mptp_wire` / `mptp_smux` / `rpc_core_v1` / `abs_rpc_serv` 与目标宏
+形态，是否足以支撑一个 MPTP RPC 框架。因此核心必选范围固定为：
+
+- **协议与线格式**：访问方法、状态、头、Cookie/AuthChallenge、请求/回复体和 suffix
+  流语义；
+- **传输绑定与会话驱动**：请求与流的连接绑定、半关闭、取消、错误与清理；
+- **通用客户端与插件**：`mptp_msging` 的请求构建与 `mptp_client` 的插件/策略衔接；
+- **服务端框架**：路由、端点元数据、中间件、认证/授权、请求绑定、响应收尾、上下文与
+  状态传递、流生命周期；
+- **RPC 类型层与流**：typed 调用、类型头、对象边界、错误映射；
+- **宏与协议端代码生成**：`Call` service、controller、客户端代理与协议端契约。
+
+最小聊天室/表情包应用用于验证上述能力，不反向要求框架内置整套聊天平台。应用需要的
+房间消息日志、历史、fan-out、房间生命周期、重复订阅策略等可以留在应用层；步骤 3
+要核对的是**框架是否提供了足够的通用机制**（跨连接共享状态注入、独立长流与背压、
+取消/断开/会话撤销传播、请求绑定与响应构造、七种方法等），而不是要求框架提供某个
+名为 `RoomManager` 或 `TopicLog` 的组件。
+
+#### 1.4.2 应用支撑与远期/可选扩展
+
+以下内容不被自动视为 `mptp_rpc` 框架核心，也不默认进入 P0：
+
+- 会话/连接/流注册表、资源目录、生命周期协调器、控制事件总线、配额服务、可观测性
+  平台等**服务端平台组件候选**：只有在最小场景或核心框架确实需要其最小机制时才纳入；
+  候选名称不写成需求本身；
+- 分布式消息队列、持久化日志、多实例协调、跨进程事件总线等**应用/平台支撑**；
+- **`mptp_absmq`**：它是可选的框架间协作规范候选，不是 `mptp_rpc` 框架核心，也不作为
+  P0 需求；Iggy/Kafka 借鉴与通信代价分析保留在
+  [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
+  不进入步骤 3 的核心缺口矩阵。
+
+#### 1.4.3 唯一语义分层表
+
+根 [`README.md`](../README.md) 的 `L0–L4` 描述的是 **crate 栈/协议实现位置**，继续保留，
+不在研究文档中改写或重定义。研究文档、`R-*`、`C-*` 与步骤 2/3 的矩阵统一使用下表的
+**语义层**，不再使用另一套 `L0–L4`：
+
+| 语义层 | 主要职责 | 对应 README 的 crate 栈落点 |
+| --- | --- | --- |
+| 协议与线格式 | 访问方法、状态、标准头、Cookie/AuthChallenge、请求/回复前缀、体与 suffix 流、类型头 | `L2`：`abs_mptp`、`mptp_wire` |
+| 传输绑定与会话驱动 | 连接/多流绑定、请求会话驱动、半关闭、取消、错误与清理 | `L0`/`L1`：外部 transport/`smux_v1`、`mptp_smux` |
+| 通用客户端与插件 | 传输无关请求构建、Cookie/凭据/尝试策略、并发流与取消 | `L3`：`mptp_msging`、`mptp_client` |
+| 请求管线与服务端框架 | 路由、端点元数据、中间件、认证/授权、请求绑定、响应收尾、上下文/状态、流生命周期 | `L3`：`mptp_serving` |
+| RPC 类型层与流 | typed 调用、编解码与类型头、对象边界、错误映射 | `L4`：`rpc_core_v1`、`abs_rpc_serv` |
+| 宏与协议端代码生成 | `Call`/controller 宏、客户端代理、协议端契约与生成约束 | `L4`：`rpc_svc_macro` 及使用者协议端 crate |
+| 应用层 | 聊天室/表情包业务、应用策略、存储与广播组合、部署 | 不在 README 的框架 crate 栈内 |
+
+外部存储/MQ 适配属于应用层或可选附录，不单独构成核心框架层。下游文档只以 `R-*` 与
+`C-*` 为主编号；`B-*`、`S-*`、`P*` 仅作为来源追踪保留。
 
 ## 2. 目标应用：多人聊天室与表情包
 
@@ -132,9 +193,13 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 | 步骤 | 子计划文档 | 核心问题 | 主要产出 | 完成门槛 |
 | --- | --- | --- | --- | --- |
-| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)，T1.3 `R-*` 清单见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md) | 每条需求可追溯；同步与异步交流均覆盖；供步骤 2/3 直接使用 |
+| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)，T1.3 `R-*` 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，T1.4 能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 待补 | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
 | 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
 | 3 | [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
+
+步骤 1 的配套输入/参考：[`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
+（重复模式与组件组合建模）用于来源追踪，其组件名不是需求；`mptp_absmq` 只保留在
+[`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
 
 ### 3.1 步骤之间的依赖与回流
 
@@ -157,6 +222,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 ### 4.1 每次会话开始
 
 1. 阅读 [`dev-notes/README.md`](README.md) 的 issue 索引、本总纲、当前要执行的子计划；
+   同时阅读当前步骤的 `R-*`/`C-*` 主产物、评审与交接记录；
 2. 核对 `git status` 与当前 HEAD，确认没有未提交变更（或先由用户决定如何处理）；
 3. 检查与当前工作相关的既有 issue（至少 #12、#14）；本研究本身不新建 issue；
 4. 在子计划的“执行记录”中写下基线 commit、日期、本次目标；不要在其他会话的产出上做
@@ -210,6 +276,14 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 SignalR + SSE 都做、只用 Cookie、参考应用入库到 `external/`、读关键源码、不创建研究
 issue、不设时间盒）不再重复提问：
 
+2026-12-19 本轮已确认的范围决定：
+
+1. `mptp_absmq` 只作为可选框架间协作附录/规范，不作为 `mptp_rpc` 框架核心或 P0 需求；
+2. 目标应用增加 `Call` 与 `Head` 最小验证场景；`Head` 提供默认实现，默认回复要告知
+   调用者按其角色/身份该资源可采用的访问方法；这要求服务端框架具备自省能力。具体
+   线上表示与自省能力边界留待设计评审确认；
+3. 本轮暂不创建 GitHub issue。
+
 1. **SSE 分支中的客户端到服务端推流（`Push` 对照）如何补齐**：SSE 是服务端到客户端的
    单向通道，建议在浏览器端用 Fetch 流式请求体或补充一个最小 WebSocket 来对照；重点是
    观察服务端如何接住和拆解客户端推流，而不是客户端实现技术。
@@ -217,6 +291,9 @@ issue、不设时间盒）不再重复提问：
    本机可用的最新 LTS；执行步骤 2 前记录实际版本。
 3. **#12 迁移期间的客户端基线**：不设等待时间盒；步骤 3 以执行当天的 HEAD 与 issue
    状态为准，并注明基线。若 #12 在步骤 3 期间完成，需重新核对客户端相关结论。
+4. **`Head` 默认回复载体与自省边界**：复用现有 `Allow` 头、增加专用头/体，还是以其他
+   结构化形式回复；自省是否只考虑端点静态策略与认证身份，还是也包含只读资源解析与
+   资源级授权。该问题留待需求/设计评审，不在本轮定稿。
 
 ## 6. 初始风险与已知背景
 
@@ -254,7 +331,7 @@ issue、不设时间盒）不再重复提问：
 
 | 项目 | 状态 |
 | --- | --- |
-| 总纲 | 草案 v0.2，等待讨论 |
-| 步骤 1 需求总结 | T1.1/T1.2/T1.3/T1.4 完成，T1.5 待做；R-* 清单见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md) |
+| 总纲 | 草案 v0.3，等待讨论 |
+| 步骤 1 需求总结 | T1.1/T1.2 完成；T1.3/T1.4 待按本轮评审重构；T1.5 待补。R-* 清单见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md) |
 | 步骤 2 ASP.NET Core 参考应用 | 未开始；子计划已建 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |
