@@ -33,6 +33,12 @@ public static class ChatApp
         });
 
         builder.Services.AddControllers();
+        builder.Services.AddSingleton<ChatMetrics>();
+        builder.Services.AddSingleton<UserStore>();
+        builder.Services.AddSingleton<EmoticonStore>();
+        builder.Services.AddSingleton<SessionRegistry>();
+        builder.Services.AddSingleton<RoomBroker>();
+        builder.Services.AddHostedService<SessionCleanupService>();
 
         var app = builder.Build();
 
