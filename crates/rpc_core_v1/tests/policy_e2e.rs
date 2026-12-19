@@ -18,7 +18,10 @@
 
 #![feature(allocator_ext)]
 #![feature(impl_trait_in_assoc_type)]
+// 测试 handler 保留显式 `impl Future` 返回，覆盖作者 trait 的非 async-fn 形状。
+#![allow(clippy::manual_async_fn)]
 
+use core::future::Future;
 use std::{
     alloc::Global,
     net::SocketAddr,
@@ -41,9 +44,9 @@ use mptp_client::{
     TrMptpPluginsManager,
 };
 use mptp_serving::{
-    AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware,
-    DefaultBump, Endpoint, HandlerFuture, MethodSet, MiddlewareFuture, MptpContext, NextFn,
-    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrMiddleware, box_future_,
+    AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware, DefaultBump,
+    Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn, RadixRouter, RequireAuth,
+    TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, bump_future_,
     issue_auth_token_cookie_header,
     x_deps::bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
 };
@@ -155,16 +158,19 @@ struct TestState {
 impl TestState {
     /// 构造一份测试状态。
     fn new_(reject_all: bool) -> TestStateArc {
-        Arc::new_in(TestState {
-            public_hits_: AtomicUsize::new(0usize),
-            protected_hits_: AtomicUsize::new(0usize),
-            login_hits_: AtomicUsize::new(0usize),
-            challenge_hits_: AtomicUsize::new(0usize),
-            last_token_: Mutex::new(Vec::new()),
-            last_source_: Mutex::new(Option::None),
-            last_location_: Mutex::new(String::new()),
-            reject_all_: reject_all,
-        }, request_bump_())
+        Arc::new_in(
+            TestState {
+                public_hits_: AtomicUsize::new(0usize),
+                protected_hits_: AtomicUsize::new(0usize),
+                login_hits_: AtomicUsize::new(0usize),
+                challenge_hits_: AtomicUsize::new(0usize),
+                last_token_: Mutex::new(Vec::new()),
+                last_source_: Mutex::new(Option::None),
+                last_location_: Mutex::new(String::new()),
+                reject_all_: reject_all,
+            },
+            request_bump_(),
+        )
     }
 }
 
@@ -213,18 +219,17 @@ impl TrEndpointHandler<TestServerCfg, TestState> for FallbackHandler_ {
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             ctx.session_mut()
                 .response(Status::NotFound)
                 .no_body_async()
                 .await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -235,19 +240,18 @@ impl TrEndpointHandler<TestServerCfg, TestState> for PublicHandler_ {
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             let _ = ctx.state().public_hits_.fetch_add(1usize, Ordering::SeqCst);
             *ctx.state().last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let reply = std::format!("public:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -258,12 +262,11 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             let _ = ctx
                 .state()
                 .protected_hits_
@@ -272,7 +275,7 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
             let reply = std::format!("protected:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -285,12 +288,11 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             let _ = ctx
                 .state()
                 .challenge_hits_
@@ -310,7 +312,7 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
             let mut reader = SliceBuffRead::new(&body[..]);
             builder.sized_async(&mut reader, body.len()).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -321,12 +323,11 @@ impl TrEndpointHandler<TestServerCfg, TestState> for LoginHandler_ {
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             let _ = ctx.state().login_hits_.fetch_add(1usize, Ordering::SeqCst);
             let _name: String = decode_body_async(ctx.session_mut()).await?;
             let alloc = ctx.session().allocator();
@@ -348,7 +349,7 @@ impl TrEndpointHandler<TestServerCfg, TestState> for LoginHandler_ {
                 .add(StdHeaderKey::Set_Cookie, header);
             write_ok_async(ctx.session_mut(), &"login-ok".to_string()).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -359,12 +360,11 @@ impl TrEndpointHandler<TestServerCfg, TestState> for RotateHandler_ {
     fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             let _name: String = decode_body_async(ctx.session_mut()).await?;
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"token-2", alloc.clone()).map_err(|err| {
@@ -385,7 +385,7 @@ impl TrEndpointHandler<TestServerCfg, TestState> for RotateHandler_ {
                 .add(StdHeaderKey::Set_Cookie, header);
             write_ok_async(ctx.session_mut(), &"rotated".to_string()).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -403,7 +403,7 @@ impl TrMiddleware<TestServerCfg, TestState> for ProbeMiddleware_ {
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             if ctx.location() == "/protected" {
                 let alloc = ctx.session().allocator();
                 let directive = SetCookieDirective::new(
@@ -434,7 +434,7 @@ fn request_bump_() -> DefaultBump {
 /// 装配测试 router：探针中间件 → 认证中间件 → 端点。
 fn build_router_(state: TestStateArc) -> TestRouter {
     let bump = request_bump_();
-    let root: Arc<dyn TrEndpointHandler<TestServerCfg, TestState>, DefaultBump> =
+    let root: Arc<dyn TrEndpointHandlerBumpExt<TestServerCfg, TestState>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
     let router = RadixRouter::<TestServerCfg, TestState>::new_with_state(root, Arc::clone(&state));
     let router = router
@@ -460,13 +460,21 @@ fn build_router_(state: TestStateArc) -> TestRouter {
         ))
         .expect("绑定 public")
         .bind_endpoint(
-            Endpoint::new("protected", MethodSet::CALL, Arc::new_in(ProtectedHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "protected",
+                MethodSet::CALL,
+                Arc::new_in(ProtectedHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 protected")
         .bind_endpoint(
-            Endpoint::new("rotate", MethodSet::CALL, Arc::new_in(RotateHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "rotate",
+                MethodSet::CALL,
+                Arc::new_in(RotateHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 rotate")
         .bind_endpoint(Endpoint::new(
@@ -476,13 +484,21 @@ fn build_router_(state: TestStateArc) -> TestRouter {
         ))
         .expect("绑定 challenge-body")
         .bind_endpoint(
-            Endpoint::new("stream-pull", MethodSet::PULL, Arc::new_in(FallbackHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "stream-pull",
+                MethodSet::PULL,
+                Arc::new_in(FallbackHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 stream-pull")
         .bind_endpoint(
-            Endpoint::new("stream-push", MethodSet::PUSH, Arc::new_in(FallbackHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "stream-push",
+                MethodSet::PUSH,
+                Arc::new_in(FallbackHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 stream-push")
 }

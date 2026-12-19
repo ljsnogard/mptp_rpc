@@ -34,20 +34,17 @@ use core::{alloc::AllocatorClone, any::Any};
 use abs_mptp::spec::access_method::AccessMethod;
 use bumplist_alloc::TrBumpListAlloc;
 use matchit_route::Router as Trie;
-use mptp_smux::{
-    serving::config::TrConfig,
-    MethodSet, ServeError,
-};
+use mptp_smux::{MethodSet, ServeError, serving::config::TrConfig};
 
-use crate::{DefaultBump, x_deps::abs_mptp};
 use super::{
+    CancellationSource, RequestCancel,
     endpoint_::{Endpoint, EndpointSet},
-    handler_::TrEndpointHandler,
+    handler_::{TrEndpointHandler, TrEndpointHandlerBumpExt},
     metadata_::EndpointMetadata,
     middleware_::{Pipeline, TrMiddleware},
     route_params_::RouteParams,
-    CancellationSource, RequestCancel,
 };
+use crate::{DefaultBump, x_deps::abs_mptp};
 
 /// 一次匹配的结果，泛型于端点值类型 `V`（便于纯逻辑单测）。
 ///
@@ -120,7 +117,7 @@ where
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 本层根 endpoint：所有未命中的请求都由它兜底。
-    root_: Arc<dyn TrEndpointHandler<C, S, R, B>, B>,
+    root_: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
 
     /// handler 规则：精确路径模式 → 同路径端点集合（一个路径可挂多个方法）。
     trie_: Trie<EndpointSet<C, S, R, B>>,
@@ -153,7 +150,7 @@ where
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用根 handler 构造一个空 router（无连接状态）；bump 取自根 handler 的 Arc。
-    pub fn new(root: Arc<dyn TrEndpointHandler<C, (), (), B>, B>) -> Self {
+    pub fn new(root: Arc<dyn TrEndpointHandlerBumpExt<C, (), (), B>, B>) -> Self {
         let bump = Arc::allocator(&root).clone();
         RadixRouter {
             root_: root,
@@ -174,7 +171,7 @@ where
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用根 handler 与显式分配器构造（无连接状态）；显式 bump 用于内部集合。
-    pub fn new_in(root: Arc<dyn TrEndpointHandler<C, (), (), B>, B>, bump: B) -> Self {
+    pub fn new_in(root: Arc<dyn TrEndpointHandlerBumpExt<C, (), (), B>, B>, bump: B) -> Self {
         RadixRouter {
             root_: root,
             trie_: Trie::new(),
@@ -196,7 +193,7 @@ where
 {
     /// 用根 handler 与连接状态构造；bump 取自根 handler 的 Arc。
     pub fn new_with_state(
-        root: Arc<dyn TrEndpointHandler<C, S, (), B>, B>,
+        root: Arc<dyn TrEndpointHandlerBumpExt<C, S, (), B>, B>,
         state: Arc<S, B>,
     ) -> Self {
         let bump = Arc::allocator(&root).clone();
@@ -223,15 +220,9 @@ where
     ///
     /// 与 [`new`](Self::new) 的区别只有 `R`：本构造函数把请求级状态类型交给类型参数决定，
     /// 每请求由框架 [`Default::default`] 新建一份。
-    pub fn new_with_request_state(
-        root: Arc<dyn TrEndpointHandler<C, (), R, B>, B>,
-    ) -> Self {
+    pub fn new_with_request_state(root: Arc<dyn TrEndpointHandlerBumpExt<C, (), R, B>, B>) -> Self {
         let bump = Arc::allocator(&root).clone();
-        RadixRouter::new_in_with_state_and_request(
-            root,
-            Arc::new_in((), bump.clone()),
-            bump,
-        )
+        RadixRouter::new_in_with_state_and_request(root, Arc::new_in((), bump.clone()), bump)
     }
 }
 
@@ -247,7 +238,7 @@ where
     /// 请求级状态 `R` 每请求 `Default::default()` 新建；需要按连接状态初始化时，在中间件里
     /// 写入即可。
     pub fn new_in_with_state_and_request(
-        root: Arc<dyn TrEndpointHandler<C, S, R, B>, B>,
+        root: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
         state: Arc<S, B>,
         bump: B,
     ) -> Self {
@@ -272,7 +263,7 @@ where
 {
     /// 用根 handler、连接状态与显式分配器构造（请求级状态为 `()`）。
     pub fn new_in_with_state(
-        root: Arc<dyn TrEndpointHandler<C, S, (), B>, B>,
+        root: Arc<dyn TrEndpointHandlerBumpExt<C, S, (), B>, B>,
         state: Arc<S, B>,
         bump: B,
     ) -> Self {
@@ -297,7 +288,7 @@ where
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 本层根 handler。
-    pub fn root(&self) -> &Arc<dyn TrEndpointHandler<C, S, R, B>, B> {
+    pub fn root(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B> {
         &self.root_
     }
 
@@ -404,7 +395,7 @@ where
         handler: impl TrEndpointHandler<C, S, R, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         let alloc = self.routers_.allocator().clone();
-        let handler: Arc<dyn TrEndpointHandler<C, S, R, B>, B> = Arc::new_in(handler, alloc);
+        let handler: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B> = Arc::new_in(handler, alloc);
         let endpoint = Endpoint::new(pattern, methods, handler);
         self.bind_endpoint(endpoint)
     }

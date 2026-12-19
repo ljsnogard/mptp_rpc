@@ -9,24 +9,21 @@
 //! Wraps an old `TrReqHandler` as a `TrEndpointHandler` so legacy handlers can be mounted on
 //! the new router without change.
 //!
-//! 注意：`TrEndpointHandler` 的 future **不带 `Send`**（见 integration-decisions 的 !Send
-//! 结论），因此本适配器对传输不做 `Send` 假设；旧的 `TrReqHandler` 无论其 future 是否
-//! `Send`，只要 handler 类型本身 `Send + Sync` 即可挂到 [`RadixRouter`] 上。
+//! 注意：对象安全扩展返回的 [`HandlerFuture`](crate::HandlerFuture) **不带 `Send`**（见
+//! integration-decisions 的 !Send 结论），因此本适配器对传输不做 `Send` 假设；旧的
+//! `TrReqHandler` 无论其 future 是否 `Send`，只要 handler 类型本身 `Send + Sync` 即可
+//! 挂到 [`RadixRouter`] 上。
 
 use alloc::string::ToString;
+use core::alloc::AllocatorClone;
 
 use bumplist_alloc::TrBumpListAlloc;
-use core::alloc::AllocatorClone;
 use mptp_smux::{
     ServeError, StateError,
     serving::{TrReqHandler, config::TrConfig},
 };
 
-use super::{
-    bump_future_,
-    context_::MptpContext,
-    handler_::{HandlerFuture, TrEndpointHandler},
-};
+use super::{context_::MptpContext, handler_::TrEndpointHandler};
 
 /// 把一个旧 [`TrReqHandler`] 包成新框架的终端处理器。
 pub struct ReqHandlerTarget<H> {
@@ -54,29 +51,22 @@ where
     H: TrReqHandler<C, B> + Send + Sync + 'static,
     H::Err: 'static,
 {
-    fn handle<'f, 'x, 'a>(
+    async fn handle<'f, 'x>(
         &'x self,
         ctx: &'x mut MptpContext<'f, C, S, (), B>,
-    ) -> HandlerFuture<'x, B>
+    ) -> Result<(), ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
         let method = ctx.method();
-        // 先同步取走两半，再装箱：异步块只捕获拥有所有权的两半与 handler 引用，
-        // 不需要 `&mut ServingSession` 满足 `Send`。
         let Option::Some((tx, rx, mut headers, location)) = ctx.session_mut().take_parts() else {
-            return bump_future_(bump, async {
-                Result::Err(ServeError::State(StateError::ChannelTaken))
-            });
+            return Result::Err(ServeError::State(StateError::ChannelTaken));
         };
-        bump_future_(bump, async move {
-            self.handler_
-                .handle_async(method, &location, &mut headers, tx, rx)
-                .await
-                .map_err(|err| ServeError::Target {
-                    detail: err.to_string(),
-                })
-        })
+        self.handler_
+            .handle_async(method, &location, &mut headers, tx, rx)
+            .await
+            .map_err(|err| ServeError::Target {
+                detail: err.to_string(),
+            })
     }
 }

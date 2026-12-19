@@ -22,8 +22,10 @@
 //!
 //! # 当前状态（round 1–6 / P0–P2 + Phase A–C）
 //!
-//! 已落地：`Endpoint`（含类型化 [`EndpointMetadata`]）、[`TrEndpointHandler`]（收
-//! [`MptpContext`]）、[`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：`next` 回调，
+//! 已落地：`Endpoint`（含类型化 [`EndpointMetadata`]）、[`TrEndpointHandler`]（作者
+//! trait，收 [`MptpContext`] 并返回普通 future）与对象安全的
+//! [`TrEndpointHandlerBumpExt`]（自动完成请求级 bump 装箱）、
+//! [`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：`next` 回调，
 //! 可前置 / 后置 / 短路）、
 //! [`ReqHandlerTarget`]（旧 `TrReqHandler` 适配）、`RouteParams`、[`TrRouteMatcher`] 与
 //! 默认实现 [`RadixRouter`]（复用 `matchit_route`，同一路径可挂多个方法不同的端点），以及：
@@ -71,18 +73,18 @@ pub type DefaultBump = bumplist_alloc::BumpListAlloc<
     bumplist_alloc::BigPage<bumplist_alloc::SegregatedFit>,
     alloc::alloc::Global,
 >;
-/// 请求级取消句柄：直接复用 [`cantok_rs`] 的 `Copy` 令牌，其 `cancellation()` 返回具体
-/// future 而非 `Box<dyn Future>`，因此不带 `Send` / `'static` 擦除负担。
-pub use cantok_rs::CancellationToken as RequestCancel;
-pub use cantok_rs::{CancellationFuture, CancellationSource};
 pub use auth::{
     AuthCredentialSource, AuthCredentials, AuthDecision, AuthExtraction, AuthIdentity,
     AuthMiddleware, RequireAuth, SyncVerifier, TrAuthVerifier, clear_auth_token_cookie_header,
     extract_credentials, issue_auth_token_cookie_header,
 };
+/// 请求级取消句柄：直接复用 [`cantok_rs`] 的 `Copy` 令牌，其 `cancellation()` 返回具体
+/// future 而非 `Box<dyn Future>`，因此不带 `Send` / `'static` 擦除负担。
+pub use cantok_rs::CancellationToken as RequestCancel;
+pub use cantok_rs::{CancellationFuture, CancellationSource};
 pub use context_::MptpContext;
 pub use endpoint_::Endpoint;
-pub use handler_::{HandlerFuture, TrEndpointHandler};
+pub use handler_::{HandlerFuture, TrEndpointHandler, TrEndpointHandlerBumpExt};
 pub use metadata_::EndpointMetadata;
 pub use middleware_::{MiddlewareFuture, NextFn, Pipeline, TrMiddleware};
 /// 访问方法集合：来自 [`mptp_smux`]，本 crate 不重复定义。

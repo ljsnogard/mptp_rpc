@@ -27,8 +27,8 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::alloc::AllocatorClone;
 
-use bumplist_alloc::TrBumpListAlloc;
 use abs_mptp::spec::Status;
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{ServeError, serving::config::TrConfig};
 
 use super::{
@@ -40,7 +40,8 @@ use crate::{DefaultBump, x_deps::abs_mptp};
 
 /// 中间件 `call` 返回的 future：分配在请求级 bump 里、类型擦除的 [`BumpFuture`]。
 ///
-/// 不带 `Send`：与 [`TrEndpointHandler`](crate::TrEndpointHandler) 一致，future 链天然 `!Send`，`Send` 边界在分派层。
+/// 不带 `Send`：与 [`HandlerFuture`](crate::HandlerFuture) 一致，future 链天然 `!Send`，
+/// `Send` 边界在分派层。
 pub type MiddlewareFuture<'x, B = DefaultBump> =
     BumpFuture<'x, Result<Option<Status>, ServeError>, B>;
 
@@ -164,7 +165,7 @@ where
         'f: 'x,
     {
         let Some(middleware) = self.middlewares_.get(index) else {
-            endpoint.handler().handle(ctx).await?;
+            endpoint.handler().handle_bump(ctx).await?;
             return Result::Ok(Option::None);
         };
         let next = move |ctx: &'x mut MptpContext<'f, C, S, R, B>| -> MiddlewareFuture<'x, B> {

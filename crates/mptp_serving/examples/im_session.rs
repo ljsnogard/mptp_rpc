@@ -34,17 +34,19 @@
 //! ```
 
 #![feature(allocator_ext)]
+// 示例刻意保留 `fn handle -> impl Future` 的非 async-fn 写法，展示作者 trait 可返回任意 Future。
+#![allow(clippy::manual_async_fn)]
 
+use core::future::Future;
 use std::{alloc::Global, sync::Arc};
 
-use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffRead, TrBuffWrite, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
+use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use mptp_serving::{
-    DefaultBump, Endpoint, EndpointMetadata, HandlerFuture, MethodSet, MiddlewareFuture,
-    MptpContext, NextFn, RadixRouter, TrEndpointHandler, TrMiddleware,
-    bump_future_,
+    DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture, MptpContext, NextFn,
+    RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, bump_future_,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -141,17 +143,19 @@ where
     C: TrConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
 {
-    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
+        async move {
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let user = format!("user:{name}");
             write_ok_async(ctx.session_mut(), &user).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -171,12 +175,14 @@ where
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
     ChannelTx<C>: TrBuffWrite<u8>,
 {
-    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
+        async move {
             let info = room_events_info_();
             let stream = typed_response(ctx.session_mut(), Status::Ok, AccessMethod::Pull, &info)
                 .suffix_stream_async()
@@ -194,7 +200,7 @@ where
             }
             slots.finish_async().await.map_err(stream_error_)?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -206,12 +212,14 @@ where
     C: TrConfig + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
 {
-    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
+        async move {
             let view = ctx.req_suffix_async().await?;
             let mut flux = TypedJustFlux::<_, String>::new(view);
             let mut items = flux.pull_async().await;
@@ -229,7 +237,7 @@ where
             }
             write_ok_async(ctx.session_mut(), &count).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -240,18 +248,20 @@ impl<C> TrEndpointHandler<C> for FallbackHandler_
 where
     C: TrConfig + 'static,
 {
-    fn handle<'f, 'x>(&'x self, ctx: &'x mut MptpContext<'f, C>) -> HandlerFuture<'x>
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
+        async move {
             ctx.session_mut()
                 .response(Status::NotFound)
                 .no_body_async()
                 .await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -284,7 +294,7 @@ where
     ChannelTx<C>: TrBuffWrite<u8>,
 {
     let bump = request_bump_();
-    let root: Arc<dyn TrEndpointHandler<C>, DefaultBump> =
+    let root: Arc<dyn TrEndpointHandlerBumpExt<C>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
     let router = RadixRouter::<C>::new(root);
     let router = router.use_middleware(TypeCheckMiddleware_);

@@ -9,22 +9,18 @@
 //! it is not the execution itself. Metadata is a typed marker collection read by middleware.
 
 use alloc::{sync::Arc, vec::Vec};
-use bumplist_alloc::TrBumpListAlloc;
 use core::{alloc::AllocatorClone, any::Any};
 
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{MethodSet, serving::config::TrConfig};
 
-use crate::{
-    DefaultBump,
-    x_deps::abs_mptp::spec::access_method::AccessMethod,
-};
-
-use super::{handler_::TrEndpointHandler, metadata_::EndpointMetadata};
+use super::{handler_::TrEndpointHandlerBumpExt, metadata_::EndpointMetadata};
+use crate::{DefaultBump, x_deps::abs_mptp::spec::access_method::AccessMethod};
 
 /// 一个路由目标：`pattern` + 方法集合 + 元数据 + 终端处理器。
 ///
 /// `C` 是服务端配置类型；它只出现在 handler 的类型约束里，端点上不存储 `C` 的值。
-/// `C: 'static` 是因为 handler 以 `Arc<dyn TrEndpointHandler<C>, B>`（默认 `'static`
+/// `C: 'static` 是因为 handler 以 `Arc<dyn TrEndpointHandlerBumpExt<C>, B>`（默认 `'static`
 /// 对象）存储。`B` 是端点 handler、元数据集合与同路径端点集合共用的装配期 bump 分配器
 /// （缺省 [`DefaultBump`]），由 router 在绑定时传入。
 pub struct Endpoint<C, S = (), R = (), B = DefaultBump>
@@ -42,7 +38,7 @@ where
     metadata_: EndpointMetadata<B>,
 
     /// 终端处理器；类型擦除只发生在装配边界。
-    handler_: Arc<dyn TrEndpointHandler<C, S, R, B>, B>,
+    handler_: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
 }
 
 impl<C, S, R, B> Endpoint<C, S, R, B>
@@ -54,7 +50,7 @@ where
     pub fn new(
         pattern: &'static str,
         methods: MethodSet,
-        handler: Arc<dyn TrEndpointHandler<C, S, R, B>, B>,
+        handler: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
     ) -> Self {
         let bump = Arc::allocator(&handler);
         Endpoint {
@@ -81,7 +77,7 @@ where
     }
 
     /// 终端处理器。
-    pub fn handler(&self) -> &Arc<dyn TrEndpointHandler<C, S, R, B>, B> {
+    pub fn handler(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B> {
         &self.handler_
     }
 

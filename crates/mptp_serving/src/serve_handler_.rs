@@ -14,12 +14,11 @@
 //! Matching, `405` and the root fallback are handled here; teardown stays with the servlet.
 
 use alloc::boxed::Box;
-
-use bumplist_alloc::TrBumpListAlloc;
 use core::alloc::AllocatorClone;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
+use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_smux::{
     HeaderKey, HeaderVal, ResponsePrefix, ServeError,
@@ -27,11 +26,10 @@ use mptp_smux::{
 };
 use mptp_wire::path::normalize_path;
 
-use crate::x_deps::{abs_cancel, abs_mptp, gen_mcf2, mptp_wire};
-
 use super::{
     MatchOutcome, MptpContext, RadixRouter, RouteParams, TrRouteMatcher, router_::ErrorHook,
 };
+use crate::x_deps::{abs_cancel, abs_mptp, gen_mcf2, mptp_wire};
 
 impl<C, S, R, B> TrServeHandler<C, B> for RadixRouter<C, S, R, B>
 where
@@ -42,7 +40,8 @@ where
 {
     type Err = ServeError;
 
-    type HandleAsync<'f> = RouterHandleAsync<'f, 'f, C, S, R, B>
+    type HandleAsync<'f>
+        = RouterHandleAsync<'f, 'f, C, S, R, B>
     where
         Self: 'f,
         C: 'f,
@@ -137,7 +136,7 @@ where
                 &mut *request_state,
                 cancel,
             );
-            let result = router.root().handle(&mut ctx).await;
+            let result = router.root().handle_bump(&mut ctx).await;
             settle_reply_(&mut ctx, result, router.error_hook_()).await
         }
     }
