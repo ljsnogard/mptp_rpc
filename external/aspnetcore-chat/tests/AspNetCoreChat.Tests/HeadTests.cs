@@ -67,7 +67,7 @@ public sealed class HeadTests
         var eventsAnonymous = await HeadAsync(anonymousClient, "rooms/1/events");
         Assert.Equal("Head", eventsAnonymous.Header(DefaultHeadIntrospectionMiddleware.AvailableMethodsHeaderName));
         var eventsUser = await HeadAsync(userClient, "rooms/1/events");
-        Assert.Equal("Head,View", eventsUser.Header(DefaultHeadIntrospectionMiddleware.AvailableMethodsHeaderName));
+        Assert.Equal("Head,View,Pull", eventsUser.Header(DefaultHeadIntrospectionMiddleware.AvailableMethodsHeaderName));
 
         var callAnonymous = await HeadAsync(anonymousClient, "rpc/user-service");
         Assert.Equal("Head", callAnonymous.Header(DefaultHeadIntrospectionMiddleware.AvailableMethodsHeaderName));

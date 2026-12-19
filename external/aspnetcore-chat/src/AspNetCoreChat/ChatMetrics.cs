@@ -78,6 +78,10 @@ public static class ChatEventTypes
     public const string SignalRConnected = "signalr_connected";
     public const string SignalRDisconnected = "signalr_disconnected";
     public const string SignalRRevokedAbort = "signalr_revoked_abort";
+    public const string SignalRPullStarted = "signalr_pull_started";
+    public const string SignalRPullEnded = "signalr_pull_ended";
+    public const string SignalRGroupJoined = "signalr_group_joined";
+    public const string SignalRGroupLeft = "signalr_group_left";
     public const string HeadIntrospected = "head_introspected";
     public const string EmoticonCreated = "emoticon_created";
     public const string EmoticonDeleted = "emoticon_deleted";

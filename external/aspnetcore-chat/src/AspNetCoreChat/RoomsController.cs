@@ -10,15 +10,24 @@ public sealed class RoomsController : ControllerBase
 {
     private readonly RoomBroker _broker_;
     private readonly IAuthorizationService _authorization_;
+    private readonly SessionRegistry _sessions_;
+    private readonly ChatMetrics _metrics_;
+    private readonly ILogger<SseSubscriptionResult> _sseLogger_;
     private readonly ILogger<RoomsController> _logger_;
 
     public RoomsController(
         RoomBroker broker,
         IAuthorizationService authorization,
+        SessionRegistry sessions,
+        ChatMetrics metrics,
+        ILogger<SseSubscriptionResult> sseLogger,
         ILogger<RoomsController> logger)
     {
         _broker_ = broker;
         _authorization_ = authorization;
+        _sessions_ = sessions;
+        _metrics_ = metrics;
+        _sseLogger_ = sseLogger;
         _logger_ = logger;
     }
 
@@ -84,14 +93,52 @@ public sealed class RoomsController : ControllerBase
     /// </summary>
     [HttpGet("rooms/{roomId}/events")]
     [Authorize]
-    [ChatAccessMethod(ChatAccessMethods.View)]
+    [ChatAccessMethod(ChatAccessMethods.View, ChatAccessMethods.Pull)]
     public IActionResult Events(long roomId, HistoryPaging paging)
     {
+        if (AcceptsEventStream(Request))
+        {
+            var sessionId = User.GetSessionId();
+            if (string.IsNullOrEmpty(sessionId)
+                || !_sessions_.TryGetActive(sessionId, out var session))
+            {
+                AuthChallenge.Write(Response, "login_required");
+                return Unauthorized(new ApiError("login_required", "Login required."));
+            }
+            if (_broker_.FindRoom(roomId) is null)
+            {
+                return NotFound(new ApiError("room_not_found", "Room not found."));
+            }
+            return new SseSubscriptionResult(
+                _broker_,
+                roomId,
+                session.UserId,
+                session.Token,
+                _metrics_,
+                _sseLogger_);
+        }
         var page = _broker_.GetHistory(roomId, paging);
         if (page is null)
         {
             return NotFound(new ApiError("room_not_found", "Room not found."));
         }
         return Ok(page);
+    }
+
+    private static bool AcceptsEventStream(HttpRequest request)
+    {
+        if (!request.Headers.TryGetValue("Accept", out var values))
+        {
+            return false;
+        }
+        foreach (var value in values)
+        {
+            if (value is not null
+                && value.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 }

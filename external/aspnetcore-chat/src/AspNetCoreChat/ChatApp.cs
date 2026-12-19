@@ -5,8 +5,10 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace AspNetCoreChat;
 
@@ -76,6 +78,7 @@ public static class ChatApp
         builder.Services.AddSingleton<IAuthorizationHandler, SessionDeleteHandler>();
         builder.Services.AddScoped<ActionTraceFilter>();
         builder.Services.AddHostedService<SessionCleanupService>();
+        builder.Services.AddSignalR();
 
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
@@ -131,12 +134,39 @@ public static class ChatApp
         app.UseMiddleware<ExceptionHandlingMiddleware>();
         app.UseDefaultFiles();
         app.UseStaticFiles();
+        app.UseWebSockets(new WebSocketOptions
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(30),
+        });
         app.UseRouting();
         app.UseAuthentication();
         app.UseMiddleware<RequestLogMiddleware>();
         app.UseMiddleware<DefaultHeadIntrospectionMiddleware>();
         app.UseAuthorization();
         app.MapControllers();
+        app.MapHub<ChatHub>("/hubs/chat").RequireAuthorization();
+        app.MapMethods(
+                "/ws/rooms/{roomId}/messages",
+                ["GET"],
+                async (
+                    HttpContext context,
+                    long roomId,
+                    RoomBroker broker,
+                    SessionRegistry sessions,
+                    ChatMetrics metrics,
+                    IOptions<ChatOptions> options,
+                    ILoggerFactory loggerFactory) =>
+                {
+                    await WebSocketPushEndpoint.HandleAsync(
+                        context,
+                        roomId,
+                        broker,
+                        sessions,
+                        metrics,
+                        options,
+                        loggerFactory);
+                })
+            .RequireAuthorization();
         app.MapGet("/health", () => Results.Json(new { status = "ok" }));
 
         // 端点数据源来自 WebApplication 的 EndpointRouteBuilder 与 DI 中登记的数据源；
