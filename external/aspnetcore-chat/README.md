@@ -22,7 +22,7 @@ WebSocket 实时流、Channel 背压与生命周期，为步骤 3 对照 `mptp_r
   `xunit 2.9.3`、`xunit.runner.visualstudio 3.1.4`、`coverlet.collector 6.0.4`
 - 浏览器端 SignalR JS：`@microsoft/signalr` 10.0.11（MIT；minified 文件复制到
   `src/AspNetCoreChat/wwwroot/vendor/signalr.min.js`，第三方声明见同目录
-  `signalr.third-party-notices.txt`），不依赖外部 CDN。
+  `signalr.LICENSE.txt` 与 `signalr.third-party-notices.txt`），不依赖外部 CDN。
 
 ## 目录结构
 
