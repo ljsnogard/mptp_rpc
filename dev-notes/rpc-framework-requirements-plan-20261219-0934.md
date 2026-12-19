@@ -167,3 +167,4 @@
 | 2026-12-19 | `8aabc03` | 按评审意见将组件模型按层重组，区分通用基础设施与 demo，并补充消息日志/Kafka 类抽象分析 | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.2，参考用 |
 | 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、`S-*` 与模式报告的隐含服务端自组织需求 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
 | 2026-12-19 | `d639f72` | T1.4：能力清单（`C-*`）、`mptp_absmq` 候选规范与通信代价选型 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `a969bdf` | 按评审补充 T1.4：L0–L4 含义/实现阶段、层间协作与 Rust 代码示例 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.2，待评审 |
