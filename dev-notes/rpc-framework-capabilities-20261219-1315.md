@@ -1,595 +1,251 @@
-# RPC 框架能力清单与组件通信设施选型（T1.4）
+# RPC 框架能力清单（T1.4）
 
-> 状态：**草案 v0.2（2026-12-19，未定稿）**。这是 T1.4 的产出，基于 T1.3 的 `R-*` 清单
-> 推导框架能力项，并补充 `mptp_absmq` 候选规范与“MQ / 进程内 channel / 直接调用”的
-> 通信代价选型分析；**不评估现有代码是否已实现，也不创建实际 crate/代码**。
-> v0.2 补充 §2：L0–L4 的含义与实现阶段（现状线索/目标规划/远期）、层间协作流程与 Rust
-> 代码示例；示例中的现有 API 是形状参考，完整现状核对仍留给步骤 3。
+> 状态：**草案 v0.3（2026-12-19，未定稿）**。本文件把 T1.3 的 `R-*` 映射为可用于步骤 3
+> 逐项核对框架能力的 `C-*`；**不评估现有代码是否已支持，也不创建 crate/代码**。
 >
-> 输入：
+> 本次重构依据：
 > - [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
->   （T1.3 `R-*`）；
-> - [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
->   （T1.1/T1.2）；
-> - [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
->   （分层组件模型与通信模型）；
-> - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)。
-> - 基线：`mptp_rpc` commit `a969bdf`。
+>   （T1.3 v0.2）；
+> - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) 的语义分层；
+> - [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)
+>   与 [`rpc-framework-next-session-20261219-1450.md`](rpc-framework-next-session-20261219-1450.md)；
+> - 用户 2026-12-19 确认的决定（`mptp_absmq` 附录化、`Call`/`Head` 最小场景与默认
+>   `Head` 自省、暂不创建 issue）。
+>
+> 基线：本轮修订起点 commit `6846ad6`；T1.3 重构提交 `105586f`。
+> `mptp_absmq`、Iggy/Kafka 与跨进程 MQ 参考已移到
+> [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
+> **不进入核心能力矩阵**。
 
 ## 0. 方法与范围
 
-T1.4 把 T1.3 的需求转成**能力项（capability）**，用于后续步骤 3 做现状核对与缺口判断。
-能力项不直接等于一个函数或一个 crate；它描述“框架必须能做什么、它属于哪一层、覆盖哪些
-`R-*`”。本报告的 `C-*` 是能力项编号，`R-*` 是需求编号；一个 `R-*` 可以对应多个能力，
-一个能力也可以服务多个 `R-*`。
+1. `C-*` 描述“可被步骤 3 核对的框架能力”，不是函数签名、crate 名或最终组件设计；一个
+   `R-*` 可以对应多个 `C-*`，一个 `C-*` 也可服务多个 `R-*`。
+2. 能力按总纲 §1.4.3 的七个语义层归档：
 
-本报告同时回答两个设计问题：
+   **协议与线格式 / 传输绑定与会话驱动 / 通用客户端与插件 / 请求管线与服务端框架 /
+   RPC 类型层与流 / 宏与协议端代码生成 / 应用层**。
 
-1. **哪些服务器内部通信应由抽象的 MQ 契约表达**（`mptp_absmq` 候选规范），哪些只需要
-   进程内的直接调用、channel 或 topic log？
-2. **通信代价如何影响架构选择**：请求路径、反压、身份撤销、生命周期、配额、消息广播
-   等功能是否值得跨进程/消息队列化？
+   不再使用另一套 `L0–L4`；根 README 的 `L0–L4` 继续只表示 crate 栈。
+3. “步骤 3 候选位置”列给出模块/符号线索或“目标（现有无已知符号）”，用于指导核对，
+   **不是现状结论**。宏 crate 当前以目标规格为准，步骤 3 仍需按执行时的实际源码核对。
+4. 应用层验证项 `C-APP-01` 只用于验证能力组合，**不算框架应内置的业务能力**；可选平台
+   能力 `C-OPTIONAL-*` 不进入核心缺口矩阵。
 
-> 本报告不决定最终 crate 名称/API/是否加入 workspace；这些都是后续需要用户确认并通过
-> issue/评审定稿的事项。
+## 1. 现状符号核对与示例修正
 
-## 1. 能力清单（按层）
+本版不再使用与当前 API 不符的“现状形状”代码示例。以下签名摘录经过只读核对（2026-12-19），
+省略泛型约束与分配器细节；它们是接口位置说明，不是完整可编译示例：
 
-### 1.1 L0：协议与流驱动
+```rust
+// mptp_serving::Endpoint
+Endpoint::new(
+    pattern: &'static str,
+    methods: MethodSet,
+    handler: Arc<dyn TrEndpointHandler<C, S, R, B>, B>,
+) -> Endpoint<C, S, R, B>
 
-| ID | 能力（验收要点） | 类型 | 覆盖 R-* | 候选归属（待步骤 3 核对） |
+// mptp_serving::AuthMiddleware
+AuthMiddleware::new(verifier: V) -> AuthMiddleware<V>
+// V 需满足 TrAuthVerifier<B> 等约束；不是传入 SessionRegistry
+
+// mptp_serving::RadixRouter
+RadixRouter::new(
+    root: Arc<dyn TrEndpointHandler<C, (), (), B>, B>,
+) -> RadixRouter<C, (), (), B>
+```
+
+核对要点：
+
+- `Endpoint` 的 handler 是带分配器参数 `B` 的 `Arc<dyn TrEndpointHandler<...>, B>`，不是
+  无条件 `Arc::new(handler)` 的 `Global` 写法；`Endpoint::new` 从 handler 的 `Arc` 取得
+  分配器；
+- `AuthMiddleware::new` 接收凭据验证器（`TrAuthVerifier`），不是注册表；它可以在
+  401/403 短路时把 `AuthChallenge` 写入 pending response headers，但**当前代码线索显示
+  验证成功分支只调用 `next(ctx)`，没有把 `AuthIdentity` 写入请求状态**
+  （`crates/mptp_serving/src/auth.rs`；步骤 3 复核）；
+- 手写 handler 使用 `MptpContext` 的当前 `bump`/`bump_clone` 与 `bump_future_` 风格，不再
+  使用旧的 `ctx.arena()`；`DESIGN_BLUEPRINT.md` 中的旧手写示例不得直接当作现有 API
+  基线（如本轮后仍未同步，步骤 3/文档整理时校正）；
+- 当前 405 的 `Allow` 来自静态路径上端点方法集合的并集；
+  `EndpointSet::allowed()` 返回 `MethodSet`，不是“按调用者身份/资源策略计算出的方法集”
+  （步骤 3 复核）。默认 `Head` 与调用者感知自省见 `C-ROUTE-03`、`C-RESP-01`。
+
+## 2. 核心能力清单
+
+### 2.1 协议与线格式
+
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
 | --- | --- | --- | --- | --- |
-| `C-PROTO-01` | MPTP 协议词汇与线格式：访问方法、状态、标准头、类型头、请求/回复前缀、定长/分块体、suffix 流语义；不包含聊天/表情包等业务类型 | 通用 | `R-CONTRACT-01/05/10`、`R-API-07/08` | `abs_mptp` / `mptp_wire`（已有方向） |
-| `C-PROTO-02` | 会话/流驱动：一次请求的前缀/体/suffix/半关闭/取消顺序；连接与 channel 绑定；流关闭/错误收尾；与具体传输解耦 | 通用 | `R-STREAM-01/04`、`R-CONTRACT-04/13` | `mptp_smux` 与传输绑定层（已有方向） |
-| `C-PROTO-03` | 类型化流的 item 边界/类型头（`Body_Type`/`Data_Type_Id`/`Accept` 等）与按同一元信息校验；宏/手写端点共享这套元信息 | 通用 | `R-CONTRACT-10` | `rpc_core_v1::stream` / `abs_mptp` / 宏 |
+| `C-PROTO-01` | MPTP 访问方法、状态码、标准头、请求/回复前缀、定长/分块体、suffix 流语义与线格式；不包含聊天/表情包业务语义。 | 通用 | `R-API-01`、`R-API-02`、`R-API-03`、`R-API-04`、`R-API-05`、`R-API-07`、`R-RESP-01`、`R-ROUTE-01`、`R-STREAM-01/03` | `crates/abs_mptp/src/spec/`、`crates/abs_mptp/src/messaging/`、`crates/mptp_wire/src/{prefix,headers_,chunked}.rs` |
+| `C-PROTO-02` | 结构化 Cookie、AuthToken、`AuthChallenge`、`Set-Cookie` 的形状与线格式；头表同键多值、重复 `Set-Cookie`、相对过期和挑战头编解码。 | 通用 | `R-API-01`、`R-API-02`、`R-API-07`、`R-AUTH-01`、`R-CLIENT-03` | `crates/abs_mptp/src/{cookies,auth}.rs`、`crates/mptp_wire/src/{auth,headers_}.rs`、`crates/mptp_wire/src/cookies/` |
+| `C-PROTO-03` | 类型化流与对象元信息：`Body_Type`、`Data_Type_Id`、`Accept` 的写入、请求/响应校验；`Pull`/`Push` 对象边界与类型头。 | 通用 | `R-API-03/04`、`R-API-07`、`R-CLIENT-02`、`R-STREAM-01`、`R-MACRO-01/03` | `crates/rpc_core_v1/src/stream/{types_,just_,slot_,error_}.rs`、`crates/mptp_wire/src/headers_.rs` |
+| `C-PROTO-04` | 路径规范化与请求位置语义：路由、Cookie/Auth 目标与 `location` 共用同一规范化结果；区分路径与 authority 的边界。 | 通用 | `R-API-01`、`R-ROUTE-01`、`R-AUTH-01` | `crates/mptp_wire/src/path.rs`（`normalize_path`）、`crates/mptp_serving/src/serve_handler_.rs` |
 
-### 1.2 L1：请求接入、路由与策略
+### 2.2 传输绑定与会话驱动
 
-| ID | 能力（验收要点） | 类型 | 覆盖 R-* | 候选归属（待步骤 3 核对） |
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
 | --- | --- | --- | --- | --- |
-| `C-ROUTE-01` | 分层 router/端点匹配：pattern + 方法集、分层 prefix、匹配顺序、`MethodNotAllowed`/`Allow` 并集、根兜底、装配期只读 | 通用 | `R-CONTRACT-11/12` | `mptp_serving`（已有 `RadixRouter` 方向） |
-| `C-ROUTE-02` | 路由模式参数强类型绑定：controller `#[rpc(..., = "<pattern>")]` 的 pattern 捕获值按参数声明类型解析/校验 | 通用（宏/路由组合） | `R-CONTRACT-08` | `rpc_svc_macro` + `mptp_serving` / `rpc_core_v1` |
-| `C-ROUTE-03` | 端点元数据、洋葱中间件、连接级/请求级状态与短路：`TrMiddleware`/`Pipeline`/`EndpointMetadata`/`S`/`R` 状态 | 通用 | `R-CONTRACT-13`、`R-POLICY-01` | `mptp_serving`（已有方向） |
-| `C-AUTH-01` | 认证与挑战：Cookie/AuthToken、AuthChallenge、401/403、登录/登出端点语义；身份上下文可供授权/流/限制使用 | 通用 + 应用策略 | `R-AUTH-01`、`R-API-01/07` | `abs_mptp`/`mptp_wire`（协议）、`mptp_serving`（中间件）、`mptp_client`（客户端） |
-| `C-AUTH-02` | 端点授权与资源授权分离：端点声明粗粒度策略；资源解析后 `Caller + Operation + Resource` 判定（本人/管理员/所有者等）；策略可扩展 | 通用 | `R-AUTH-02/04` | `mptp_serving` + 资源授权扩展/应用策略 |
-| `C-AUTH-03` | 流建立前认证与撤销级联：未认证不建立流；流与会话/连接绑定；注销、过期、权限变化立即终止关联流 | 通用 | `R-AUTH-03`、`R-STREAM-04`、`R-CONTROL-04` | `mptp_serving` + 跨连接注册表/控制事件 |
-| `C-PIPE-01` | 请求错误边界与 deadline：状态映射、取消、统一错误收尾；角色/调用者信息在管线内保持一致 | 通用 | `R-API-07`、`R-POLICY-04`、`R-CONTRACT-02` | `mptp_serving` / `rpc_core_v1` |
-| `C-PIPE-02` | 请求超时与流寿命区分：普通请求 deadline 不套在长流上；流有独立空闲/寿命/背压策略 | 通用 | `R-POLICY-02` | `mptp_serving` + 流/传输层 |
-| `C-PIPE-03` | 可选的 `View` 缓存/压缩/静态内容语义（不用于实时流与认证敏感内容） | 可选扩展 | `R-POLICY-05` | 应用/中间件扩展，非协议核心 |
+| `C-TRANSPORT-01` | 把一次请求绑定到多流连接：发送前缀、请求体、请求 suffix，读取回复前缀/体/回复 suffix，完成半关闭、取消与收尾；不把业务类型压进传输层。 | 通用 | `R-API-03/04`、`R-RESP-02`、`R-STREAM-01/02`、`R-CLIENT-01/02` | `crates/mptp_smux/src/{client,serving}/`（`MptpClient`、`MptpServlet`、`ServingSession`、`RequestSuffixStream`） |
+| `C-TRANSPORT-02` | 每条流/请求体方向的有界缓冲、背压、排空、关闭与错误；连接关闭和取消时回收读写资源；避免用无界队列承载长流。 | 通用 | `R-API-03/06`、`R-STREAM-01/02`、`R-CLIENT-02`、`R-BIND-03` | `crates/mptp_smux/src/{copy_,body_}.rs`、`crates/mptp_msging/src/body_.rs`、`crates/rpc_core_v1/src/client/typed_.rs`；工作区 `buffex.rs`/`abs_buff` 可作原语参考 |
 
-### 1.3 L1/L0：宏、契约与客户端
+### 2.3 通用客户端与插件
 
-| ID | 能力（验收要点） | 类型 | 覆盖 R-* | 候选归属（待步骤 3 核对） |
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
 | --- | --- | --- | --- | --- |
-| `C-MACRO-01` | 协议端与 Call trait 宏：`#[rpc(service, api)]`、方法/参数规则、生成隐藏关联类型/请求枚举/`RpcDataTypeInfo`/服务信息；协议端契约隔离 | 框架契约 | `R-CONTRACT-01/03/05` | `rpc_svc_macro` + `rpc_core_v1` |
-| `C-MACRO-02` | Call service 服务端展开：`#[rpc(impl_of)]` dispatcher、解码/校验/调用/回复、`install_into`、`RpcServiceInfo`、Shared 所有 | 框架契约 | `R-CONTRACT-07` | `rpc_svc_macro` + `rpc_core_v1` |
-| `C-MACRO-03` | controller 与逃生口：`#[rpc(interface)]`、方法级访问方法/pattern、unary/Head/Drop、手写 handler 混挂、元数据挂载 | 框架契约 | `R-CONTRACT-08`、`R-CONTRACT-09` | `rpc_svc_macro` + `mptp_serving` |
-| `C-MACRO-04` | 切面关联声明：宏能声明端点/API 与切面/策略标识的关联（元数据/属性参数/安装挂载点等），不实现具体策略 | 框架契约 | `R-CONTRACT-02`、`R-AUTH-02/04` | `rpc_svc_macro` + 端点元数据/授权扩展 |
-| `C-CLIENT-01` | 类型化客户端代理：marker 挂载、共享 `ClientProxy`、typed unary 调用、取消、错误映射；实际载体 `PluggableMptpClient`（内含 `MptpClient`） | 通用 + 客户端策略 | `R-CONTRACT-06` | `rpc_core_v1` + `mptp_client` |
-| `C-CLIENT-02` | 客户端 Cookie/凭据/挑战/尝试策略：自动 Cookie、401 挑战有限重试、singleflight、单次操作策略与预算；登录绕过认证重试 | 通用（客户端策略） | `R-CONTRACT-06`、`R-AUTH-01` | `mptp_client` + `rpc_core_v1`（#11/#12 方向） |
-| `C-CODE-01` | 代码生成与协议端约束：denco/type-id 依赖、`#![no_std]`/allocator 约定、`mm_ptr::Shared` 替代 `Arc`、宏生成条件 | 框架约束 | `R-CONTRACT-14`、`R-CONTRACT-05/07` | `rpc_svc_macro` / `rpc_core_v1` / 项目约定 |
+| `C-CLIENT-01` | 传输无关请求构建与七种方法糖：`request`/`head`/`view`/`post`/`drop`/`push`/`pull`/`call`，头/体/suffix 构建、发送与回复读取。 | 通用 | `R-API-01/02/03`、`R-CLIENT-01/02` | `crates/mptp_msging/src/request_.rs`（`TrMptpClientBumpExt`、`RequestBuilder`）、`body_.rs` |
+| `C-CLIENT-02` | 标准插件客户端载体：插件管理器槽位、Cookie/凭据/尝试策略的装配，请求快照、观察与 401 认证恢复；不把业务策略塞进纯协议客户端。 | 客户端 | `R-API-01`、`R-AUTH-01`、`R-CLIENT-03` | `crates/mptp_client/src/{pluggable_,policy}.rs`、`plugins/{manager_,cookies_,credentials_,attempt_}.rs` |
+| `C-CLIENT-03` | 操作重试分类与恢复：判断请求是否可重放，401 挑战有限重试、singleflight、预算/并发上限、取消传播；登录、非幂等请求与流不得自动重试，403 不重试。 | 客户端 | `R-API-01`、`R-CLIENT-03` | `crates/mptp_client/src/plugins/attempt_.rs`、`crates/rpc_core_v1/src/client/policy.rs`（`AttemptController`、`TrAttemptPolicy`）、#11/#12 状态 |
+| `C-CLIENT-04` | RPC typed 层与插件客户端接缝：`ClientProxy`/typed helper 使用插件客户端的 Cookie、凭据、尝试与预算策略，而不是只持有裸 `MptpClient` 或另分叉一套策略。 | 客户端/框架契约 | `R-API-04`、`R-CLIENT-01/03`、`R-MACRO-05` | `crates/rpc_core_v1/src/client/{proxy_,policy}.rs` 当前持有 `&MptpClient<C>`（步骤 3 核对 #12）；`mptp_client::PluggableMptpClient` |
 
-### 1.4 L2：流、消息日志与 MQ 抽象
+### 2.4 请求管线与服务端框架
 
-| ID | 能力（验收要点） | 类型 | 覆盖 R-* | 候选归属（待步骤 3 核对） |
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
 | --- | --- | --- | --- | --- |
-| `C-STREAM-01` | 每流方向有界 `StreamPipe`/ring：背压、取消、关闭、错误；SPSC 语义；一条流只承载一个 `Pull` 或 `Push`；不把共享有界队列/MPMC 当作广播结构 | 通用基础设施 | `R-STREAM-01/02/05`、`R-API-04` | 流/传输抽象（crate 待定；与 `buffex` ring 思路相关） |
-| `C-STREAM-02` | 流的所有权与登记：类型/所有者/取消状态；流结束、取消、连接断开、会话撤销时反登记并清理缓冲区/订阅 | 通用基础设施 | `R-STREAM-04`、`R-CONTROL-01` | `mptp_serving` + 控制面注册表 |
-| `C-STREAM-03` | 慢消费者隔离与策略：每订阅者独立游标/缓冲；慢订阅者不阻塞发布者/其他订阅者；等待/丢弃/断开/重同步策略可配置 | 通用基础设施 | `R-STREAM-03`、`R-LOG-04` | `C-LOG-01/02` + 策略配置 |
-| `C-LOG-01` | 通用 `TopicLog`/`MessageLog`：命名 topic、追加、`seq`/offset、范围读取、保留策略、订阅游标、通知/等待、取消/关闭；可插拔后端；不绑定 `Room*` 命名 | 通用基础设施 | `R-LOG-01/03/05` | 候选 `mptp_absmq` 或独立 log/topic 抽象；最终归属待定 |
-| `C-LOG-02` | 发布订阅解耦：多生产者向 topic 写、多个订阅者独立游标读取（每个订阅者都收到全部消息，不是竞争消费）；发布不直接调用订阅者；不共享同一条 MPTP 流 | 通用基础设施 | `R-LOG-02/03`、`R-API-04` | 同上 |
-| `C-LOG-03` | 实时/历史同源：接受消息写入日志存储，`View` 历史与 `Pull` 实时读同一日志；`seq` 唯一顺序；流关闭不回滚已接受消息 | 通用基础设施 | `R-LOG-03`、`R-API-05/06` | 同上 |
-| `C-MQ-01` | `mptp_absmq` 候选抽象：流/主题/分区/消息、生产者/消费者、offset/checkpoint、poll/seek/commit、背压、确认、取消；具体规范见 §3 | 通用基础设施规范 | `R-LOG-01/05`、`R-CONTROL-06/09` | 候选新 crate `mptp_absmq`（仅规范，不实现） |
-| `C-MQ-02` | MQ/后端适配器：内存、Iggy、Kafka 等后端满足 `mptp_absmq` 语义；协议层不暴露 broker 概念；分区/复制/consumer group 按需实现 | 通用适配器 | `R-LOG-05`、`R-CONTROL-09` | `mptp_absmq` 的具体绑定 crate（后续讨论） |
+| `C-ROUTE-01` | 路由匹配：路径模式 + 方法集合、分层前缀、根兜底、同路径多方法端点；路径存在但方法不允许返回 405，允许集合为同一路径所有端点方法集合的并集；路由装配后只读。 | 服务端 | `R-ROUTE-01`、`R-API-07` | `crates/mptp_serving/src/{router_,endpoint_,serve_handler_}.rs`（`RadixRouter`、`MatchOutcome::MethodNotAllowed`、`MethodSet`） |
+| `C-ROUTE-02` | 路由参数原始提取与 typed 解析：按参数名取字符串或经 `TrFromRouteParam` 解析为 Rust 类型，并保留缺失/解析失败的区别。 | 服务端 | `R-BIND-01`、`R-API-02` | `crates/mptp_serving/src/{route_params_,route_param_}.rs`（`RouteParams::get`/`get_typed`、`TrFromRouteParam`） |
+| `C-ROUTE-03` | **调用者感知的方法自省**：根据调用者身份/角色、已匹配资源、端点元数据与策略计算可用方法集合；供默认 `Head` 和权限诊断复用，且不能通过执行业务 handler 产生副作用。自省是否包含只读资源解析/资源级授权待设计评审。 | 服务端/目标 | `R-API-05`、`R-AUTH-02` | 目标能力；现有已知仅 `EndpointSet::allowed()`/405 `Allow` 的静态方法并集（`router_.rs`、`endpoint_.rs`）；默认 `Head` 无已知入口 |
+| `C-BIND-01` | 宏/controller 的路由参数强类型绑定：将 pattern 捕获值按 handler 参数类型解析、校验并注入，失败在进入 handler 前返回 400；保留手写 `get_typed` 逃生口。 | 服务端/宏 | `R-BIND-01`、`R-MACRO-03/04` | `rpc_svc_macro`（目标）、`mptp_serving` 的 `TrFromRouteParam`/`RouteParams` |
+| `C-BIND-02` | 非路径请求输入绑定：查询/分页、请求头与 Cookie 的提取与 typed 转换；历史 `View` 的载体由 T1.5 决定；缺失/重复/非法参数有确定状态。 | 服务端/目标 | `R-BIND-02`、`R-API-03`、`R-MACRO-03` | 目标能力；现有 `MptpContext::headers()`/Cookie 解析可手工读取，未发现声明式查询绑定（步骤 3 核对） |
+| `C-BIND-03` | 请求体与上传：定长/分块读取、元数据与二进制组合、内容类型/大小限制、流式上传；错误映射与无副作用保证。 | 服务端 | `R-BIND-03`、`R-API-02` | `mptp_smux` 请求体/分块读取、`mptp_serving` handler API、`mptp_wire::chunked`、`rpc_core_v1` codec |
+| `C-RESP-01` | 响应构造：状态、头（内容类型、`Set-Cookie`）、typed/无体回复；middleware/auth 的 pending response headers 在收尾时保留；`Head`/`Drop` 不写体。 | 服务端 | `R-RESP-01`、`R-API-01/02/05/07` | `mptp_serving` 的 `pending_headers_mut`、`ServingSession` 响应前缀、`Endpoint`/handler、`RpcError` 映射 |
+| `C-RESP-02` | 流式响应：先写回响应前缀，再逐项写 suffix；支持结束、半关闭、取消和中途错误；流开始后不再用普通状态改写错误。 | 服务端 | `R-RESP-02`、`R-STREAM-01/03`、`R-API-03` | `mptp_smux` 回复 suffix 写端、`ServingSession`/`ResponsePrefix`、`rpc_core_v1::stream` |
+| `C-AUTH-01` | 认证中间件/协议：从 Cookie/凭据提取并验证身份，读取 `RequireAuth` 等端点条件，在 handler 前短路并生成 401/403 与 `AuthChallenge`；支持 Cookie 签发/清除的接线。 | 服务端 | `R-AUTH-01`、`R-API-01/07` | `crates/mptp_serving/src/auth.rs`（`AuthMiddleware`、`RequireAuth`、`SyncVerifier`、`apply_challenge_`）；`crates/mptp_wire/src/auth.rs` |
+| `C-AUTH-02` | 身份与认证结果传递：验证后的身份/会话能进入 typed 请求状态，供下游中间件、Call dispatcher 与 controller handler 读取；不能要求业务手工重读 Cookie。 | 服务端/目标 | `R-CTX-01`、`R-API-05` | 目标能力；当前 `MptpContext::request_state` 泛型存在；`AuthMiddleware` 的 Allowed 分支未写入 `AuthIdentity`（`crates/mptp_serving/src/auth.rs`，步骤 3 复核） |
+| `C-AUTH-03` | 端点授权与资源授权分离：端点声明策略，资源加载/解析后按 `Caller + Operation + Resource` 判定；401/403 可区分；策略可扩展到会话、表情包、房间，并可供方法自省。 | 服务端 | `R-AUTH-02`、`R-API-02/05/07`、`R-PIPE-01` | 目标能力；现有 `RequireAuth`/scope 检查可覆盖端点条件，未发现通用资源授权服务入口（步骤 3 核对） |
+| `C-AUTH-04` | 流建立前认证与撤销级联：未认证不建立 suffix 流；流与会话/连接绑定；注销、过期、权限变化及时终止相关流；连接断开清理流/订阅。 | 服务端/目标 | `R-AUTH-03`、`R-STREAM-02`、`R-API-03/06` | 目标能力；`mptp_serving` 请求认证与 `mptp_smux` 流取消/断开可组合，但未发现统一的流/会话撤销接线（步骤 3 核对） |
+| `C-PIPE-01` | 洋葱中间件与端点元数据：固定顺序、前置短路、后置收尾；端点声明元数据/切面/策略标识；中间件与默认 Head 自省读取同一元数据；宏只声明关联，不实现策略。 | 服务端/框架契约 | `R-PIPE-01`、`R-AUTH-02`、`R-API-05`、`R-MACRO-05` | `mptp_serving` 的 `TrMiddleware`/`Pipeline`、`EndpointMetadata`、`Endpoint::with_metadata`、`RadixRouter::use_middleware`；切面/策略关联形式待定 |
+| `C-STATE-01` | 状态注入：请求级状态（每请求新建）、连接级状态（每连接共享）、跨连接共享服务（应用单例/共享句柄）可区分地进入 handler；明确只读/可变和生命周期，业务不需直接操作原始 `MptpContext`。 | 服务端 | `R-CTX-01`、`R-API-03/06`、`R-MACRO-02` | `mptp_serving`：`RadixRouter<C,S,R,B>`、`MptpContext::{state,request_state}`；Call service 当前拿不到 `MptpContext`，需核对注入方案 |
+| `C-STREAM-01` | 服务端流语义：每条 `Pull`/`Push` 有界、独立、可取消/关闭；慢订阅者不阻塞发布者或其他订阅者；同一连接多流互不阻塞；不把共享竞争队列当作广播。 | 服务端/流 | `R-STREAM-01`、`R-API-03` | `mptp_smux` 请求/回复 suffix 与 `ChannelRx`、`rpc_core_v1::stream`、`mptp_serving` handler；应用层广播策略不在框架核心 |
+| `C-STREAM-02` | 流生命周期：流结束/取消/连接断开/会话撤销时清理关联流、订阅与缓冲；普通请求 deadline 与长流空闲/寿命策略分开；可观察清理结果。 | 服务端/流 | `R-STREAM-02`、`R-API-03/06`、`R-AUTH-03` | `mptp_serving` 的请求取消源/`MptpContext`、`mptp_smux` 流关闭与连接生命周期；应用/注册表接线待核对 |
+| `C-ERROR-01` | 统一错误/状态边界：请求阶段的 400/401/403/404/405 与挑战；错误不产生副作用；请求超时、取消和 stream 阶段错误分开；流中途错误/结束表达按 T1.5 确认。 | 服务端/流 | `R-API-07`、`R-RESP-01/02`、`R-STREAM-03` | `mptp_serving` 错误钩子/`settle_reply_`、`RpcError`/`Status` 映射、`AuthMiddleware` 挑战短路 |
+| `C-HANDLER-01` | 手写端点逃生口：`TrEndpointHandler` 与宏/controller 端点混挂，可读写上下文、路由、头和流、控制无体收尾，并挂元数据；使用当前 bump/分配器约定。 | 服务端 | `R-MACRO-04`、`R-API-05` | `crates/mptp_serving/src/{handler_,context_,endpoint_}.rs`；`DESIGN_BLUEPRINT` 旧示例需按 `bump`/`bump_clone` 校正 |
+| `C-OBS-01` | 关键生命周期可观察：连接/会话、流建立/结束、认证/授权失败、消息接受/广播/丢弃、取消与清理事件；提供日志/指标/追踪扩展点且不泄漏凭据。 | 服务端/质量 | `R-OBS-01`、`R-API-06` | `mptp_serving` error hook/日志点、`mptp_smux`/`mptp_client` 诊断；模式为 P1 扩展 |
 
-### 1.5 L3/L4：服务端自组织、策略与适配
+### 2.5 RPC 类型层与流
 
-| ID | 能力（验收要点） | 类型 | 覆盖 R-* | 候选归属（待步骤 3 核对） |
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
 | --- | --- | --- | --- | --- |
-| `C-CONTROL-01` | `SessionRegistry`/`ConnectionRegistry`/`StreamRegistry`：`User → Session → Connection → Stream` 关联、建立/撤销/清理、流所有者查询 | 通用基础设施 | `R-CONTROL-01/04/07`、`R-AUTH-03` | 服务端自组织 crate/扩展（待定） |
-| `C-CONTROL-02` | `ResourceDirectory`/`TopicRegistry`：名字/标识 → 资源/topic 句柄的创建、查找、关闭；demo 的 `RoomDirectory` 为其特化 | 通用基础设施 | `R-CONTROL-02`、`R-API-02/09` | 服务端自组织 crate/扩展（待定） |
-| `C-CONTROL-03` | `LifecycleCoordinator`/`ParticipantTracker`：参与者/引用计数、关闭事件、资源生命周期；应用策略（最后参与者离开关闭 room）订阅并执行 | 通用基础设施 + 应用策略 | `R-CONTROL-03`、`R-API-09` | 服务端自组织 crate/扩展（待定） |
-| `C-CONTROL-04` | 控制事件/通知总线：会话撤销、资源关闭、流关闭、参与者变化等类型化事件；组件订阅/级联；可取消、有界、可清理 | 通用基础设施 | `R-CONTROL-04/07`、`R-AUTH-03` | 进程内 notify/控制面；跨进程可映射到 `mptp_absmq` |
-| `C-CONTROL-05` | 按身份聚合的配额/限流：连接数、流数、订阅数、消息速率/并发、租约释放；跨连接共享；认证先于按身份分区 | 通用基础设施（扩展） | `R-CONTROL-05`、`R-POLICY-03` | 服务端策略服务/中间件 |
-| `C-CONTROL-06` | 组件通信与装配契约：请求路径直接调用、数据路径发布订阅、控制路径事件；handler 不直接操作订阅者队列；通过接口/装配期组合 | 通用基础设施 | `R-CONTROL-06` | 框架架构/扩展点 |
-| `C-CONTROL-07` | 可观测性与健康：连接/会话/流/资源/消息/丢弃/关闭等生命周期事件；日志、指标、追踪、健康检查钩子 | 通用基础设施 | `R-CONTROL-08` | 服务端观测/中间件 |
-| `C-ADAPTER-01` | 会话/凭据/内容存储适配：session store、blob store 等接口；内存默认、外部存储可替换 | 通用适配器 | `R-CONTROL-09`、`R-API-03` | 适配 crate/应用层 |
-| `C-ADAPTER-02` | 传输适配：连接/多流对接到 MPTP 会话驱动（smux_v1、未来其他 transport） | 通用适配器 | `R-CONTRACT-01`、`R-STREAM-01/04` | `mptp_smux`/后续 transport |
-| `C-POLICY-01` | 中间件顺序/短路/授权分层：路由 → 认证 → 端点授权 → 资源解析/授权 → 限制/超时 → handler；错误收尾统一 | 通用框架 | `R-POLICY-01/04`、`R-AUTH-02/04` | 见 `C-PIPE-01`/`C-ROUTE-03` 的组合能力 |
+| `C-RPC-01` | DTO 编解码与类型 ID：denco `Decode`/`Encode`/`TrHasTypeId`、请求/回复体编码、`RpcDataTypeInfo`、协议端与运行时类型信息；协议端依赖边界。 | RPC 类型 | `R-API-02/04`、`R-CLIENT-01`、`R-MACRO-01/03` | `rpc_core_v1::{codec_,stream,messaging}`、`abs_rpc_serv`、`abs_denco`/`denco` |
+| `C-RPC-02` | 类型化 unary 客户端：`ClientProxy` 与 helper 的状态/头/体处理、类型头校验、无体回复、错误映射、取消；`Head`/`Drop` 不当作带体成功回复。 | RPC 类型/客户端 | `R-API-04/05`、`R-CLIENT-01`、`R-API-07` | `rpc_core_v1/src/client/{proxy_,typed_}.rs`：`call_endpoint_async`、`call_endpoint_typed_*`、`call_endpoint_no_body_async` |
+| `C-RPC-03` | 类型化 `Pull`/`Push` 客户端与对象边界：打开流、写槽/读 flux、`Just`/`Slot`、类型头校验、半关闭/取消/错误；并发流互不阻塞。 | RPC 类型/流 | `R-API-03`、`R-CLIENT-02`、`R-STREAM-01/02` | `rpc_core_v1/src/client/typed_.rs`（`open_pull_async`、`open_push_async`）、`rpc_core_v1/src/stream/`、`mptp_smux` suffix 流 |
+| `C-RPC-04` | 错误映射：状态码、响应头/体解码、传输/编解码/远端错误、取消/预算结果与 `RpcError` 变体的对应；用于客户端策略决定是否重试。 | RPC 类型 | `R-API-07`、`R-CLIENT-01/03` | `rpc_core_v1/src/messaging/error_.rs`、`rpc_core_v1/src/client/policy.rs`、`mptp_client/src/client_error_.rs` |
 
-> 能力清单中的“候选归属”仅用于后续对照；T1.4 不对现有 crate 是否已经具备这些能力下
-> 结论，也不要求它们都进入 mptp_rpc 核心。通用基础设施 vs 应用特化的边界见 T1.3 §1。
+### 2.6 宏与协议端代码生成
 
-## 2. L0–L4 的含义、实现阶段与 Rust 协作示例
-
-### 2.1 L0–L4 是什么：能力归属层，不是“现状/规划/远期”标签
-
-`L0`–`L4` 是**能力归属层**：说明一个能力解决的是协议/传输、请求接入、数据面、控制面还是
-适配问题。它与实现阶段是两个维度：
-
-- **现状线索**：当前 workspace 中已经能看到的代码/接口骨架（仍需步骤 3 逐项核对）；
-- **目标/规划**：T1.3/T1.4 或 `DESIGN_BLUEPRINT` 已提出、需要在后续实现/补齐的能力；
-- **远期/可选**：当前聊天室场景不要求，但应保留扩展点的能力（例如外部 MQ 适配器、
-  多节点协调）。
-
-下面的表回答“每一层大致处在什么阶段”。它不是步骤 3 的现状结论；具体到 `C-*` 能力项，
-状态仍需逐项核对。
-
-| 层 | 含义 | 当前线索（待步骤 3 核对） | 目标/规划（本研究报告重点） | 远期/可选 |
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
 | --- | --- | --- | --- | --- |
-| L0 协议与传输 | MPTP 线上的访问方法、前缀/体/suffix、状态/头、流驱动、连接绑定 | `abs_mptp` 的协议词汇/形状、`mptp_wire` 的线格式、`mptp_smux` 的会话驱动已有骨架 | 类型化流元信息与流关闭/错误语义的补齐；错误/取消边界统一 | 新传输适配器（QUIC 等）、更多线格式版本 |
-| L1 请求接入与策略 | 路由/端点、认证授权、资源解析/授权、中间件、限制/错误、业务 handler | `mptp_serving` 的 `Endpoint`/`RadixRouter`/`Pipeline`/`MptpContext` 等已有入口；`rpc_core_v1` 的 typed client/stream、`rpc_svc_macro` 源码存在（需核对 workspace 纳入/目标形状） | 强类型路由参数绑定、切面关联元数据、`PluggableMptpClient` 接入、资源授权扩展、流建立前认证与撤销 | 更丰富的方法级策略、缓存/压缩扩展等 |
-| L2 数据面与消息中介 | 流方向边缘背压、消息日志/topic、发布订阅/游标、历史、慢消费者 | workspace 有 ring/异步迭代/通道类基础（如 `buffex.rs`、`mpmc-chan`、`abs_async_iter` 等方向），但没有统一的 `StreamPipe`/`TopicLog`/`mptp_absmq` 框架抽象 | 通用 `StreamPipe`/有界 ring、`TopicLog`/`MessageLog`、独立游标、慢消费者策略、`mptp_absmq` 候选规范 | 外部 MQ 后端适配（Iggy/Kafka）、分区/consumer group、跨节点复制 |
-| L3 服务端自组织/控制面 | 跨连接的会话/连接/流/资源注册表、参与者与生命周期、控制事件、配额、观测 | 当前多由应用/demo 层维护（例如业务侧的 Hub/连接映射、每连接 service 状态）；通用框架级注册表/生命周期尚未作为基础设施存在（需步骤 3 核对） | `SessionRegistry`/`ConnectionRegistry`/`StreamRegistry`、`ResourceDirectory`/`TopicRegistry`、`LifecycleCoordinator`/`ParticipantTracker`、控制事件、按身份配额 | 多实例共享状态/分布式协调、外部控制总线 |
-| L4 存储与外部适配 | 把内部抽象接到具体存储、消息系统、传输 | 参考应用可使用内存存储；传输绑定由 `mptp_smux` 提供；外部 MQ/存储适配器尚未定义 | `TrMessageLogBackend`/`TrMq`、session/blob store、transport adapter 的通用接口 | Iggy/Kafka adapter、其他持久化/传输后端 |
+| `C-MACRO-01` | `Call` 协议端宏：`#[rpc(service, api)]`、方法规则、参数个数/借用白名单、请求枚举与位置结构体、marker/`TrRpcInterface`、方法表/服务信息、DTO/type-id 依赖。 | 框架契约 | `R-MACRO-01`、`R-API-04` | `crates/rpc_svc_macro`（当前不在 workspace，目标形状见 `DESIGN_BLUEPRINT`）；协议端 `TrRpcInterface`/`RpcDataTypeInfo`/`RpcServiceInfo` |
+| `C-MACRO-02` | `Call` 服务端宏：`#[rpc(impl_of)]` dispatcher 的解码/类型校验/调用/回复或错误、`install_into`、服务信息、共享所有权与每连接实例策略。 | 框架契约 | `R-MACRO-02`、`R-API-04`、`R-CTX-01` | `crates/rpc_svc_macro`（目标）；`mptp_serving` 的 `Endpoint`/`TrEndpointHandler`、`RpcServiceInfo`、`TrRpcInterface` |
+| `C-MACRO-03` | controller 宏：`#[rpc(interface)]` + 方法级访问方法/相对 pattern，生成 View/Post/Drop/Head/Pull 端点、无体 Head/Drop、Pull suffix 与安装函数；默认 `Head` 不要求每方法手写；Push 允许手写。 | 框架契约 | `R-MACRO-03`、`R-API-02/03/05` | `crates/rpc_svc_macro`（目标）；`mptp_serving` 的 `Endpoint`/`MethodSet`；`DESIGN_BLUEPRINT` 的 controller 目标 |
+| `C-MACRO-04` | controller 参数与响应生成：路由参数/查询/头/Cookie/请求体的声明式绑定，失败状态与 body/Head/Drop 限制；与手写 handler 的语义边界清楚。 | 框架契约 | `R-BIND-01/02/03`、`R-MACRO-03`、`R-API-05` | `crates/rpc_svc_macro`（目标）；`mptp_serving` 的 `TrFromRouteParam`/`RouteParams`/响应 API |
+| `C-MACRO-05` | 切面/策略关联声明：controller、service 或端点可声明与策略标识/元数据的关联，供中间件与默认 Head 自省读取；宏只声明，不实现认证/授权/重试/限流语义。 | 框架契约 | `R-PIPE-01`、`R-AUTH-02`、`R-API-05` | `rpc_svc_macro`（目标），`mptp_serving` 的 `EndpointMetadata`/`Endpoint::with_metadata`；具体语法待设计评审 |
+| `C-MACRO-06` | Call 客户端代理生成：marker 挂载、请求枚举构建、前缀/头/体、typed 回复与错误、取消；跨 crate 客户端可通过协议端类型/常量/生成入口使用。 | 框架契约 | `R-MACRO-05`、`R-API-04`、`R-CLIENT-01` | `rpc_svc_macro`（目标）、`rpc_core_v1::client::ClientProxy`/`call_endpoint_typed_with_headers_async` |
+| `C-MACRO-07` | 宏代码生成约束：所需 Rust 特性/denco/type-id 依赖、`no_std` 与 allocator 泛型、`mm_ptr::Shared` 优先、避免无条件 `std`/`Arc`/`Global` 假设。 | 契约/约束 | `R-MACRO-06`、`R-CONSTRAINT-01`、`R-MACRO-01/02` | `crates/rpc_svc_macro` 当前生成代码/历史记录、`DESIGN_BLUEPRINT` 能力边界、项目编码约定 |
 
-> 结论：**L0 不能理解为“已全部完成”，L2/L3 也不能理解为“远期才需要”；它们是能力**
-> **所属的职责层，具体状态要按 `C-*` 逐项核对。** 本报告的主要意图是让后续实现者知道
-> 一个能力应落在哪一层，以及它与上下层如何配合。
+### 2.7 横切约束、验证与应用层
 
-下文的 Rust 片段分为“现状形状”（尽量贴近当前公开 API，但省略泛型/分配器/错误处理的
-细节）与“目标形状”（候选 API，名称/签名不代表已实现或最终定稿）；除特别说明外，代码
-片段是设计示意，不应直接当作可编译代码。
+| ID | 能力（可核对要点） | 性质 | 覆盖 R-* | 步骤 3 候选位置与符号 |
+| --- | --- | --- | --- | --- |
+| `C-CONSTRAINT-01` | 公开异步 API 的可取消约定、取消传播、allocator/no_std 约束、共享所有权约定，以及取消/失败/关闭路径测试；避免只在 happy path 验证。 | 约束 | `R-CONSTRAINT-01`、`R-STREAM-02` | `abs_cancel::TrMayCancel`/`gen_may_cancel_future`、各 crate 的 allocator 泛型与 `Allocator` 用法、现有取消/关闭测试 |
+| `C-APP-01` | 最小聊天室/表情包/认证应用的组合验证：七种方法、多房间流、fan-out、历史、Cookie/挑战、上传下载与状态码；用于发现能力组合缺口。 | 应用验证（非框架内置能力） | `R-API-01`–`R-API-07` | 步骤 2 参考应用、`R-*` 覆盖表；不得把应用层业务实现当作框架缺口 |
 
-### 2.2 层间协作总流程（示意）
+## 3. 非核心/可选能力（不进入核心缺口矩阵）
 
-```text
-客户端 MPTP 请求
-  └─ L0：abs_mptp/mptp_wire/mptp_smux
-       访问方法 + 前缀/体/suffix；流方向/关闭/取消
-       └─ L1：RequestPipeline（mptp_serving + 宏/应用 handler）
-            路由(pattern+方法集) → 认证 → 端点授权 → 资源解析 → 资源授权 → 限制/超时 → handler
-            ├─ View/Post/Drop 等：读写资源并回复
-            └─ Pull/Push 流：
-                 ├─ L2 StreamPipe/ring：每方向的背压/取消/错误
-                 ├─ L2 TopicLog/Publisher/Subscriber：消息日志、游标、fan-out、历史
-                 └─ L3 registries：流/连接/会话所有权、撤销、清理、生命周期
-  L4：TopicLog/MQ backend、session/blob store、transport adapter（内存 / Iggy / Kafka / 其他）
-```
-
-Rust 实现中，层与层之间应通过**小型 trait/句柄**协作，而不是在 handler 里直接持有全局
-可变状态：
-
-- L1 handler 通过 `MptpContext` 取得请求/回复/路由参数/取消令牌，通过注入的服务取得
-  L3 目录/授权器、L2 topic/stream 句柄；
-- L2 的 `TopicLog`/`StreamPipe` 不依赖 L1 路由类型，也不依赖 L3 的具体实现；
-- L3 的注册表/协调器通过 L2/事件通知把变化传播给 L1/L2，但自身不处理业务语义；
-- L4 只实现 L2/L3 的接口，不泄漏具体 broker/存储类型到上层。
-
-### 2.3 L0 示例（现有形状）
-
-```rust
-// 示意：L0 是协议/传输层，现有项目通过 TrMptpClientBumpExt 提供方法糖。
-// 实际泛型约束/返回类型由 C: TrMptpClient 与 Bump 分配器决定，这里省略。
-use mptp_msging::TrMptpClientBumpExt;
-
-let response = client
-    .pull("rooms/42/events")
-    .send_async()
-    .may_cancel_with(cancel.child_token())
-    .await?;
-```
-
-说明：`.pull(location)` 构造的是 L0 的 `Pull` 请求；`send_async()` 返回可取消的异步操作，
-`.may_cancel_with(...)` 是 `TrMayCancel` 的显式取消入口；不调用它而直接 `.await` 也可以。
-`abs_mptp` 负责协议形状，`mptp_wire` 负责具体线格式，`mptp_smux` 负责把请求绑定到
-传输/channel 的会话驱动；这里不展示传输细节。
-
-### 2.4 L1 示例（路由、handler 与宏的目标形状）
-
-现有路由装配形状可用 `mptp_serving` 表达（泛型参数省略）：
-
-```rust
-type AppRouter = RadixRouter<AppConfig>;
-
-let router = AppRouter::new(root_handler, bump)
-    .use_middleware(AuthMiddleware::new(session_registry))
-    .bind_endpoint(
-        Endpoint::new("rooms/{room_id}/events", MethodSet::VIEW, Arc::new(RoomHistoryHandler))
-            .with_metadata(RequireLogin),
-    )?;
-```
-
-目标/规划中的 controller 形状（强类型路由参数、宏展开）示意：
-
-```rust
-use rpc_core_v1::preludes::*;
-use rpc_svc_macro::rpc;
-
-#[rpc(interface = "rooms")]
-impl RoomController {
-    /// View /rooms/{room_id}/events（分段历史）
-    #[rpc(view = "{room_id}/events")]
-    async fn history(&self, room_id: RoomId) -> Result<HistoryPage, RoomError> {
-        // L1 handler：只写业务；RoomId 由路由 pattern 强类型绑定
-        // 通过注入的 L3 目录取 topic，再读取历史
-    }
-
-    /// Pull /rooms/{room_id}/events（实时订阅）
-    #[rpc(pull = "{room_id}/events")]
-    fn events(&self, room_id: RoomId) -> impl TrAsyncIterator<Item = Message, Err = RoomError> {
-        // 目标形状：Pull handler 由宏/流基础设施接到 TopicLog 游标
-    }
-}
-```
-
-> 这段 controller 代码是**目标规格示意**，不代表当前 `rpc_svc_macro` 已支持全部形态
-> （例如 Push 宏流式支持、参数绑定细节仍需步骤 3/实现阶段核对）。
-
-handler 内部通过 L3/L2 句柄协作，而不是知道路由/中间件细节：
-
-```rust
-async fn handle_history<C, S, R, B>(
-    ctx: &mut MptpContext<'_, C, S, R, B>,
-    rooms: &ResourceDirectory,
-) -> Result<(), ApiError> {
-    // 目标：宏/框架按参数类型解析；手写路径下等价于 get_typed + 失败转 400。
-    let room_id: u64 = ctx
-        .route()
-        .get_typed::<u64>("room_id")
-        .ok_or(ApiError::BadRequest)?
-        .map_err(|_| ApiError::BadRequest)?;
-    let topic = rooms.lookup(&room_id)?;          // L3：目录查找
-    let page = topic.read_range(Offset::Last(50))?; // L2：同一 TopicLog 的历史读取
-    // 写入回复（省略具体 response helper）
-    let _ = page;
-    Ok(())
-}
-```
-
-### 2.5 L2 示例（`StreamPipe` 与 `TopicLog` 的目标 API）
-
-L2 的候选 API 应遵守项目的 `TrMayCancel` 风格；以下是**目标形状**（名称/泛型/生命周期
-不是最终 API，最终应与 `abs_cancel`、allocator、`no_std` 约定对齐）：
-
-```rust
-use abs_cancel::TrMayCancel;
-
-// 每条物理流方向的一个有界缓冲（Push 输入 / Pull 输出）
-pub trait TrStreamPipe {
-    type Item;
-    type Error;
-    type WriteAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<(), Self::Error>>
-    where
-        Self: 'f;
-    type ReadAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Option<Self::Item>, Self::Error>>
-    where
-        Self: 'f;
-
-    fn write_async<'f>(&'f self, item: Self::Item) -> Self::WriteAsync<'f>;
-    fn read_async<'f>(&'f self) -> Self::ReadAsync<'f>;
-}
-
-// 房间公共消息日志：命名 topic、追加、按游标读取；实现可以内存或外部 MQ。
-pub trait TrTopicLog {
-    type Record;
-    type Error;
-    type PublishAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Offset, Self::Error>>
-    where
-        Self: 'f;
-
-    fn publish_async<'f>(&'f self, record: Self::Record) -> Self::PublishAsync<'f>;
-    fn subscribe(&self, from: Offset) -> SubscriberCursor<Self::Record>;
-}
-```
-
-典型协作关系（`Push` 输入 → 房间 `TopicLog` → 各 `Pull` 订阅者）：
-
-```rust
-// 用户 Push 流：读自己的 StreamPipe，校验/接受后发布到 topic。
-while let Some(message) = push_pipe
-    .read_async()
-    .may_cancel_with(cancel.child_token())
-    .await?
-{
-    let record = validate_and_stamp(caller.clone(), message)?;
-    let _offset = room_topic
-        .publish_async(record)
-        .may_cancel_with(cancel.child_token())
-        .await?;
-}
-
-// Pull 订阅流：每个订阅者独立游标读取 TopicLog，再写自己的 StreamPipe。
-let mut cursor = room_topic.subscribe(Offset::Latest);
-while let Some(record) = cursor
-    .next_async()
-    .may_cancel_with(cancel.child_token())
-    .await?
-{
-    pull_pipe
-        .write_async(record)
-        .may_cancel_with(cancel.child_token())
-        .await?;
-}
-```
-
-> 关键点：`Push` 只写 `TopicLog`；`Pull` 只从 `TopicLog` 的独立游标读；两者不在同一条
-> 流上，发布者不直接调用订阅者，慢订阅者停在自身游标/`StreamPipe` 上。
-
-### 2.6 L3 示例（跨连接注册表、撤销级联与生命周期）
-
-L3 的候选 API 是服务器自组织服务，不是业务 handler。示意：
-
-```rust
-// 目标形状示意：注册表/事件通过共享服务注入到 L1 中间件与 L2 流建立逻辑中。
-let session = sessions
-    .authenticate_async(&cookie)
-    .may_cancel_with(cancel.child_token())
-    .await?;
-
-let stream = streams
-    .register_async(StreamKind::Pull, session.id(), conn.id())
-    .may_cancel_with(cancel.child_token())
-    .await?;
-
-// 会话删除/过期：SessionRegistry 发出 SessionRevoked；Connection/StreamRegistry 订阅并关闭
-sessions
-    .revoke_async(session.id())
-    .may_cancel_with(cancel.child_token())
-    .await?;
-
-// 连接断开：清理该连接所有流；若房间最后一个参与者离开，由 LifecycleCoordinator 关闭资源。
-let _ = stream;
-```
-
-同一进程内，这些通知可以走 L2 的进程内 channel/notify；若部署到多进程/多实例，可以
-让 `ControlEventBus` 的接口由 `mptp_absmq` 或共享协调服务实现，但业务/L1 代码不应因此
-改写。会话撤销属于安全相关路径，不能只依赖“最终到达”的外部 MQ 通知（详见 §4.2）。
-
-### 2.7 L4 示例（`mptp_absmq` 与可替换后端）
-
-`mptp_absmq` 是**接口规范**，不是某个具体 broker。候选生产者/消费者 trait 形状：
-
-```rust
-pub trait TrMqProducer {
-    type Error;
-    type Message;
-    type SendAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<SendReceipt, Self::Error>>
-    where
-        Self: 'f;
-
-    fn send_async<'f>(&'f self, topic: &'f TopicId, message: Self::Message) -> Self::SendAsync<'f>;
-}
-
-pub trait TrMqConsumer {
-    type Error;
-    type Item;
-    type PollAsync<'f>: TrMayCancel<'f, MayCancelOutput = Result<Option<Self::Item>, Self::Error>>
-    where
-        Self: 'f;
-
-    fn poll_async<'f>(&'f self) -> Self::PollAsync<'f>;
-}
-```
-
-应用/装配处只依赖接口，具体实现由 L4 决定：
-
-```rust
-// demo/单机：内存 TopicLog / 内存 MQ 实现；
-// 多实例/持久化：Iggy/Kafka 等适配器实现同一 mptp_absmq 接口。
-type AppMq = InMemoryMq;              // 或 IggyMqAdapter / KafkaMqAdapter
-let producer = app_mq.producer_async(&topic).await?;
-let receipt = producer
-    .send_async(&topic, record)
-    .may_cancel_with(cancel.child_token())
-    .await?;
-```
-
-### 2.8 对 Rust 编码的实现顺序建议（研究层面，不是排期）
-
-1. **先把 L0/L1 的现有边界钉死**：复用 `abs_mptp`/`mptp_wire`/`mptp_smux`/`mptp_serving`
-   的协议、路由、中间件、错误边界；新增能力通过小 trait/扩展接入，不重写已有层次。
-2. **实现 L2 的最小通用件**：先做有界 `StreamPipe`/ring 和单进程 `TopicLog`（带 seq/offset、
-   订阅游标、通知、保留、慢消费者策略），用 `R-*` 和 `C-*` 作为验收；外部 MQ 适配器后置。
-3. **再补 L3 控制面**：Session/Connection/Stream/Resource 目录、生命周期协调、控制事件、
-   按身份配额；让 L1 通过注入的服务使用这些能力，而不是在 handler 里写全局 map。
-4. **把 L4 作为可替换边界**：`mptp_absmq`/后端接口先定义最小语义（内存实现优先），
-   Iggy/Kafka 等作为后续适配器；协议层和业务层不依赖具体 broker。
-5. **每层用 `TrMayCancel` 统一异步取消/背压**：公开异步入口返回 `TrMayCancel` 操作，
-   测试取消路径、关闭路径和失败路径；不要只在 happy path 上测试。
-
-## 3. 候选 `mptp_absmq` 规范草案
-
-### 3.1 定位与边界
-
-`mptp_absmq` 是**服务器组件之间通信的抽象 MQ 规范候选**，不是 MPTP 外部协议的一部分：
-
-- 它表达 topic/log、生产者/消费者、offset/checkpoint、轮询/提交、背压/确认、取消等
-  “消息队列/流式日志”语义；
-- 它不规定 MPTP 客户端的访问方法/资源路径/状态码，也不要求客户端理解 broker 概念；
-- 它的实现可以是进程内内存日志、Iggy 适配器、Kafka 适配器或其他后端；具体绑定在后续
-  实现阶段选择；
-- 它是否成为一个实际 crate、进入 workspace 或拆分实现 crate，属于后续需要讨论/定稿的
-  架构决定（本报告只给规范草案）。
-
-### 3.2 借鉴 Apache Iggy 的概念
-
-Apache Iggy 是一个 Rust 实现的持久化消息流平台；其文档把消息存放在 append-only log 中，
-采用 `Stream → Topic → Partition → Segment` 层次，使用 offset 定位记录、消费者独立
-维护 offset，支持 consumer group、polling strategy、手动/自动/按读提交等
-（见 [Iggy concepts](https://iggy.apache.org/docs/introduction/concepts/)）。其 Rust
-高层 SDK 提供 `IggyProducer`/`IggyConsumer`，包含 batch/linger、direct/background 模式、
-`PollOptions`、`CommitPolicy`、确认结果与背压配置
-（见 [Iggy high-level SDK](https://iggy.apache.org/docs/sdk/rust/high-level-sdk/)、
-[Stream builder](https://iggy.apache.org/docs/sdk/rust/stream-builder/)）。
-
-下面把 Iggy 概念映射到 `mptp_absmq` 候选，同时标注当前聊天室场景是否需要：
-
-| Iggy 概念/功能 | `mptp_absmq` 候选对应 | 当前场景需要程度 | 说明 |
+| ID | 能力候选 | 关联 R-* | 处理边界 |
 | --- | --- | --- | --- |
-| Stream（命名空间） | 可选 `StreamId`/命名空间层 | 可选 | 当前可用单一命名空间；保留扩展以兼容 Iggy/Kafka 模型 |
-| Topic（逻辑事件流、retention） | `Topic`/`MqTopicId` + 保留策略 | 需要 | 对应通用 `TopicLog`/消息日志；room 只是应用映射 |
-| Partition（并行消费单位） | 可选 `PartitionId`/分区选择 | 当前非必需 | 先默认单分区；未来规模/并行消费时引入 |
-| Message/header/offset | `Message`/`Record` + `Offset` + headers/time/id | 需要核心字段 | offset 作为顺序/重放位置；id/headers 可扩展 |
-| Producer（send、batch、direct/background、backpressure） | `TrMqProducer` 的 send/send_batch + 选项/背压 | 核心 send/背压需要，batch/background 可选 | 直接发送语义与取消/确认要明确；background 作为可选策略 |
-| Consumer（poll/next/seek、poll strategy、prefetch） | `TrMqConsumer` 的 poll/next/seek + `PollOptions` | 需要 | 支持独立游标、按 offset/最新/继续；prefetch/有界缓冲 |
-| Commit/Checkpoint（manual/auto/on-read） | `TrMqConsumer` 的 commit/checkpoint | 需要（可先手动） | 手动提交是安全默认；自动/按读提交可作策略 |
-| Consumer group/rebalance | 可选 `TrMqConsumerGroup` | 当前非必需 | 聊天室每个订阅者是独立游标，不是 group 分摊；未来作为扩展 |
-| Admin（创建/删除/查询流/主题） | 可选 `TrMqAdmin` | 需要时提供 | 可由应用/服务启动时创建；不强制所有后端支持 |
-| 多传输（TCP/QUIC/HTTP/WebSocket） | 由具体实现/adapter 决定 | 协议层不关心 | `mptp_absmq` 不规定网络传输，运行时可内存实现 |
-| 认证/权限 | 由实现/部署层决定 | 不进入核心数据 trait | 内部组件通信可依赖进程内策略/部署隔离；外部 broker 再映射认证 |
-| Idempotent producer、复制/高可用 | 可选扩展，当前不做 | 非必需 | Iggy 的批量确认/idempotent/集群能力可作为未来后端特性 |
+| `C-OPTIONAL-01` | 按身份/端点/资源的限流、配额、并发/流数租约；跨连接共享计数与释放。 | `R-PERF-01` | P2 可选；最小聊天室不要求完整实现；可由应用或后续服务提供；不得抢占请求路径或把 MQ 当计数主存。 |
+| `C-OPTIONAL-02` | 跨实例协调、持久化日志、外部 MQ/日志后端适配；`mptp_absmq` 及 Iggy/Kafka 借鉴。 | `R-PLATFORM-01` | 只保留在可选附录；不属于核心或 P0；只有出现明确跨进程/持久化需求并评审后才进入计划。 |
 
-### 3.3 候选接口面（概念，不是最终 Rust API）
+## 4. `R-*` 到 `C-*` 覆盖索引
 
-候选 trait/类型族（名称待定）：
+> 供步骤 3 快速定位；表中只列主要能力，完整映射也见各能力行。
 
-- `TrMqAdmin` / `TrMqBroker`：`create_stream_async`、`create_topic_async`、
-  `list_topics_async`、`delete_topic_async` 等；或由应用装配时预创建，避免每个组件都持有
-  admin 能力。
-- `TrMqProducer`：`send_async`、`send_batch_async`；返回确认/offset（对端接受后的位置），
-  可按策略等待背压。
-- `TrMqConsumer`：`poll_async`/`next_async`、`seek_async`、`commit_async`；持有或返回
-  checkpoint/offset。
-- `TrMqMessage`/`TrMqRecord`：payload、headers、消息 id/时间戳；offset 由服务端/日志
-  分配。
-- 选项/策略：`TrMqProduceOptions`（batch、partition、超时/背压策略等）、
-  `TrMqPollOptions`（count/bytes、等待时间、polling strategy、commit policy）、
-  `TrMqCommitPolicy`（manual/auto/on-read 等）。
-- `TrMqError`：资源不存在、offset 越界、认证/权限、背压/超时、已关闭、已取消、后端错误等。
+| R-* | 主要 C-* |
+| --- | --- |
+| `R-API-01` | `C-PROTO-01/02`、`C-CLIENT-01/02/03`、`C-AUTH-01`、`C-RESP-01`、`C-APP-01` |
+| `R-API-02` | `C-PROTO-01/02`、`C-BIND-03`、`C-RESP-01`、`C-AUTH-03`、`C-RPC-01`、`C-APP-01` |
+| `R-API-03` | `C-PROTO-03`、`C-TRANSPORT-01/02`、`C-CLIENT-01/02`、`C-RPC-03`、`C-AUTH-04`、`C-STREAM-01/02`、`C-STATE-01`、`C-APP-01` |
+| `R-API-04` | `C-PROTO-01`、`C-RPC-01/02`、`C-CLIENT-04`、`C-MACRO-01/02/06`、`C-APP-01` |
+| `R-API-05` | `C-ROUTE-03`、`C-AUTH-02/03`、`C-PIPE-01`、`C-RESP-01`、`C-HANDLER-01`、`C-MACRO-05`、`C-APP-01` |
+| `R-API-06` | `C-TRANSPORT-02`、`C-STATE-01`、`C-AUTH-04`、`C-STREAM-02`、`C-OBS-01`、`C-APP-01` |
+| `R-API-07` | `C-PROTO-01/02`、`C-ROUTE-01`、`C-RESP-01/02`、`C-ERROR-01`、`C-RPC-04`、`C-APP-01` |
+| `R-AUTH-01` | `C-PROTO-02`、`C-AUTH-01`、`C-CLIENT-02/03` |
+| `R-AUTH-02` | `C-AUTH-03`、`C-PIPE-01`、`C-MACRO-05` |
+| `R-AUTH-03` | `C-AUTH-04`、`C-STREAM-02` |
+| `R-CTX-01` | `C-AUTH-02`、`C-STATE-01`、`C-MACRO-02` |
+| `R-BIND-01` | `C-ROUTE-02`、`C-BIND-01`、`C-MACRO-04` |
+| `R-BIND-02` | `C-BIND-02`、`C-MACRO-04` |
+| `R-BIND-03` | `C-BIND-03`、`C-RPC-01` |
+| `R-RESP-01` | `C-RESP-01` |
+| `R-RESP-02` | `C-RESP-02`、`C-ERROR-01` |
+| `R-ROUTE-01` | `C-PROTO-04`、`C-ROUTE-01` |
+| `R-PIPE-01` | `C-PIPE-01`、`C-MACRO-05` |
+| `R-STREAM-01` | `C-PROTO-03`、`C-TRANSPORT-01/02`、`C-CLIENT-01`、`C-RPC-03`、`C-STREAM-01` |
+| `R-STREAM-02` | `C-TRANSPORT-02`、`C-AUTH-04`、`C-STREAM-02`、`C-CONSTRAINT-01` |
+| `R-STREAM-03` | `C-RESP-02`、`C-ERROR-01` |
+| `R-CLIENT-01` | `C-CLIENT-01/04`、`C-RPC-02/04` |
+| `R-CLIENT-02` | `C-CLIENT-01`、`C-TRANSPORT-01`、`C-RPC-03` |
+| `R-CLIENT-03` | `C-PROTO-02`、`C-CLIENT-02/03/04`、`C-RPC-04` |
+| `R-MACRO-01` | `C-MACRO-01`、`C-RPC-01` |
+| `R-MACRO-02` | `C-MACRO-02`、`C-STATE-01` |
+| `R-MACRO-03` | `C-MACRO-03/04`、`C-BIND-01/02`、`C-RESP-02` |
+| `R-MACRO-04` | `C-HANDLER-01` |
+| `R-MACRO-05` | `C-MACRO-06`、`C-CLIENT-04` |
+| `R-MACRO-06` | `C-MACRO-07`、`C-CONSTRAINT-01` |
+| `R-CONSTRAINT-01` | `C-CONSTRAINT-01`、`C-MACRO-07` |
+| `R-OBS-01` | `C-OBS-01` |
+| `R-PERF-01` | `C-OPTIONAL-01` |
+| `R-PLATFORM-01` | `C-OPTIONAL-02` |
 
-**当前最小子集**（对应 T1.3 的当前场景）：
+## 5. 关于默认 `Head` 与自省的能力核对重点
 
-1. 命名 topic/log 的创建/打开（admin 可选）；
-2. 追加消息并得到 offset/seq；
-3. 按 offset/范围读取、独立消费者游标/checkpoint；
-4. 等待新消息/通知、取消、关闭；
-5. 有界缓冲/背压；
-6. 可替换后端（内存实现/外部适配）。
+用户已确认要提供 `Head` 默认实现，并让默认回复告知调用者按其角色/身份可采用的方法；
+具体线上格式与自省边界留待设计评审。T1.4 先把能力边界拆清：
 
-**可后置的能力**：partition、consumer group/rebalance、跨节点复制、压缩、批量后台模式、
-idempotent producer、外部传输。它们应在接口上可扩展，但不能成为当前最小实现的负担。
+1. **计算输入**：已匹配资源、注册的端点方法集合、端点元数据/策略、认证后的调用者身份/
+   角色；资源级策略是否参与，取决于只读资源解析能否在不产生副作用的前提下完成；
+2. **计算输出**：该调用者可用的方法集合；对不存在资源、未认证或无权查看的情况如何
+   映射为 404/401/403 及是否泄漏资源存在性，留待设计评审；
+3. **不执行的逻辑**：默认 `Head` 不执行业务 handler 的写路径；自省应复用授权策略而不是
+   复制一份权限判断；
+4. **承载能力**：`C-ROUTE-03`（计算）、`C-RESP-01`（头/状态/无体回复）、`C-PIPE-01`
+   （元数据与策略关联）、`C-AUTH-02`（身份传递）、`C-HANDLER-01`（必要时自定义回复）；
+5. **现状线索**：现有 405 `Allow` 仅基于路径静态方法并集，未发现“按调用者过滤”的
+   接口；默认 `Head` 不是普通业务 handler 自动附带的能力。以上均需步骤 3 复核，不在本
+   文件判定缺失。
 
-### 3.4 与 `TrMayCancel` 可取消异步范式的结合
+## 6. 与 T1.5、步骤 2/3 的衔接
 
-按项目现有异步约定（`abs_cancel::TrMayCancel`）：
+- T1.5 需要记录并在进入步骤 2 前确认：房间参与者/历史（`S-Q-12`）、历史分页载体
+  （`S-Q-13`）、管理员删除 session 的寻址（`S-Q-14`）、SSE 路线的 `Push` 对照方式、
+  `Call` 最小场景具体操作，以及 `Head` 默认回复格式/自省边界；未经用户确认不写成
+  最终设计；
+- 步骤 2 按 `R-*` 与 `C-*` 观察 ASP.NET Core 的实现；`C-APP-01` 用于组合验证，不能拿
+  ASP.NET Core 的组件名反推 MPTP 必须拥有同名组件；
+- 步骤 3 逐项给 `C-*` 标注“已支持/部分支持/缺失/不适用”，并附文件/符号/测试/issue
+  证据；`C-OPTIONAL-*` 不进入核心结论；`mptp_absmq` 单列为可选参考而不作为缺口；
+- 本文件不实现能力，也不修改 Rust/C# 代码。
 
-- 所有公开异步入口返回 `{Op}Async` 形式的操作类型，并实现 `TrMayCancel`；不要求调用者
-  传入取消令牌；
-- 调用者用 `.may_cancel_with(token)` 选择取消，直接 `.await` 也可以；
-- 取消必须传播到最底层的等待点（后端 poll/send/背压等待），不能只在外层 `select` 竞速
-  而忽略后端取消；取消错误应映射为本地 `Cancelled`/对应错误变体；
-- 消费者 poll 等待被取消时，游标/checkpoint 不得意外推进；commit 成功后才有进度更新；
-- 生产者 send 在取消时需要明确结果：可能尚未发送，也可能后端已经接受但调用方未收到确认
-  ——如果要支持安全重试，需要消息 id/幂等语义（可后置），否则调用方应把取消视为
-  “结果不确定/至多一次”并在接口/文档中写清；
-- 失败/取消/背压的等待必须可被取消；实现可使用 `gen_may_cancel_future` 及底层可取消原语
-  包装。
+## 7. 参考资料与附录
 
-> `TrMayCancel` 的 trait 形态与现有项目一致；具体签名、关联类型/生命周期和是否使用
-> `gen_may_cancel_future` 属于后续 API 设计。
+- [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)：
+  T1.3 正式需求；
+- [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)：总纲与
+  语义分层；
+- [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)：
+  可选 `mptp_absmq` 规范与通信代价参考；
+- [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)：
+  独立评审；
+- [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)：宏与框架目标规格；
+- `crates/mptp_serving/src/{auth,endpoint_,router_,context_,middleware_}.rs`：
+  服务端符号核对；`crates/rpc_core_v1/src/{client,stream}/`、`crates/mptp_client/src/`、
+  `crates/mptp_msging/src/`、`crates/mptp_smux/src/`：客户端/流符号核对。
 
-### 3.5 与 `no_std`/分配器约定
+## 8. 修订记录
 
-按项目编码约定，候选规范应优先考虑：
-
-- `no_std + alloc`，不绑定 `std` 运行时；
-- 容器/字符串/指针/Hash/Dictionary 使用支持 allocator 泛型的类型（参数名如 `A`，默认
-  `Global`）；
-- 共享所有权优先 `mm_ptr::Shared`，避免依赖 `Arc`；
-- 异步取消、背压等待与 `TrMayCancel` 组合；
-- 这些是“未来实现时应遵守”的约束；本规范暂不规定最终类型签名。
-
-### 3.6 与 T1.3 `R-*` 的关系
-
-`C-MQ-01/02` 主要覆盖 `R-LOG-01/05`、`R-CONTROL-06/09`，并可作为 `R-LOG-02/03/04` 的
-后端/抽象实现方式。它不直接替代：
-
-- `R-STREAM-01/02`：流的 ring/背压/取消等传输边缘设施；
-- `R-CONTROL-01`–`07`：身份、连接、流、资源目录、生命周期、配额等控制面（可以是进程内
-  服务，也可在跨进程时通过 MQ/共享存储配合）；
-- `R-AUTH-*`：认证/授权/挑战语义（MQ 不是认证机制）。
-
-## 4. 通信代价与设施选型
-
-### 4.1 通信层级与代价
-
-| 层级 | 设施 | 相对延迟/成本 | 序列化/复制 | 跨进程/持久化 | 解耦/历史/重放 | 背压 | 典型用途 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| T0 | 同一任务/进程内直接异步调用（trait 方法） | 最低（无网络/队列/序列化） | 无/借用或共享引用 | 否 | 无（调用者与接收者同步耦合） | 由调用者/被调者协作 | 请求管线、授权、资源解析、注册表查询、配额判定 |
-| T1 | 进程内有界 channel/ring/notify/watch（如 SPSC ring、oneshot、broadcast） | 低（内存拷贝/移动、唤醒） | 通常无跨进程序列化 | 否 | 有限（可能无历史） | 有（可配置容量） | 流边缘、订阅唤醒、控制事件、连接/流取消、进程内通知 |
-| T2 | 进程内 topic/log（append log + cursor + 通知；可用内存实现 `mptp_absmq` 语义） | 中（追加/索引/游标，无网络） | 内存共享/复制 | 否（除非持久化） | 有（seq/offset/range/retention） | 有（游标/缓冲策略） | 房间消息日志/广播/历史、单机 fan-out、可回放事件 |
-| T3 | 外部 MQ/broker（Iggy/Kafka 等通过 `mptp_absmq` 适配） | 高（序列化、网络、broker 调度/确认/offset） | 是 | 通常是（可跨进程/持久化） | 强（topic/offset/retention/consumer） | 由 broker/客户端选项决定 | 跨进程/多实例事件、持久日志、外部集成、规模化 |
-
-说明：通信“代价”不仅是延迟，还包括序列化/复制、持久性、运维、失败域、顺序/背压语义。
-T3 的代价换来的是**跨进程、持久化、解耦和可扩展性**，不应为所有内部调用支付。
-
-### 4.2 组件交互的选型矩阵
-
-| 组件交互/自组织动作 | 默认建议 | 理由 | 何时升级到 MQ（T3） |
+| 日期 | 基线 commit | 修订范围 | 状态 |
 | --- | --- | --- | --- |
-| 请求管线：路由 → 认证 → 端点授权 → 资源解析/授权 → 限制/超时 → handler | T0 直接调用 | 需要同一请求上下文、即时失败、严格顺序与身份一致性；用户请求延迟敏感 | 不应把同步请求路径整体异步 MQ 化；跨服务调用属于外部边界，另行设计 |
-| 资源/身份查找：`ResourceDirectory`、`SessionRegistry`、`ConnectionRegistry`、`StreamRegistry` 查询/更新 | T0 直接调用 + 共享状态/锁或 actor | 需要读取最新状态并做原子决策；MQ 是日志不是实时 key-value 状态 | 多实例共享状态时使用共享存储/一致性服务；跨节点事件可使用 MQ，但查询仍走共享状态服务 |
-| 单个流的读写/取消/背压：`StreamPipe`/ring、transport 边缘 | T1 进程内 ring/channel | 高频、低延迟、需要取消与背压；每条流是独立物理资源 | 无需跨进程 MQ；跨传输由 MPTP/transport 负责 |
-| 房间公共消息广播/历史：`TopicLog` + fan-out | T2 进程内 topic/log（可把 `mptp_absmq` 作为语义接口，用内存实现） | 需要顺序、独立游标、历史、慢订阅者隔离；单机内不需要网络开销 | 需要持久化/多实例/外部消费者时，用 T3 broker 实现同一 `mptp_absmq` 接口 |
-| 订阅者唤醒/通知（新消息、流关闭、取消） | T1 进程内 notify/watch/ring | 高频、轻量、需要立即唤醒；只需本地通知 | 跨进程时由 MQ 消费者或外部通知系统驱动；本地仍用轻量通知 |
-| 会话撤销/连接清理/房间自动关闭等控制事件（同进程） | T1 进程内控制事件/notify；必要时 T0 直接调用 | 需要确定性/及时性（安全相关：注销后立即终止流）；本地简单可靠 | 多实例部署时跨节点广播撤销/生命周期事件（可用 MQ 控制 topic 或共享协调服务）；需注意撤销延迟/安全语义 |
-| 配额/限流判定 | T0 进程内计数器/原子/租约；跨实例用共享原子存储/限流服务 | 决策必须同步、最新、低延迟；MQ 的最终一致性不适合作为计数主存 | 不把 MQ 当配额计数主存；可用 MQ 发布审计/限流事件 |
-| 历史查询（`View`） | T0/T2 直接读 topic log/store | 读操作需要即时结果；与实时流同源 | 若底层日志由外部 MQ 提供，使用其读取接口；否则本地存储即可 |
-| `Push` 用户输入 → 房间消息接受 | T0/T2 本地调用 `Publisher/TopicLog` | 需要快速接受/回执、顺序/背压、状态可见 | 当房间日志后端为外部 broker 时，由生产者通过 `mptp_absmq` send；仍需处理确认/失败/背压 |
-| 观测/审计/分析事件 | T0/T1 本地日志/指标；如需要外部收集用 T3 | 本地观测不能拖慢请求；外部聚合可异步 | 需要跨进程持久投递/分析时用 MQ topic；避免无条件把所有日志都经 MQ |
-| 创建/删除房间/主题等管理动作 | T0 进程内目录/管理服务（可选 T3 admin API） | 多为低频、管理操作，需一致结果 | 多实例/外部 broker 管理时通过 `mptp_absmq` admin/外部管理接口 |
-| 跨服务事件/集成/外部消费者 | T3 外部 MQ（Iggy/Kafka 等），经 `mptp_absmq` 适配 | 需要跨进程、持久、解耦与独立消费进度 | 默认本地方案不跨进程；一旦需要跨服务即应走抽象 MQ |
-
-### 4.3 推荐原则
-
-1. **同步请求路径不 MQ 化**：认证、授权、资源解析、handler 的主调用链使用 T0 直接调用；
-   把请求变成 MQ 事件会引入延迟、上下文丢失和错误语义复杂化。
-2. **进程内高频通知优先 channel/notify/ring**：流边缘、订阅唤醒、流取消、会话撤销的本地
-   级联使用 T1；它们需要低延迟/取消/背压。
-3. **有顺序/历史/多订阅者语义时，用 T2 topic log**：即使当前是单进程，也建议抽象为
-   `TopicLog`/`mptp_absmq` 语义，内存实现承担 T2 成本；不要在业务层维护多份队列。
-4. **跨进程/持久化需求才引入 T3 MQ**：`mptp_absmq` 是接口规范，不应在实现上强制所有组件
-   使用 Iggy/Kafka；仅当需要跨实例、持久化、外部消费者、独立消费进度时才绑定外部 broker。
-5. **不要用 MQ 做同步状态/配额主存**：MQ 的强项是日志/事件流；身份、会话、资源目录、
-   配额等需要最新一致状态，使用内存注册表/共享存储/一致性服务。跨节点时可用 MQ 广播
-   状态变更事件，但权威状态仍需明确。
-6. **安全相关撤销（注销/过期）优先确定性路径**：本地立即通过 T1 终止流；跨节点需要
-   共享会话/撤销广播时，要评估 MQ 延迟与最终一致性是否可接受，不能只依赖“异步事件”。
-7. **所有异步操作与取消/背压结合**：无论 T1/T2/T3，公开异步入口遵守 `TrMayCancel` 范式；
-   流/日志/MQ 的等待点都必须能传播取消。
-8. **通用抽象不放 demo 名称**：`RoomDirectory`/`RoomManager` 是应用特化；基础设施接口用
-   `ResourceDirectory`/`LifecycleCoordinator`/`TopicLog`/`mptp_absmq` 一类名称。
-
-## 5. 能力清单如何服务 T1.5 / 后续步骤
-
-- T1.5 应把本报告的 `C-*` 与 T1.3 的 `R-*` 作为开放问题整理输入，重点列出：
-  - `mptp_absmq` 是否成为独立 crate、是否需要实现/只做 trait 规范；
-  - `TopicLog` 的默认实现是进程内内存日志还是外部 MQ 适配；
-  - 慢消费者/保留/流错误/`Push` 回执等待确认策略；
-  - 认证/授权/限额是否进入通用服务端框架，还是留给应用/中间件；
-  - 多实例/跨进程的边界与部署假设（当前需求未要求，但能力清单需预留扩展点）。
-- 步骤 3 应逐项核对：`C-*` 在现有 `mptp_msging`/`mptp_serving`/`rpc_core_v1`/`rpc_svc_macro`
-  等中是否已有、部分具备或缺失；本报告不提前下结论。
-- 对于每个 `C-*`，步骤 3 建议记录：能力归属层、覆盖 R、现状证据、缺口、候选实现边界
-  （通用基础设施 / 应用特化 / 外部适配器）。
-
-## 6. 仍需确认的设计问题
-
-1. **`mptp_absmq` 的规范范围**：是否包含 Stream/Topic/Partition 层次，是否提供 Admin，
-   是否保留 consumer group/rebalance 接口；当前只建议把 partition/group 作为可选/后期。
-2. **`TrMayCancel` 与 MQ 语义细节**：send 取消后的确认/重试/幂等语义，poll 取消与 offset
-   的关系，commit 的取消/失败边界。
-3. **默认后端**：单机默认内存 `TopicLog` 是否实现 `mptp_absmq` 接口；外部 Iggy/Kafka
-   适配器是后续独立 crate 还是应用层。
-4. **通用基础设施的归属**：`TopicLog`/`ResourceDirectory`/`LifecycleCoordinator`/registries
-   是放在 `mptp_serving` 扩展、独立 crate，还是应用层；`mptp_absmq` 与它们的关系需要明确。
-5. **服务端自管理的验收范围**：配额/限流、可观测性、管理 API 是否属于框架核心需求，
-   还是后续扩展（本报告按 P1/候选标注，不代表最终排期）。
-6. **跨进程边界**：当前最小场景是单进程内存实现；多实例部署时的会话/撤销/消息/参与者
-   协调策略未确定，不能无意中把 MQ 作为唯一一致状态来源。
-
-## 7. 参考资料
-
-- [Apache Iggy — Concepts](https://iggy.apache.org/docs/introduction/concepts/)：
-  append-only log、Stream/Topic/Partition/Segment、offset、consumer group、polling；
-- [Apache Iggy — High-level SDK](https://iggy.apache.org/docs/sdk/rust/high-level-sdk/)：
-  producer/consumer、batch/linger、direct/background、backpressure、确认、poll/commit 策略；
-- [Apache Iggy — Stream Builder](https://iggy.apache.org/docs/sdk/rust/stream-builder/)：
-  producer/consumer 配置与默认值；
-- [Apache Iggy — Architecture](https://iggy.apache.org/docs/introduction/architecture/)：
-  服务端内部消息流、分片与内部通信的实现参照；
-- [Apache Kafka — Documentation: Log](https://kafka.apache.org/documentation/#log)；
-- [Apache Kafka — Documentation: Concepts](https://kafka.apache.org/documentation/#consumergroups)；
-- [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)、
-  [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)。
+| 2026-12-19 | `d639f72` | T1.4 初稿：从 `R-*` 推导能力项，加入 `mptp_absmq` 候选与通信代价 | 草案 v0.1 |
+| 2026-12-19 | `a969bdf` | 补充分层含义与 Rust 协作示例 | 草案 v0.2 |
+| 2026-12-19 | `105586f` | 按评审重塑：核心能力细化到符号粒度，`mptp_absmq` 外移到附录，纠正与真实 API 不符的示例，增加 `Head`/自省能力 | 草案 v0.3，待评审 |
