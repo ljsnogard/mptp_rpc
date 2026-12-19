@@ -1,6 +1,11 @@
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace AspNetCoreChat;
 
@@ -32,18 +37,94 @@ public static class ChatApp
             options.Limits.MaxRequestBodySize = 2 * 1024 * 1024;
         });
 
-        builder.Services.AddControllers();
+        builder.Services.AddControllers()
+            // 测试进程的入口程序集是 testhost 而不是 Web 项目；显式加入参考应用程序集，
+            // 保证控制器在测试宿主与 dotnet run 下都能被发现。
+            .AddApplicationPart(typeof(ChatApp).Assembly)
+            .ConfigureApiBehaviorOptions(options =>
+            {
+                options.InvalidModelStateResponseFactory = context =>
+                {
+                    var errors = context.ModelState
+                        .Where(pair => pair.Value is { Errors.Count: > 0 })
+                        .ToDictionary(
+                            pair => pair.Key,
+                            pair => pair.Value!.Errors
+                                .Select(error => string.IsNullOrWhiteSpace(error.ErrorMessage)
+                                    ? "invalid value"
+                                    : error.ErrorMessage)
+                                .ToArray());
+                    return new BadRequestObjectResult(new ApiError(
+                        "invalid_request",
+                        "One or more fields are invalid.",
+                        errors));
+                };
+            });
         builder.Services.AddSingleton<ChatMetrics>();
         builder.Services.AddSingleton<UserStore>();
         builder.Services.AddSingleton<EmoticonStore>();
         builder.Services.AddSingleton<SessionRegistry>();
         builder.Services.AddSingleton<RoomBroker>();
+        builder.Services.AddSingleton<IAuthorizationHandler, ResourceOwnerHandler>();
+        builder.Services.AddSingleton<IAuthorizationHandler, SessionDeleteHandler>();
         builder.Services.AddHostedService<SessionCleanupService>();
+
+        builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+            .AddCookie(options =>
+            {
+                options.Cookie.Name = "mptp.auth_token";
+                options.Cookie.HttpOnly = true;
+                options.Cookie.SameSite = SameSiteMode.Lax;
+                options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                options.Cookie.IsEssential = true;
+                options.SlidingExpiration = false;
+                options.ExpireTimeSpan = TimeSpan.FromHours(2);
+                options.Events.OnRedirectToLogin = context =>
+                {
+                    AuthChallenge.Write(context.Response, "login_required");
+                    return Task.CompletedTask;
+                };
+                options.Events.OnRedirectToAccessDenied = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    context.Response.Headers[AuthChallenge.HeaderName] =
+                        "{\"error\":\"forbidden\",\"realm\":\"aspnetcore-chat\"}";
+                    return Task.CompletedTask;
+                };
+                options.Events.OnValidatePrincipal = async context =>
+                {
+                    var sessions = context.HttpContext.RequestServices
+                        .GetRequiredService<SessionRegistry>();
+                    var sessionId = context.Principal?.GetSessionId();
+                    if (string.IsNullOrEmpty(sessionId)
+                        || !sessions.TryGetActive(sessionId, out _))
+                    {
+                        context.RejectPrincipal();
+                        context.HttpContext.RequestServices
+                            .GetRequiredService<ChatMetrics>()
+                            .Record(ChatEventTypes.SessionRejected, detail: "cookie_rejected");
+                        await context.HttpContext.SignOutAsync(
+                            CookieAuthenticationDefaults.AuthenticationScheme);
+                    }
+                };
+            });
+        builder.Services.AddAuthorization(options =>
+        {
+            options.AddPolicy(ChatPolicies.ResourceOwner, policy =>
+                policy.RequireAuthenticatedUser()
+                    .AddRequirements(new ResourceOwnerRequirement()));
+            options.AddPolicy(ChatPolicies.SessionDelete, policy =>
+                policy.RequireAuthenticatedUser()
+                    .AddRequirements(new SessionDeleteRequirement()));
+        });
 
         var app = builder.Build();
 
         app.UseDefaultFiles();
         app.UseStaticFiles();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
         app.MapControllers();
         app.MapGet("/health", () => Results.Json(new { status = "ok" }));
 
