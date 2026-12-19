@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace AspNetCoreChat.Tests;
@@ -249,6 +250,64 @@ public sealed class DomainStoreTests
             lease.Dispose();
         }
         Assert.Null(broker.FindRoom(room.RoomId));
+    }
+
+    /// <summary>
+    /// 测试最后参与者离开与新订阅并发的原子性。
+    /// - 目标：验证 Q-01 的“移除最后一名参与者后的原子判定；竞态中新流若已建立则取消关闭，否则新请求得到一致的 404”。
+    /// - 手段：每次迭代创建房间并订阅 alice，用屏障同时触发“取消第一个订阅”和“alice 再订阅”；重复 100 次。
+    /// - 判断：两个并发操作结束后，新订阅成功则房间仍在且参与者为 alice（去重后 1），再取消即可关闭；新订阅失败则房间必须已经不存在；不出现不一致状态。
+    /// </summary>
+    /// <remarks>
+    /// Tests the atomicity of the last participant leaving while a new subscription races in.
+    /// - Goal: verify Q-01's atomic decision after the last participant leaves (new stream established cancels close, otherwise a consistent 404).
+    /// - Means: for each iteration create a room and subscribe alice, then release a barrier that concurrently unsubscribes the first stream and resubscribes as alice; repeat 100 times.
+    /// - Verdict: after both operations, a successful resubscription means the room still exists with one deduped participant (alice) and can be closed by unsubscribing; a failed resubscription means the room must already be gone; no inconsistent state appears.
+    /// </remarks>
+    [Fact]
+    public async Task RoomBroker_LastLeaveAndNewSubscriptionRace_IsAtomic()
+    {
+        var options = Options.Create(new ChatOptions { RoomSubscriberBufferCapacity = 2 });
+        var users = new UserStore(options);
+        var alice = users.FindByUsername("alice")!;
+        var broker = new RoomBroker(
+            options,
+            new ChatMetrics(),
+            NullLogger<RoomBroker>.Instance,
+            users);
+
+        for (var i = 0; i < 100; i++)
+        {
+            var room = broker.CreateRoom($"race-{i}", null, alice.Id).Room!;
+            var first = broker.Subscribe(room.RoomId, alice.Id)!;
+            var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var subscribeTask = Task.Run(() =>
+            {
+                barrier.Task.GetAwaiter().GetResult();
+                return broker.Subscribe(room.RoomId, alice.Id);
+            });
+            var unsubscribeTask = Task.Run(() =>
+            {
+                barrier.Task.GetAwaiter().GetResult();
+                return broker.Unsubscribe(first);
+            });
+            barrier.SetResult();
+            await Task.WhenAll(subscribeTask, unsubscribeTask);
+
+            var second = await subscribeTask;
+            var roomAfter = broker.FindRoom(room.RoomId);
+            if (second is null)
+            {
+                Assert.Null(roomAfter);
+            }
+            else
+            {
+                Assert.NotNull(roomAfter);
+                Assert.Equal(1, roomAfter!.ParticipantCount);
+                Assert.True(broker.Unsubscribe(second));
+                Assert.Null(broker.FindRoom(room.RoomId));
+            }
+        }
     }
 
     /// <summary>

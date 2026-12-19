@@ -402,6 +402,9 @@ public sealed class ResourceTests
         var invalidRouteValue = await client.GetAsync("emoticons/not-a-number/content");
         Assert.Equal(HttpStatusCode.BadRequest, invalidRouteValue.StatusCode);
         Assert.Contains("invalid_request", await invalidRouteValue.Content.ReadAsStringAsync());
+        // 模型验证过滤器（Order=-2000）在普通顺序的自定义 ActionTraceFilter 之前短路，
+        // 因此模型绑定失败的 400 不会带 X-Chat-Action 头。
+        Assert.Equal(string.Empty, invalidRouteValue.Header("X-Chat-Action"));
 
         var create = await client.PostJsonAsync("rooms", new { name = "err-room" });
         Assert.Equal(HttpStatusCode.Created, create.StatusCode);

@@ -183,7 +183,7 @@ timeout 300 dotnet test
 
 `tests/AspNetCoreChat.Tests` 使用真实 Kestrel 端口（`--urls http://127.0.0.1:0`）与
 HttpClient / SignalR .NET 客户端 / ClientWebSocket / SSE 流读取器，不启动外部控制台客户端，
-也不使用 TestServer 进程内模拟。当前覆盖 27 个测试：
+也不使用 TestServer 进程内模拟。当前覆盖 29 个测试：
 
 - 真实端口启动与静态浏览器页；用户/房间/历史等内存存储；
 - Cookie 注册/登录/登出、401 挑战、403 角色策略、会话轮换、过期/伪造 Cookie、Q-03 会话删除；
@@ -192,6 +192,7 @@ HttpClient / SignalR .NET 客户端 / ClientWebSocket / SSE 流读取器，不�
 - 默认 Head 自省（匿名/用户/管理员方法集差异、无体、不触发 action）；
 - SignalR Pull/Push fan-out、回显、多房间、重复订阅、取消、连接清理、无效项终止、会话撤销中止；
 - SSE + WebSocket fan-out、多房间、重复订阅、取消/断开、无效项关闭、认证/不存在房间、会话撤销。
+- 管理员观测端点（计数/事件、403/401、不泄漏消息正文）与房间最后参与者/新订阅竞态。
 
 ## 已知限制与观察点
 
