@@ -17,6 +17,11 @@
 > - controller 的 `#[rpc(访问方法 = "<pattern>")]` 使用 `matchit_route` 路由模式
 >   （参数占位如 `{id}`，字面花括号按 `{{` / `}}` 转义），模式捕获的参数应强类型绑定到
 >   handler 参数。
+>
+> **默认 `Head` 与自省（2026-12-19 新需求，尚未实现/验证）**：框架目标是为资源提供默认
+> `Head`，按调用者身份/角色告知该资源可采用的访问方法，这要求服务端具备自省能力。
+> 具体线上格式、状态语义与自省边界仍待设计评审；步骤 2 的工作假设见 T1.5 Q-06/Q-07。
+> 该目标不存在于既有宏实现或本文件旧“能力边界”中，不能据此认为已经支持。
 
 ## 本文中涉及的几个角色
 
@@ -314,26 +319,34 @@ impl GoodsAdminController {
   逐项写后缀流。宏**不写响应类型头**（`Body_Type` / `Data_Type_Id`），因此需要类型化
   校验的 Pull 必须手写。
 - **Push**：宏目前不提供「读请求后缀 + 回复」的流式支持；有限 Push 用手写 handler。
-- **Head**：需要「读路径参数 + 自定义响应头 + 无体收尾」时用手写 handler。
+- **Head**：当前需要「读路径参数 + 自定义响应头 + 无体收尾」时可用手写 handler；
+  目标新增默认 `Head` 与调用者感知自省（见文件头 2026-12-19 新需求），具体形态待确认。
 - 手写端点与宏端点可以混挂在同一个 router 上：
 
 ```rust
-impl<C, S, R> TrEndpointHandler<C, S, R> for GoodsHeadHandler
+// 示意：省略导入与类型别名；实际按当前 mptp_serving API 编写。
+// 需要导入 bump_future_、HandlerFuture、TrEndpointHandler、TrConfig、
+// TrBumpListAlloc、AllocatorClone 等。
+impl<C, S, R, B> TrEndpointHandler<C, S, R, B> for GoodsHeadHandler
 where
-    C: TrConfig + 'static,
+    C: TrConfig<B> + 'static,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    fn handle<'a, 'f>(&'a self, ctx: &'a mut MptpContext<'f, C, S, R>) -> HandlerFuture<'a> {
-        let arena = ctx.arena();
-        box_future_(arena, async move {
-            let Some(Ok(id)) = ctx.route().get_typed::<u64>("id") else {
-                ctx.session_mut()
-                    .response(Status::BadRequest)
-                    .no_body_async()
-                    .await?;
-                return Ok(());
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+    ) -> HandlerFuture<'x, B>
+    where
+        'f: 'x,
+    {
+        let bump = ctx.bump_clone();
+        bump_future_(bump, async move {
+            let Some(Ok(_id)) = ctx.route().get_typed::<u64>("id") else {
+                ctx.response(Status::BadRequest).no_body_async().await?;
+                return Result::Ok(());
             };
             // 写自定义响应头，无体收尾
-            Ok(())
+            Result::Ok(())
         })
     }
 }
@@ -351,6 +364,10 @@ let router = router.bind_endpoint(
     .with_metadata(room_events_info()),
 )?;
 ```
+
+> 装配片段只示意形状，省略了分配器与泛型参数。当前 `Endpoint::new` 的 handler 是
+> `Arc<dyn TrEndpointHandler<..., B>, B>`，必须与 router 使用同一 bump（例如
+> `Arc::new_in(handler, bump.clone())`）；不能照抄无分配器的 `Arc::new`。
 
 - 类型化 Pull/Push 的元信息由协议端提供（`RpcDataTypeInfo`）；服务端中间件在 handler
   前校验请求头，客户端用同一份元信息写请求头并校验响应头。
@@ -468,8 +485,9 @@ let servlet = MptpServlet::<ServingCfg, _>::new(build_router_(ctx)?);
    生成代理；端点不挂 `RpcDataTypeInfo`（因此不参与类型头中间件）；代理生成在服务端
    模块，跨 crate 不可用（客户端用 `call_endpoint_async` + 协议路径常量）。路由模式的
    强类型参数绑定是目标需求（见 controller 章节），参数对应与失败语义待确认。
-5. **流**：宏 Pull 不写响应类型头，类型化 Pull 手写；Push 没有宏流式支持；HEAD 需要
-   读路径参数 / 自定义头时手写。
+5. **流**：宏 Pull 不写响应类型头，类型化 Pull 手写；Push 没有宏流式支持；当前需要
+   读路径参数 / 自定义头的 `Head` 仍需手写。目标框架的默认 `Head`/自省是 2026-12-19
+   新需求，尚未实现/验证，具体形态待确认。
 6. **客户端代理**：只有 Call 的 `ClientProxy` 与 controller 的 `{Self}Rpc`；没有
    Pull / Push 客户端代理。
 7. **路由**：没有运行期增删、没有 `TrRouter` / 撤销；同 pattern 同方法无冲突检测（先到

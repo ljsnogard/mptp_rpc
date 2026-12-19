@@ -67,8 +67,8 @@ RadixRouter::new(
   验证成功分支只调用 `next(ctx)`，没有把 `AuthIdentity` 写入请求状态**
   （`crates/mptp_serving/src/auth.rs`；步骤 3 复核）；
 - 手写 handler 使用 `MptpContext` 的当前 `bump`/`bump_clone` 与 `bump_future_` 风格，不再
-  使用旧的 `ctx.arena()`；`DESIGN_BLUEPRINT.md` 中的旧手写示例不得直接当作现有 API
-  基线（如本轮后仍未同步，步骤 3/文档整理时校正）；
+  使用旧的 `ctx.arena()`；`DESIGN_BLUEPRINT.md` 中的手写示例已按当前 API 校正
+  （2026-12-19），实际仍以当前源码为准；
 - 当前 405 的 `Allow` 来自静态路径上端点方法集合的并集；
   `EndpointSet::allowed()` 返回 `MethodSet`，不是“按调用者身份/资源策略计算出的方法集”
   （步骤 3 复核）。默认 `Head` 与调用者感知自省见 `C-ROUTE-03`、`C-RESP-01`。
@@ -121,7 +121,7 @@ RadixRouter::new(
 | `C-STREAM-01` | 服务端流语义：每条 `Pull`/`Push` 有界、独立、可取消/关闭；慢订阅者不阻塞发布者或其他订阅者；同一连接多流互不阻塞；不把共享竞争队列当作广播。T1.5 Q-08 的步骤 2 默认是有界缓冲满时断开该订阅者，策略可在步骤 3 调整。 | 服务端/流 | `R-STREAM-01`、`R-API-03`、T1.5 Q-08 | `mptp_smux` 请求/回复 suffix 与 `ChannelRx`、`rpc_core_v1::stream`、`mptp_serving` handler；应用层广播策略不在框架核心 |
 | `C-STREAM-02` | 流生命周期：流结束/取消/连接断开/会话撤销时清理关联流、订阅与缓冲；普通请求 deadline 与长流空闲/寿命策略分开；可观察清理结果。 | 服务端/流 | `R-STREAM-02`、`R-API-03/06`、`R-AUTH-03` | `mptp_serving` 的请求取消源/`MptpContext`、`mptp_smux` 流关闭与连接生命周期；应用/注册表接线待核对 |
 | `C-ERROR-01` | 统一错误/状态边界：请求阶段的 400/401/403/404/405 与挑战；错误不产生副作用；请求超时、取消和 stream 阶段错误分开；流中途错误/结束表达采用 T1.5 Q-08 的工作默认，最终语义待设计评审。 | 服务端/流 | `R-API-07`、`R-RESP-01/02`、`R-STREAM-03` | `mptp_serving` 错误钩子/`settle_reply_`、`RpcError`/`Status` 映射、`AuthMiddleware` 挑战短路 |
-| `C-HANDLER-01` | 手写端点逃生口：`TrEndpointHandler` 与宏/controller 端点混挂，可读写上下文、路由、头和流、控制无体收尾，并挂元数据；使用当前 bump/分配器约定。 | 服务端 | `R-MACRO-04`、`R-API-05` | `crates/mptp_serving/src/{handler_,context_,endpoint_}.rs`；`DESIGN_BLUEPRINT` 旧示例需按 `bump`/`bump_clone` 校正 |
+| `C-HANDLER-01` | 手写端点逃生口：`TrEndpointHandler` 与宏/controller 端点混挂，可读写上下文、路由、头和流、控制无体收尾，并挂元数据；使用当前 bump/分配器约定。 | 服务端 | `R-MACRO-04`、`R-API-05` | `crates/mptp_serving/src/{handler_,context_,endpoint_}.rs`；`DESIGN_BLUEPRINT` 手写示例已按 `bump`/`bump_clone` 校正（2026-12-19） |
 | `C-OBS-01` | 关键生命周期可观察：连接/会话、流建立/结束、认证/授权失败、消息接受/广播/丢弃、取消与清理事件；提供日志/指标/追踪扩展点且不泄漏凭据。 | 服务端/质量 | `R-OBS-01`、`R-API-06` | `mptp_serving` error hook/日志点、`mptp_smux`/`mptp_client` 诊断；模式为 P1 扩展 |
 
 ### 2.5 RPC 类型层与流
