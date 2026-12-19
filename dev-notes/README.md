@@ -136,6 +136,8 @@
   [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)、
   开工阅读摘要与探针清单
   [`rpc-framework-aspnetcore-startup-20261219-1815.md`](rpc-framework-aspnetcore-startup-20261219-1815.md)。
+  下一会话评审/后续交接见
+  [`rpc-framework-next-session-20261219-1900.md`](rpc-framework-next-session-20261219-1900.md)。
 - [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：
   **使用指南**（非设计决定）：从 `MptpClient::view` 的最小请求开始，逐层解释请求前缀、
   头表、请求/回复体、结构化 `Cookie` / `Set-Cookie` 的线上字节与对端反应，直到

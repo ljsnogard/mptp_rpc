@@ -5,6 +5,8 @@
 > 源码原理见 [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)，
 > 开工阅读摘要与探针清单见
 > [`rpc-framework-aspnetcore-startup-20261219-1815.md`](rpc-framework-aspnetcore-startup-20261219-1815.md)。
+> 下一会话评审/后续交接见
+> [`rpc-framework-next-session-20261219-1900.md`](rpc-framework-next-session-20261219-1900.md)。
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 上一步：[步骤 1 子计划：需求总结](rpc-framework-requirements-plan-20261219-0934.md)。
 > 下一步：[步骤 3 子计划：对比与缺口结论](rpc-framework-gap-plan-20261219-0936.md)。
