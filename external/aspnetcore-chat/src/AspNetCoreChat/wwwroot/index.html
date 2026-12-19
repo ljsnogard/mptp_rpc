@@ -4,13 +4,150 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AspNetCoreChat 参考应用</title>
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="styles.css" />
+  <script src="vendor/signalr.min.js"></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <main>
+  <header>
     <h1>AspNetCoreChat</h1>
-    <p>步骤 2 的 ASP.NET Core 参考应用正在搭建中。</p>
-    <p>完整演示页面会在 T2.6 提供；健康检查：<code>/health</code>。</p>
+    <p class="hint">
+      步骤 2 的 ASP.NET Core 参考应用：Cookie 认证、MVC 特性路由、SignalR、SSE 与最小 WebSocket Push。
+      它不是 MPTP 实现；用途是观察组件协作与生命周期。
+    </p>
+    <p>会话状态：<strong id="sessionStatus">检查中...</strong></p>
+  </header>
+
+  <main>
+    <section>
+      <h2>账号（Cookie 认证）</h2>
+      <div class="grid">
+        <form id="registerForm">
+          <h3>注册</h3>
+          <label>用户名 <input id="registerUsername" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]+" /></label>
+          <label>密码 <input id="registerPassword" type="password" autocomplete="new-password" required minlength="6" /></label>
+          <label>显示名 <input id="registerDisplayName" maxlength="50" /></label>
+          <button type="submit">注册（不自动登录）</button>
+        </form>
+        <form id="loginForm">
+          <h3>登录</h3>
+          <label>用户名 <input id="loginUsername" autocomplete="username" required /></label>
+          <label>密码 <input id="loginPassword" type="password" autocomplete="current-password" required /></label>
+          <button type="submit">登录</button>
+          <button id="logoutButton" type="button">登出</button>
+        </form>
+      </div>
+      <div class="row">
+        <button id="profileButton" type="button">Call 查询当前资料</button>
+        <span class="hint">匿名时此请求应返回 401 + X-Chat-Auth-Challenge。</span>
+      </div>
+      <pre id="profileOutput" class="output"></pre>
+    </section>
+
+    <section>
+      <h2>资源：房间与历史</h2>
+      <div class="row">
+        <button id="refreshRoomsButton" type="button">刷新房间</button>
+        <span id="selectedRoomLabel" class="hint">未选择房间</span>
+      </div>
+      <div id="roomsOutput" class="list"></div>
+      <form id="createRoomForm">
+        <label>名称 <input id="roomName" required maxlength="100" /></label>
+        <label>描述 <input id="roomDescription" maxlength="500" /></label>
+        <button type="submit">创建房间（需登录）</button>
+      </form>
+      <div class="row">
+        <label>当前房间 ID <input id="currentRoomId" type="number" min="1" value="1" /></label>
+      </div>
+      <form id="historyForm">
+        <h3>历史 View（请求头分页）</h3>
+        <label>Limit <input id="historyLimit" type="number" min="1" max="200" value="20" /></label>
+        <label>Order
+          <select id="historyOrder">
+            <option value="asc">asc</option>
+            <option value="desc">desc</option>
+          </select>
+        </label>
+        <label>After-Seq <input id="historyAfter" type="number" min="0" /></label>
+        <button type="submit">读取历史</button>
+        <span class="hint">头：Mptp-History-Limit / Mptp-History-Order / Mptp-History-After-Seq</span>
+      </form>
+      <pre id="historyOutput" class="output"></pre>
+    </section>
+
+    <section>
+      <h2>资源：表情包（匿名下载、登录上传）</h2>
+      <div class="row">
+        <button id="refreshEmoticonsButton" type="button">刷新表情包</button>
+      </div>
+      <div id="emoticonsOutput" class="list"></div>
+      <form id="uploadForm">
+        <label>名称 <input id="uploadName" required maxlength="100" /></label>
+        <label>文件 <input id="uploadFile" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required /></label>
+        <button type="submit">上传（需登录）</button>
+      </form>
+      <pre id="uploadOutput" class="output"></pre>
+    </section>
+
+    <section>
+      <h2>默认 Head 自省</h2>
+      <form id="headForm">
+        <label>资源路径 <input id="headPath" value="/emoticons/1" /></label>
+        <button type="submit">发送 HEAD</button>
+      </form>
+      <pre id="headOutput" class="output"></pre>
+    </section>
+
+    <section>
+      <h2>实时路线 A：SignalR（Pull 流 + 客户端到服务端 Push 流）</h2>
+      <div class="row">
+        <button id="signalrConnect" type="button">连接 Hub</button>
+        <button id="signalrDisconnect" type="button">断开 Hub</button>
+        <span id="signalrStatus" class="hint">未连接</span>
+      </div>
+      <div class="row">
+        <button id="signalrSubscribe" type="button">订阅当前房间（PullRoom）</button>
+        <button id="signalrRefreshSubs" type="button">清理已结束的视图</button>
+      </div>
+      <div id="signalrSubscriptions" class="list"></div>
+      <form id="signalrSendForm">
+        <label>消息 <input id="signalrSendText" required maxlength="4096" /></label>
+        <button type="submit">通过 PushRoom 发送</button>
+        <button id="signalrEndPush" type="button">结束当前房间发送流</button>
+      </form>
+      <div id="signalrPushStatus" class="list"></div>
+      <pre id="signalrLog" class="output tall"></pre>
+    </section>
+
+    <section>
+      <h2>实时路线 B：SSE 订阅 + 最小 WebSocket Push 对照</h2>
+      <div class="row">
+        <button id="sseSubscribe" type="button">SSE 订阅当前房间</button>
+        <button id="sseRefresh" type="button">清理已结束的订阅</button>
+      </div>
+      <div id="sseSubscriptions" class="list"></div>
+      <div class="row">
+        <button id="wsConnect" type="button">连接 WebSocket Push</button>
+        <button id="wsClose" type="button">关闭 WebSocket Push</button>
+        <span id="wsStatus" class="hint">未连接</span>
+      </div>
+      <div id="wsEntries" class="list"></div>
+      <form id="wsSendForm">
+        <label>消息 <input id="wsSendText" required maxlength="4096" /></label>
+        <button type="submit">通过 WebSocket 发送</button>
+      </form>
+      <pre id="sseLog" class="output tall"></pre>
+      <pre id="wsLog" class="output tall"></pre>
+    </section>
   </main>
+
+  <footer>
+    <p class="hint">
+      演示账号（启动时写入）：<code>alice / alice123</code>（普通用户）、
+      <code>bob / bob123</code>（普通用户）、<code>admin / admin123</code>（管理员）。
+      会话 Cookie 名为 <code>mptp.auth_token</code>，HttpOnly。
+    </p>
+  </footer>
 </body>
 </html>
