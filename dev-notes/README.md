@@ -105,8 +105,9 @@
   与 ASP.NET Core 服务端，实时部分同时实现 SignalR 与 SSE，认证只用 Cookie，参考应用
   入库到 `external/`，研究不创建 issue、不设时间盒，每一步按评审意见迭代并小批量提交。
   步骤 1 的 T1.1/T1.2 初稿见 `rpc-framework-requirements-20261219-1006.md`（T1.3 的 `R-*` 清单见
-  `rpc-framework-requirements-r-20261219-1248.md`；T1.4–T1.5 待后续补充）。
-  需求重复模式与组件组合的独立建模报告见 `rpc-framework-pattern-model-20261219-1215.md`。
+  `rpc-framework-requirements-r-20261219-1248.md`；T1.5 待后续补充）。
+  需求重复模式与组件组合的独立建模报告见 `rpc-framework-pattern-model-20261219-1215.md`；
+  T1.4 能力清单与 `mptp_absmq`/通信选型见 `rpc-framework-capabilities-20261219-1315.md`。
 - [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：
   **使用指南**（非设计决定）：从 `MptpClient::view` 的最小请求开始，逐层解释请求前缀、
   头表、请求/回复体、结构化 `Cookie` / `Set-Cookie` 的线上字节与对端反应，直到

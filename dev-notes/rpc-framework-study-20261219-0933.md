@@ -255,6 +255,6 @@ issue、不设时间盒）不再重复提问：
 | 项目 | 状态 |
 | --- | --- |
 | 总纲 | 草案 v0.2，等待讨论 |
-| 步骤 1 需求总结 | T1.1/T1.2/T1.3 完成，T1.4–T1.5 待做；R-* 清单见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md) |
+| 步骤 1 需求总结 | T1.1/T1.2/T1.3/T1.4 完成，T1.5 待做；R-* 清单见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md) |
 | 步骤 2 ASP.NET Core 参考应用 | 未开始；子计划已建 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |

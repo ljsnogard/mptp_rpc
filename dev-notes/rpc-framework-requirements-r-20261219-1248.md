@@ -11,6 +11,8 @@
 >   （重复模式、分层组件模型、消息日志/服务端自组织分析）；
 > - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)。
 > - 基线：`mptp_rpc` commit `649c3e7`。
+> - T1.4 能力清单见
+>   [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)。
 >
 > 说明：
 > - 本文把 T1.2 的**直接聊天室需求**、`DESIGN_BLUEPRINT` 的**框架契约需求**，以及模式报告

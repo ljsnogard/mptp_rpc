@@ -1,8 +1,8 @@
 # RPC 框架需求总结（步骤 1 产出）
 
-> 状态：**草案 v0.5（2026-12-19，未定稿）**；当前完成 **T1.1（`DESIGN_BLUEPRINT`
-> 需求线索）**、**T1.2（聊天室应用场景细化）** 与 **T1.3（正式需求清单）**，
-> T1.4–T1.5 待后续补充。
+> 状态：**草案 v0.6（2026-12-19，未定稿）**；当前完成 **T1.1（`DESIGN_BLUEPRINT`
+> 需求线索）**、**T1.2（聊天室应用场景细化）**、**T1.3（正式需求清单）** 与
+> **T1.4（能力清单与通信设施选型）**，T1.5 待后续补充。
 >
 > v0.2 按用户评审意见修订：补充宏的“切面关联能力”需求线索；客户端实际载体改为
 > `PluggableMptpClient`（`MptpClient` 只是纯协议实现）；共享所有权优先 `mm_ptr::Shared`
@@ -22,10 +22,13 @@
 > [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，
 > 已合并 `B-*`、T1.2 场景需求及模式报告中的服务端自组织/基础设施隐含需求。
 >
+> v0.6（2026-12-19）：完成 T1.4；能力清单与 `mptp_absmq`/通信代价选型见
+> [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)。
+>
 > 上位计划：[步骤 1 子计划](rpc-framework-requirements-plan-20261219-0934.md)、
 > [研究总纲](rpc-framework-study-20261219-0933.md)。
 >
-> 基线：`mptp_rpc` commit `649c3e7`；需求来源
+> 基线：`mptp_rpc` commit `d639f72`；需求来源
 > [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（2026-12-19 措辞修订）。
 > 本文的 `B-*` 从 `DESIGN_BLUEPRINT` 提取，用户评审澄清项已合入 BLUEPRINT 2026-12-19
 > 修订；T1.3 已把 `B-*`、聊天室场景需求（§3）及模式报告的隐含需求合并为 `R-*`。本文不评估
@@ -612,14 +615,15 @@ chat session 的权限；管理员如何创建/授权不在最小场景细节内
 协议架构建模与组件组合参考报告见
 [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
 （独立报告）；T1.3 正式需求清单见
-[`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)。
+[`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)；
+T1.4 能力清单与 `mptp_absmq`/通信选型见
+[`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)（独立报告）。
 
-1. 请用户评审 T1.3 的 `R-*` 清单及其分层、来源追踪和 `B-BOUND-*` 处理结论。
-2. 下一步 T1.4 将根据 `R-*` 推导框架能力清单，按 L0–L4 区分通用基础设施与 demo 特化，
-   核对现有 `mptp_msging`/`mptp_serving`/`rpc_core_v1` 能力，并记录待决问题；
-   T1.5 整理开放问题。
-3. 仍待用户确认的场景问题（`S-Q-06`、`S-Q-12`–`S-Q-17`）应在 T1.4/后续能力评估中保持
-   显式记录，不提前固化为设计决定。
+1. 请用户评审 T1.4 的能力清单、候选 `mptp_absmq` 规范与通信代价选型。
+2. 下一步 T1.5 将整理开放问题，并为步骤 2/3 准备对照清单；T1.4 的能力项 `C-*` 与
+   `R-*` 的映射将作为现状核对/缺口分析的输入。
+3. 仍待用户确认的场景问题（`S-Q-06`、`S-Q-12`–`S-Q-17`）及 T1.4 的 `mptp_absmq`/后端
+   归属等设计问题，应在 T1.5/后续能力评估中保持显式记录，不提前固化为设计决定。
 
 ## 9. 执行记录
 
@@ -630,3 +634,4 @@ chat session 的权限；管理员如何创建/授权不在最小场景细节内
 | 2026-12-19 | `eb81903` | 新增 T1.2 聊天室应用场景细化（`S-*`/`S-Q-*`）；同步 BLUEPRINT 2026-12-19 修订 | 本文件 | 草案 v0.3，待评审 |
 | 2026-12-19 | `396b7a3` | 按用户评审修订 T1.2：session Drop 权限、公共 Pull/个人 Push 分流、房间生命周期、历史 View、ring 背压、状态码 400 | 本文件 | 草案 v0.4，待评审 |
 | 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、T1.2 场景需求及模式报告的隐含服务端自组织需求，形成 `R-*` 清单 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `d639f72` | T1.4：从 `R-*` 推导能力清单（`C-*`），提出 `mptp_absmq` 候选规范与 MQ/进程内 channel 选型 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.1，待评审 |
