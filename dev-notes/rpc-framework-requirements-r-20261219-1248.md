@@ -7,7 +7,7 @@
 > 本次重构依据：
 > - 用户 2026-12-19 确认的决定（`mptp_absmq` 附录化、增加 `Call`/`Head` 最小场景、
 >   `Head` 默认实现与自省、暂不建 issue）；
-> - [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)；
+> - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)；
 > - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) 的语义分层
 >   与核心范围；
 > - [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)

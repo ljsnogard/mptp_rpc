@@ -7,7 +7,7 @@
 > - [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
 >   （T1.3 v0.2）；
 > - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) 的语义分层；
-> - [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)
+> - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)
 >   与 [`rpc-framework-next-session-20261219-1450.md`](rpc-framework-next-session-20261219-1450.md)；
 > - 用户 2026-12-19 确认的决定（`mptp_absmq` 附录化、`Call`/`Head` 最小场景与默认
 >   `Head` 自省、暂不创建 issue）。
@@ -242,7 +242,7 @@ T1.5 Q-06/Q-07 又确认了步骤 2 的工作默认：回复用**专用结构化
   语义分层；
 - [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)：
   可选 `mptp_absmq` 规范与通信代价参考；
-- [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)：
+- [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)：
   独立评审；
 - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)：宏与框架目标规格；
 - `crates/mptp_serving/src/{auth,endpoint_,router_,context_,middleware_}.rs`：

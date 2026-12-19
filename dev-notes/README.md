@@ -104,7 +104,8 @@
   框架；当前均为未定稿计划，待讨论修正后按步骤执行。已明确：参考应用采用浏览器客户端
   与 ASP.NET Core 服务端，实时部分同时实现 SignalR 与 SSE，认证只用 Cookie，参考应用
   入库到 `external/`，研究不创建 issue、不设时间盒，每一步按评审意见迭代并小批量提交。
-  **当前状态：步骤 1 的 T1.1–T1.5 主文档完成，待用户最终确认收口；步骤 2/3 未开始。**
+  **当前状态：再评审已判定步骤 1 达到收口标准，轻量同步瑕疵已修复；待用户最终确认
+  收口，步骤 2/3 未开始。**
   步骤 1 产出：
   [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
   （T1.1/T1.2 需求与场景）、
@@ -118,8 +119,12 @@
   [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)；
   `mptp_absmq` 仅作为可选框架间协作附录
   [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
-  不进入核心/P0。独立评审报告见
-  [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)；
+  不进入核心/P0。前序独立评审（已归档）见
+  [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)；
+  最新再评审见
+  [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)，
+  配套愿景与价值评估见
+  [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)；
   本轮交接提示词见
   [`rpc-framework-next-session-20261219-1450.md`](rpc-framework-next-session-20261219-1450.md)。
 - [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：

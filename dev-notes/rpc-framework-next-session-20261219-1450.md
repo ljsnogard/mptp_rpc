@@ -13,7 +13,7 @@
 
 ## 1. 必读材料（按顺序）
 
-1. [`rpc-framework-study-review-20261219-1431.md`](rpc-framework-study-review-20261219-1431.md)：
+1. [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)：
    用户提供的独立评审报告（本次修正的直接输入）；
 2. [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)：研究总纲；
 3. [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)：

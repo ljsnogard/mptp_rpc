@@ -359,7 +359,7 @@ let router = router.bind_endpoint(
     Endpoint::new(
         "im/v1/room/events/{room_id}",
         MethodSet::PULL,
-        Arc::new(room_events_handler),
+        Arc::new_in(room_events_handler, bump.clone()), // bump：与该 router 相同的 B 分配器
     )
     .with_metadata(room_events_info()),
 )?;
@@ -383,15 +383,26 @@ let router = router.bind_endpoint(
 
 ```rust
 use abs_mm::CoreAlloc;
+use bumplist_alloc::TrBumpListAlloc;
+use core::alloc::AllocatorClone;
 use mm_ptr::Shared;
+use mptp_serving::TrEndpointHandler;
+use mptp_smux::serving::config::TrConfig;
 use std::sync::Arc;
 
-type ImRouter = RadixRouter<ServingCfg>;
-
-fn build_router_(ctx: Shared<ConnCtx>) -> anyhow::Result<ImRouter> {
+fn build_router_<C, B>(
+    ctx: Shared<ConnCtx>,
+    bump: B,
+) -> anyhow::Result<RadixRouter<C, (), (), B>>
+where
+    C: TrConfig<B> + 'static,
+    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
     // 顶层 router：以自己为根，根 handler 是绝对兜底。
-    // 根 handler 仍按 RadixRouter 当前 API 使用 Arc；service/controller 实例按约定使用 Shared。
-    let router = ImRouter::new(Arc::new(FallbackHandler));
+    // 根 handler 与端点 handler 都必须使用与该 router 相同的 B 分配器。
+    let root: Arc<dyn TrEndpointHandler<C, (), (), B>, B> =
+        Arc::new_in(FallbackHandler, bump.clone());
+    let router = RadixRouter::<C, (), (), B>::new(root);
     let router = router.use_middleware(TypeCheckMiddleware);
 
     let session = Shared::new(SessionServiceImpl::new_(ctx.clone()), CoreAlloc);
@@ -404,13 +415,14 @@ fn build_router_(ctx: Shared<ConnCtx>) -> anyhow::Result<ImRouter> {
         .bind_endpoint(Endpoint::new(
             K_ROOM_HEAD_PATTERN,
             MethodSet::HEAD,
-            Arc::new(RoomHeadHandler::new_(ctx.hub().clone())),
+            Arc::new_in(RoomHeadHandler::new_(ctx.hub().clone()), bump.clone()),
         ))?;
 
     Ok(router)
 }
 
-let servlet = MptpServlet::<ServingCfg, _>::new(build_router_(ctx)?);
+let router = build_router_::<ServingCfg, _>(ctx, bump)?;
+let servlet = MptpServlet::<ServingCfg, _>::new(router);
 ```
 
 要点：

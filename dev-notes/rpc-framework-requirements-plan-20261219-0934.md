@@ -1,6 +1,6 @@
 # 步骤 1 子计划：需求总结（DESIGN_BLUEPRINT + 聊天室应用）
 
-> 状态：**草案 v0.3（2026-12-19，步骤 1 主文档完成、待用户最终确认收口）**。
+> 状态：**草案 v0.4（2026-12-19，再评审判定达到收口标准、轻量同步已完成、待用户最终确认）**。
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 下一步：[步骤 2 子计划：ASP.NET Core 参考应用](rpc-framework-aspnetcore-plan-20261219-0935.md)。
 > 当前产出：[`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)、
@@ -10,6 +10,10 @@
 > （T1.1/T1.2 需求与场景、T1.3 R-*、T1.4 C-*、T1.5 已确认的步骤 2 工作默认）；
 > 另见模式报告与可选附录
 > [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
+> 最新再评审见
+> [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)
+> （判定达到收口标准），配套愿景评估见
+> [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)。
 >
 > 本阶段只做需求梳理与文档产出，不写 Rust/C# 实现代码，也不定稿框架设计。
 > “同步/异步交流”的术语以总纲 §1.3 为准（同步 = Push/Pull 实时流；异步 = View/Post
@@ -38,7 +42,7 @@
   - [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)
   - [`mptp-serving-framework-20261112-1845.md`](mptp-serving-framework-20261112-1845.md)
   - [`rpc-svc-macro-call-20261115-1120.md`](rpc-svc-macro-call-20261115-1120.md)
-  - [`rpc-session-cookie-proposal-20261116-0843.md`](rpc-session-cookie-proposal-20261116-0843.md)
+  - [`archived/rpc-session-cookie-proposal-20261116-0843.md`](archived/rpc-session-cookie-proposal-20261116-0843.md)
 - 当前的 crate 实现状态，尤其是 `mptp_msging`、`mptp_serving` 与 `rpc_core_v1`；#12
   的迁移状态记录为背景，而不是本阶段的缺口结论。`rpc_svc_macro` 将在完整参考结论后
   重写，本阶段只从 `DESIGN_BLUEPRINT` 理解期望的宏使用者形状，不把其当前实现当作设计
@@ -190,3 +194,5 @@
 | 2026-12-19 | `fe0341c` | 用户确认 T1.5 Q-01–Q-08 并同步 R/C 工作假设 | 三份主文档 | 工作假设已确认 |
 | 2026-12-19 | `08a50e8` | 任务 E：同步 T1.1/T1.2 的 Call/Head 场景与确认结果 | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.7 |
 | 2026-12-19 | `08a50e8` | 任务 E：同步总纲、子计划与 README 的链接/状态/基线 | 本文件及导航文档 | 步骤 1 主文档完成，待用户收口 |
+| 2026-12-19 | `2f55630` | 引入再评审与设计愿景/价值评估 | 评审/愿景文档 | 再评审判定达到收口标准 |
+| 2026-12-19 | `2f55630` | 按再评审修复轻量同步；T1.5 增补 O-10–O-13 与实施条件 | T1.5、总纲、步骤 2 子计划、蓝图等 | 本次收口修订 |

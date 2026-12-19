@@ -1,6 +1,6 @@
 # RPC 框架可行性研究计划总纲（DESIGN_BLUEPRINT + ASP.NET Core 对照）
 
-> 状态：**草案 v0.4（2026-12-19，未定稿）**。本文用于共同讨论、修正和跨会话执行，
+> 状态：**草案 v0.5（2026-12-19，再评审后同步，未定稿）**。本文用于共同讨论、修正和跨会话执行，
 > 不构成最终设计结论。**本研究本身不创建 GitHub issue**；只有形成与 `mptp_rpc`
 > 直接相关的设计决定时，才发布到 GitHub issue。dev-notes 保留计划、草稿讨论与结论摘要
 > （规则见 [`README.md`](README.md)）。
@@ -20,6 +20,11 @@
 > v0.4 修订（2026-12-19）：T1.5 草案完成并获用户逐项确认；同步本总纲导航、状态与
 > 基线。步骤 1 主文档完成，待用户最终确认收口；步骤 2/3 未开始。确认内容仍是步骤 2
 > 工作假设，不是最终设计。
+>
+> v0.5 修订（2026-12-19）：吸收再评审与愿景评估；修复旧评审归档链接、场景表旧表述、
+> 步骤 2 工作项与蓝图装配示例；T1.5 增补 O-10–O-13 记录 Call 身份注入、默认 Head
+> 自省、请求头绑定与插件客户端 typed 接缝。再评审判定步骤 1 达到收口标准，待用户最终
+> 确认后进入步骤 2。
 >
 > 基线：`mptp_rpc` 当前 HEAD 与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
 > 相关开放 issue：[#12](https://github.com/ljsnogard/mptp_rpc/issues/12)、
@@ -139,22 +144,22 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
   - 未登录用户可以下载表情包，但不能上传表情包；
   - 受限 API 的拒绝需要能区分“缺少/无效凭据（401 + 挑战）”与“凭据有效但权限不足（403）”。
 
-应用同时模拟 MPTP 的四种核心访问方式及同步/异步交流（术语见 §1.3）：
+应用同时模拟 MPTP 的七种访问方法及同步/异步交流（术语见 §1.3）：
 
 | 业务动作 | 交流模型 | 拟对应的 MPTP 语义 | 约束 |
 | --- | --- | --- | --- |
-| 注册 / 登录 / 登出 | 异步交流（响应式，配合 Cookie / 挑战头） | `Call` 或 `Post`（待步骤 1 确认） | 公共资源；登录本身不触发认证重试 |
-| 列举聊天室、列举表情包 | 异步交流（响应式读取） | `View` / `Head` | 可按资源决定匿名可读或需登录 |
+| 注册 / 登录 / 登出 | 异步交流（响应式，配合 Cookie / 挑战头） | `Post`（注册/登录）、`Drop`（登出/删除会话） | 公共资源；登录本身不触发认证重试；管理员按标识删除见 T1.5 Q-03 |
+| 查询当前用户资料 | 异步交流（单次 `Call`） | `Call /<user-service>` | 登录后可用；无写副作用；验证 `#[rpc(service)]`/`impl_of`/客户端代理（T1.5 Q-05） |
+| 列举聊天室、列举表情包 | 异步交流（响应式读取） | `View` | 可按资源决定匿名可读或需登录 |
+| 查询资源可用方法 | 异步交流（读取元信息） | 默认 `Head` | 按调用者身份/角色告知该资源可采用的方法；不执行有副作用业务（T1.5 Q-06/Q-07） |
 | 下载表情包 | 异步交流（响应式读取资源体） | `View`（带回复体） | 允许匿名下载 |
 | 上传表情包 | 异步交流（响应式上传资源体） | `Post`（带请求体） | 必须登录；可能限制大小/类型 |
-| 删除表情包（可选） | 异步交流（响应式删除） | `Drop` | 必须登录；通常仅所有者可删 |
+| 删除表情包 | 异步交流（响应式删除） | `Drop` | 必须登录；仅所有者可删，非所有者 403（T1.5 Q-08） |
 | 订阅聊天室消息 | 同步交流（实时流，一对多 fan-out） | `Pull`（回复后缀流） | 必须登录；可同时订阅多个房间 |
 | 向聊天室发送消息 | 同步交流（实时流，持续推送） | `Push`（请求后缀流） | 必须登录；消息再 fan-out 给订阅者 |
 
-> 上表是需求草案；具体每个动作是 `Call` 还是 controller 的 `View`/`Post`，由步骤 1 的
-> 需求总结结合 [`DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md) 与
-> [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)
-> 的决定来确认，不在总纲中定稿。
+> 上表已按步骤 1 T1.3/T1.5 确认结果同步；具体协议路径、`Call` 服务前缀与 `Head` 线上
+> 表示仍以步骤 2/3 的观察和后续设计评审为准。
 >
 > “同步/异步交流”的用法以 §1.3 为准，不使用 Rust/C# 的 `async`/`await` 含义。
 
@@ -330,13 +335,18 @@ issue、不设时间盒）不再重复提问：
 - [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)、
   [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)：
   Cookie 与 AuthToken 的协议草案。
+- [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)：
+  前序独立评审（已归档）；
+- [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)、
+  [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)：
+  最新再评审与设计愿景/价值评估；
 
 ## 8. 当前状态
 
 | 项目 | 状态 |
 | --- | --- |
-| 总纲 | 草案 v0.4，等待用户最终评审 |
-| 步骤 1 需求总结 | T1.1–T1.5 已完成，步骤 1 待用户最终确认收口。R-* 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，C-* 见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 见 [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)，可选附录见 [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md) |
+| 总纲 | 草案 v0.5，等待用户最终确认收口 |
+| 步骤 1 需求总结 | T1.1–T1.5 已完成；再评审判定达到收口标准，轻量问题已修复，待用户最终确认。R-* 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，C-* 见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 见 [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)，可选附录见 [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md) |
 | 步骤 2 ASP.NET Core 参考应用 | 未开始；待步骤 1 确认收口后启动 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |
 
@@ -347,3 +357,5 @@ issue、不设时间盒）不再重复提问：
 | 2026-12-19 | `6846ad6` | 明确核心范围/语义分层、`mptp_absmq` 附录、重构 T1.3/T1.4、补 T1.5 | 步骤 1 主文档已修订 |
 | 2026-12-19 | `fe0341c` | 用户确认 T1.5 Q-01–Q-08 的步骤 2 工作默认 | 工作假设已确认 |
 | 2026-12-19 | `08a50e8` | 同步 T1.1/T1.2 的 Call/Head 场景与 T1.5 结论 | 本总纲收口同步 |
+| 2026-12-19 | `2f55630` | 引入再评审报告与设计愿景/价值评估 | 再评审判定步骤 1 达到收口标准 |
+| 2026-12-19 | `2f55630` | 修复轻量同步；T1.5 增补 O-10–O-13、实施条件与愿景用例判断 | 本次收口修订 |
