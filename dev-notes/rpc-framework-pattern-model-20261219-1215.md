@@ -1,6 +1,6 @@
 # RPC 框架协议架构建模报告：重复需求模式、组件组合与 ASP.NET Core 参考
 
-> 状态：**草案 v0.2（2026-12-19，未定稿）**。本报告是步骤 1 的独立参考报告，用于模式提取和
+> 状态：**草案 v0.3（2026-12-19，未定稿）**。本报告是步骤 1 的独立参考报告，用于模式提取和
 > 后续组件设计讨论，**不是最终设计，也不是 T1.3 的 `R-*` 正式需求清单**。
 >
 > 依据：
@@ -14,6 +14,18 @@
 > v0.2 按评审意见修订：按抽象层次重组组件职责表，区分**通用基础设施**与**demo/应用特化**
 > （`RoomDirectory`/`RoomManager`/`RoomChannel` 只在 demo 层）；增加消息日志/Kafka 类抽象
 > 分析，以及组件间通信模型（`Push` 消息如何到达房间的 `Pull` 流）。
+>
+> v0.3：按总纲统一分层口径，把旧的 `L0–L4` 替换为模式职责域；职责域只作模式分析，
+> 不取代总纲的七个语义层，也不表示这些域都进入核心/P0。
+>
+> **分层口径（2026-12-19 同步）**：本报告早期使用的 `L0–L4` 已废止，改为下列**模式职责域**，
+> 避免与根 `README.md` 的 crate 栈 `L0–L4` 或总纲 §1.4.3 的七个语义层混淆。职责域只用于
+> 模式分析，不表示每个域都是 `mptp_rpc` 框架核心：
+> - 协议传输域 → 协议与线格式 + 传输绑定与会话驱动；
+> - 请求接入域 → 请求管线与服务端框架（业务 handler 属应用层）；
+> - 消息数据面域 → 应用层/可选支撑，不默认核心；
+> - 服务端控制域 → 应用层/可选支撑，不默认核心；
+> - 存储适配域 → 应用层/可选附录。
 
 ## 0. 摘要
 
@@ -122,26 +134,26 @@
 > `RoomDirectory` / `RoomManager` / `RoomChannel` 视为应用特化；通用基础对应为
 > `ResourceDirectory` / `LifecycleCoordinator` / `TopicLog`（详见 §3.3）。
 
-### 3.1 分层总览
+### 3.1 职责域总览
 
-| 层 | 直接服务的对象 | 通用基础设施（mptp_rpc 应评估） | demo/应用特化（不进入协议核心） |
+| 模式职责域 | 直接服务的对象 | 通用基础设施（mptp_rpc 应评估） | demo/应用特化（不进入协议核心） |
 | --- | --- | --- | --- |
-| L0 协议与传输 | 外部客户端看到的 MPTP 访问方法、请求/回复、suffix 流、状态/头 | 访问方法、前缀/体/状态/头、类型头、会话/流驱动、传输绑定 | 聊天消息/表情包等业务数据类型 |
-| L1 请求接入与资源 API | 直接响应一次客户端操作（View/Post/Drop/Pull/Push） | EndpointRouter、RequestPipeline（中间件顺序/短路）、AuthN、端点授权、资源解析/授权、请求与流的错误/超时收尾 | 房间、消息、表情包、登录登出等端点及业务 handler |
-| L2 数据面与消息中介 | 服务端内部/跨连接的数据传递、发布订阅、历史读取 | StreamPipe（有界 ring）、TopicLog/MessageLog（seq、追加、保留）、Publisher/Consumer/Cursor、Notify/Watch、慢消费者策略 | 把 room 映射为 topic、聊天消息格式、房间历史保留策略的具体配置 |
-| L3 服务端自组织/控制面 | 服务器内部自管理：身份、连接、流、资源目录、参与者、撤销、清理、配额 | ResourceDirectory/TopicRegistry、SessionRegistry、ConnectionRegistry、StreamRegistry/StreamHandle、LifecycleCoordinator/ParticipantTracker、Event/Notify、QuotaManager、Observability | RoomDirectory/RoomManager（房间创建/查找、房间参与者策略、最后参与者离开后的关闭策略） |
-| L4 存储与外部适配 | 把内部抽象接到具体实现或外部系统 | TrMessageLogBackend/TrSessionStore/TrBlobStore、传输适配器 | 内存实现、最小演示配置 |
+| 协议传输域 | 外部客户端看到的 MPTP 访问方法、请求/回复、suffix 流、状态/头 | 访问方法、前缀/体/状态/头、类型头、会话/流驱动、传输绑定 | 聊天消息/表情包等业务数据类型 |
+| 请求接入域 | 直接响应一次客户端操作（View/Post/Drop/Pull/Push） | EndpointRouter、RequestPipeline（中间件顺序/短路）、AuthN、端点授权、资源解析/授权、请求与流的错误/超时收尾 | 房间、消息、表情包、登录登出等端点及业务 handler |
+| 消息数据面域 | 服务端内部/跨连接的数据传递、发布订阅、历史读取 | StreamPipe（有界 ring）、TopicLog/MessageLog（seq、追加、保留）、Publisher/Consumer/Cursor、Notify/Watch、慢消费者策略 | 把 room 映射为 topic、聊天消息格式、房间历史保留策略的具体配置 |
+| 服务端控制域 | 服务器内部自管理：身份、连接、流、资源目录、参与者、撤销、清理、配额 | ResourceDirectory/TopicRegistry、SessionRegistry、ConnectionRegistry、StreamRegistry/StreamHandle、LifecycleCoordinator/ParticipantTracker、Event/Notify、QuotaManager、Observability | RoomDirectory/RoomManager（房间创建/查找、房间参与者策略、最后参与者离开后的关闭策略） |
+| 存储适配域 | 把内部抽象接到具体实现或外部系统 | TrMessageLogBackend/TrSessionStore/TrBlobStore、传输适配器 | 内存实现、最小演示配置 |
 
-### 3.2 各层组件职责
+### 3.2 各域组件职责
 
-#### L0 协议与传输
+#### 协议传输域
 
 | 组件（候选名） | 通用职责 | 约束/现状 |
 | --- | --- | --- |
 | `ProtocolVocabulary`（已有 `abs_mptp`/`mptp_wire`） | 访问方法、状态码、标准头、类型头、请求/回复前缀、体与 suffix 流语义 | 只定义协议词汇/形状，不包含聊天室/表情包语义 |
 | `StreamSessionDriver`（已有 `mptp_smux` 等） | 驱动一次请求的前缀/体/suffix/半关闭/取消顺序；绑定连接与 channel | 传输绑定层；不负责路由、授权、房间广播 |
 
-#### L1 请求接入与资源 API（直接响应客户端）
+#### 请求接入域（直接响应客户端）
 
 | 组件（候选名） | 通用职责 | 状态/输出 | demo/应用特化 |
 | --- | --- | --- | --- |
@@ -149,15 +161,15 @@
 | `RequestPipeline` | 按固定顺序执行中间件：认证、端点授权、资源解析/授权、限制、超时/错误边界、handler；负责短路与收尾 | 装配期中间件顺序/策略；请求级上下文 | 具体策略配置（如房间订阅必须登录） |
 | `AuthN` / `IdentityContext` | 从 Cookie/凭据得到会话与身份（含角色/过期/撤销） | 请求/流上下文中的身份；挑战信息 | 登录/注册/管理员会话来源 |
 | `EndpointAuthZ` | 端点级策略（如必须登录、角色/scope）与 401/403 语义 | 允许/挑战/拒绝 | 订阅/发送/上传/删除等端点策略 |
-| `ResourceResolver` | 按路径/操作定位资源：房间、表情包、目标会话等；可委托 L3 目录 | 资源句柄/资源描述 | room_id → topic 的映射；表情包/会话查找 |
+| `ResourceResolver` | 按路径/操作定位资源：房间、表情包、目标会话等；可委托服务端控制域目录 | 资源句柄/资源描述 | room_id → topic 的映射；表情包/会话查找 |
 | `ResourceAuthorizer` | 给定 `Caller + Operation + Resource` 做资源级授权 | Allow/Forbid | 会话本人/管理员、表情包所有者等策略 |
 | `RequestPolicy`（deadline/error boundary） | 普通请求的 deadline、取消、状态码/错误收尾；长流另行处理 | 请求级取消/超时 | 请求超时与流寿命/空闲策略的具体值 |
-| `Handler` / `Controller`（应用层） | 实现具体业务操作、读写资源、调用 L2 发布/订阅 | 业务结果 | 聊天室/表情包/认证等全部业务 handler |
+| `Handler` / `Controller`（应用层） | 实现具体业务操作、读写资源、调用消息数据面域发布/订阅 | 业务结果 | 聊天室/表情包/认证等全部业务 handler |
 
-> L1 直接面向用户请求；其中 `Handler` 的业务语义属于应用层。通用框架只提供路由、管线、
+> 请求接入域直接面向用户请求；其中 `Handler` 的业务语义属于应用层。通用框架只提供路由、管线、
 > 授权、资源解析/授权和集成点，不应内置“房间”或“表情包”概念。
 
-#### L2 数据面与消息中介（服务端内部的数据传递）
+#### 消息数据面域（服务端内部的数据传递）
 
 | 组件（候选名） | 通用职责 | 关键状态 | demo/应用特化 |
 | --- | --- | --- | --- |
@@ -170,11 +182,11 @@
 | `Notify` / `Watch` | 日志追加/状态变化通知；等待新记录、取消、合并唤醒 | 订阅通知状态 | 房间 topic 的发布通知 |
 | `MessageLogBackend`（适配接口） | 具体存储/中介实现（内存、Kafka、其他） | 由实现决定 | Demo 内存实现 |
 
-> L2 的 `TopicLog` 是通用“按 topic 有序日志”的抽象，不绑定聊天室；房间只是应用对 topic
+> 消息数据面域的 `TopicLog` 是通用“按 topic 有序日志”的抽象，不绑定聊天室；房间只是应用对 topic
 > 的使用方式。Kafka 式的 topic/log/offset/retention 可在这里作为外部后端映射，但分层
 > 与协议语义不依赖 Kafka（详见 §4.5）。
 
-#### L3 服务端自组织/控制面（服务器内部自管理）
+#### 服务端控制域（服务器内部自管理）
 
 | 组件（候选名） | 通用职责 | 关键状态/事件 | demo/应用特化 |
 | --- | --- | --- | --- |
@@ -187,29 +199,29 @@
 | `QuotaManager` | 按身份/会话/房间聚合连接数、流数、速率、并发等限制 | 计数/租约/配额 | 具体限额值与策略 |
 | `Observability` | 连接/会话/流/资源/发布/丢弃/关闭等生命周期事件 | 日志/指标/追踪钩子 | 演示/测试观察入口 |
 
-> `RoomDirectory`/`RoomManager` 不是 mptp_rpc 的基础设施名称；它们是 L3 通用机制在聊天室
+> `RoomDirectory`/`RoomManager` 不是 mptp_rpc 的基础设施名称；它们是服务端控制域通用机制在聊天室
 > demo 中的具体策略。`LifecycleCoordinator` 只提供“如何受参与者约束地管理生命周期”，
 > “最后参与者离开后关闭房间”是应用策略。
 
-#### L4 存储与外部适配
+#### 存储适配域
 
 | 组件（候选名） | 通用职责 | 说明 |
 | --- | --- | --- |
-| `TrMessageLogBackend` / `TrTopicStore` | 把 `TopicLog` 接口接到内存、Kafka、Redis 或其他消息系统 | 保持 L2 语义（seq/offset、订阅游标、保留、背压/通知）可被适配 |
+| `TrMessageLogBackend` / `TrTopicStore` | 把 `TopicLog` 接口接到内存、Kafka、Redis 或其他消息系统 | 保持消息数据面域语义（seq/offset、订阅游标、保留、背压/通知）可被适配 |
 | `TrSessionStore` / `TrBlobStore` | 会话记录、表情包内容等持久化适配 | 不属于协议词汇 |
 | Transport adapters | 把连接/流映射到具体多流传输 | 不改变 MPTP 语义 |
 
 ### 3.3 demo 名称与通用基础设施的对应
 
-| demo/先前候选 | 本质需求 | 通用抽象 | 层 | 归属建议 |
+| demo/先前候选 | 本质需求 | 通用抽象 | 模式域 | 归属建议 |
 | --- | --- | --- | --- | --- |
-| `RoomDirectory` | 按房间标识定位到房间资源/topic；房间的存在性 | `ResourceDirectory` / `TopicRegistry` | L3 | 目录机制应是通用基础设施；room 命名/语义是应用层 |
-| `RoomManager` | 房间参与者集合、最后参与者离开/断线后关闭、清理 | `LifecycleCoordinator` / `ParticipantTracker` + 控制事件 | L3 | 生命周期协调是通用机制；“最后参与者关闭房间”是应用策略 |
-| `RoomChannel` / `RoomLog` | 多订阅者有序广播、历史、慢订阅者、保留 | `TopicLog` + `Publisher` / `Subscriber` / `Cursor` | L2 | 消息日志/发布订阅是通用基础设施；room 是 topic 的一种应用命名 |
+| `RoomDirectory` | 按房间标识定位到房间资源/topic；房间的存在性 | `ResourceDirectory` / `TopicRegistry` | 服务端控制域 | 目录机制应是通用基础设施；room 命名/语义是应用层 |
+| `RoomManager` | 房间参与者集合、最后参与者离开/断线后关闭、清理 | `LifecycleCoordinator` / `ParticipantTracker` + 控制事件 | 服务端控制域 | 生命周期协调是通用机制；“最后参与者关闭房间”是应用策略 |
+| `RoomChannel` / `RoomLog` | 多订阅者有序广播、历史、慢订阅者、保留 | `TopicLog` + `Publisher` / `Subscriber` / `Cursor` | 消息数据面域 | 消息日志/发布订阅是通用基础设施；room 是 topic 的一种应用命名 |
 | `Room` | 聊天室业务资源 | 无固定通用语义；作为应用资源挂在目录上 | 应用层 | 不进入 mptp_rpc 协议/框架核心 |
-| `PushIngress` / `MessageValidator` | 读取用户发送流并校验消息 | `StreamIngress` + 应用校验策略 | L2/L1 | 流的读取/背压机制通用；消息格式/校验属于应用 |
-| `QuotaManager` | 按身份/连接/流/房间限制 | `QuotaManager` / `LimitRegistry` | L3 | 通用扩展点；具体限额和是否启用是策略 |
-| `ResourceAuthorizer` | 调用者对资源的操作权限 | `ResourceAuthorizer` | L1/L3 | 通用扩展点；策略为应用/安装配置 |
+| `PushIngress` / `MessageValidator` | 读取用户发送流并校验消息 | `StreamIngress` + 应用校验策略 | 消息数据面域/请求接入域 | 流的读取/背压机制通用；消息格式/校验属于应用 |
+| `QuotaManager` | 按身份/连接/流/房间限制 | `QuotaManager` / `LimitRegistry` | 服务端控制域 | 通用扩展点；具体限额和是否启用是策略 |
+| `ResourceAuthorizer` | 调用者对资源的操作权限 | `ResourceAuthorizer` | 请求接入域/服务端控制域 | 通用扩展点；策略为应用/安装配置 |
 
 ### 3.4 组件间通信模型
 
