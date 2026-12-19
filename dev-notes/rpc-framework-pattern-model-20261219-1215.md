@@ -7,6 +7,8 @@
 > [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
 > （T1.1/T1.2 场景与决定）、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、
 > [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)。
+> T1.3 的正式需求清单见
+> [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)。
 > 本报告中的组件名和类型名都是**候选概念**，不代表最终 Rust API、crate 归属或已实现能力。
 >
 > v0.2 按评审意见修订：按抽象层次重组组件职责表，区分**通用基础设施**与**demo/应用特化**

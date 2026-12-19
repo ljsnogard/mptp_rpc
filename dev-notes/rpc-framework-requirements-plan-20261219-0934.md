@@ -4,7 +4,8 @@
 > 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
 > 下一步：[步骤 2 子计划：ASP.NET Core 参考应用](rpc-framework-aspnetcore-plan-20261219-0935.md)。
 > 当前产出：[`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
-> （T1.1/T1.2 初稿，T1.3–T1.5 待补充）。
+> 与 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
+> （T1.1/T1.2 初稿与 T1.3 R-* 清单，T1.4–T1.5 待补充）。
 >
 > 本阶段只做需求梳理与文档产出，不写 Rust/C# 实现代码，也不定稿框架设计。
 > “同步/异步交流”的术语以总纲 §1.3 为准（同步 = Push/Pull 实时流；异步 = View/Post
@@ -163,3 +164,4 @@
 | 2026-12-19 | `396b7a3` | 按评审修订 T1.2（session/Pull/Push 分流、房间生命周期、历史 View、ring 背压等） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.4，待评审 |
 | 2026-12-19 | `2497cff` | 需求重复模式与组件组合建模（独立报告，未进入 T1.3） | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.1，参考用 |
 | 2026-12-19 | `8aabc03` | 按评审意见将组件模型按层重组，区分通用基础设施与 demo，并补充消息日志/Kafka 类抽象分析 | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.2，参考用 |
+| 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、`S-*` 与模式报告的隐含服务端自组织需求 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
