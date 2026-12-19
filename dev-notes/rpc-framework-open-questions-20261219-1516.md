@@ -1,23 +1,27 @@
 # 步骤 1 T1.5：开放问题与步骤 2 前默认假设
 
-> 状态：**草案 v0.2（2026-12-19，步骤 2 工作默认已确认）**。本文件把 T1.2/T1.3/T1.4 中
-> 仍未闭合的问题分为“步骤 2 前必须给工作假设”和“步骤 2 观察/步骤 3 判定”两类。
+> 状态：**草案 v0.3（2026-12-19，再评审后增补；步骤 2 工作默认已确认）**。本文件把
+> T1.2/T1.3/T1.4 中仍未闭合的问题分为“步骤 2 前必须给工作假设”和“步骤 2 观察/步骤 3
+> 判定”两类，并补充再评审提出的架构张力与客观实施条件。
 >
 > 用户已于 2026-12-19 逐项确认 Q-01–Q-08（选择记录见第 4 节）。这些条目是**步骤 2 的
 > 工作默认，不是最终设计结论**；`Head` 默认回复格式与自省边界的最终设计仍需后续评审。
-> 本轮不进入步骤 2。
+> 再评审（`rpc-framework-study-review-20261219-1654.md`）判定步骤 1 已达到收口标准；
+> 本版只增补 O-10–O-13 与实施条件，**不改变 Q-01–Q-08 的确认结果**。本轮仍不进入步骤 2。
 >
 > 依据：
 > - [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
->   （T1.3 v0.2）；
+>   （T1.3 v0.3）；
 > - [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)
->   （T1.4 v0.3）；
+>   （T1.4 v0.4）；
 > - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)；
 > - [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)
 >   的待确认问题。
+> - [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)
+>   与 [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)。
 >
 > 基线：本轮修订起点 commit `6846ad6`；T1.3 重构 `105586f`；T1.4 重塑 `96f85dc`；
-> T1.5 草案 `570fbcd`。
+> T1.5 草案 `570fbcd`；再评审/愿景文档基线 `2f55630`。
 
 ## 0. 使用方式
 
@@ -73,6 +77,9 @@ MPTP 访问方法没有 HTTP query string 语义，必须选择一个可绑定�
 `View`”这一行为。
 
 **确认状态**：用户已确认 B（2026-12-19）。
+
+> **实施风险（O-12）**：选择请求头承载分页参数后，`R-BIND-02` 的“结构化头 → 强类型
+> handler 参数”绑定成为必须正面验证的能力；否则业务会退回手写 `ctx.headers()`。
 
 ### Q-03 管理员删除他人 session 的寻址（来源：`S-Q-14`）
 
@@ -134,6 +141,10 @@ SSE 验证订阅，WebSocket 仅验证推流对照，不把 WebSocket 当作 MPT
 
 **确认状态**：用户已确认 A（2026-12-19）。
 
+> **实施风险（O-10）**：当前 `Call` service 每连接一份实例，业务 trait 方法拿不到
+> `MptpContext`；该资料查询需要请求级身份，不能用连接创建时的身份代替。具体注入形状
+> 留待步骤 2/3，见 §6.1。
+
 ### Q-06 默认 `Head` 回复的线上载体（来源：用户 2026-12-19 决定、设计评审待定）
 
 **问题**：默认 `Head` 要告知调用者其可用方法集合，但用什么线上表示？该格式最终由
@@ -180,6 +191,9 @@ SSE 验证订阅，WebSocket 仅验证推流对照，不把 WebSocket 当作 MPT
 
 **确认状态**：用户已确认 D（2026-12-19）。
 
+> **实施风险（O-11）**：默认 `Head` 需要对路径下全部候选端点及元数据做只读评估，而
+> 当前路由匹配以“方法 → 单端点”为主；见 §6.2。
+
 ### Q-08 其余步骤 2 工作默认（来源：`S-Q-06/15/16/17` 与最小应用边界）
 
 若用户没有另行逐项指定，建议步骤 2 先采用以下**工作默认**；它们不构成最终设计：
@@ -214,6 +228,10 @@ SSE 验证订阅，WebSocket 仅验证推流对照，不把 WebSocket 当作 MPT
 | `O-07` | 默认 `Head` 的最终线上格式、状态语义与自省边界 | 记录步骤 2 临时实现（Q-06/Q-07）与 ASP.NET Core 的 `HEAD`/OPTIONS/授权对照 | 形成独立设计评审；不把专用结构化头或临时 `Allow` 头当最终协议 | `R-API-05`、`C-ROUTE-03` |
 | `O-08` | #12 迁移后的客户端基线 | 步骤 3 以执行当天 HEAD 与 issue 状态为准；核对 `ClientProxy` 与 `PluggableMptpClient` 接缝 | 区分“现状缺失”与“已有计划正在补” | `R-CLIENT-01/03`、`C-CLIENT-04` |
 | `O-09` | 多实例、持久化、外部 MQ 与 `mptp_absmq` | 步骤 2 仅采用内存单进程；不引入外部 MQ | 不属于本轮核心结论；有明确需求时另行评审 | `R-PLATFORM-01`、附录 |
+| `O-10` | `Call` 请求级身份/状态如何进入服务实现 | 记录 `HttpContext.User`、DI 作用域、动作参数/过滤器与每请求状态如何到达动作；记录 Action 调用前后身份变化 | 对照“每连接一份 service + trait 方法无 `MptpContext`”的现状，判断最小请求级上下文注入形状；不得静默改成每请求实例或公开非线上参数 | `R-API-04`、`R-CTX-01`、`R-MACRO-02` |
+| `O-11` | 默认 `Head` 如何取得路径下全部候选端点/元数据并评估调用者权限 | 观察 `EndpointDataSource` 如何枚举候选端点，`AuthorizationMiddleware`/`IAuthorizationService` 如何在不执行动作时给出结果 | 核对 `RadixRouter` 是否有“按路径列全部端点/方法/元数据”的查询面；只有单方法匹配/静态 Allow 时列为缺口 | `R-API-05`、`C-ROUTE-03`、`R-PIPE-01` |
+| `O-12` | 请求头分页如何绑定为强类型 handler 参数 | 观察自定义请求头、模型绑定/验证和缺省/非法值的处理；记录用头承载分页时的可观测性 | 核对 `MptpContext::headers()` 之上的声明式绑定/宏参数来源；若只能手工遍历，列为 `R-BIND-02` 缺口 | `R-BIND-02`、`R-API-03`、`C-BIND-02` |
+| `O-13` | 插件客户端与 typed `Call`/`Pull`/`Push` 的运行期接缝 | 记录浏览器端策略与业务调用的分层；对照 ASP.NET Core 客户端调用与服务端策略边界 | 核对 `ClientProxy`/typed 流 helper 是否绑定裸 `MptpClient`、`PluggableMptpClient` 是否暴露 typed 入口（见 §6.4）；区分 #12 计划内补齐与结构性缺口 | `R-CLIENT-01/02/03`、`C-CLIENT-04`、`R-MACRO-05` |
 
 ## 3. 步骤 2 前的确认清单（已完成）
 
@@ -229,6 +247,10 @@ SSE 验证订阅，WebSocket 仅验证推流对照，不把 WebSocket 当作 MPT
 - [x] Q-08 其余步骤 2 工作默认（全部接受）
 
 确认已记录；本轮仍不进入步骤 2，等待用户确认步骤 1 收口后再开始。
+
+再评审新增的 Call 身份注入、默认 Head 自省、请求头绑定与插件客户端 typed 接缝属于
+步骤 2 观察/步骤 3 判定项（O-10–O-13），不新增需要用户拍板的默认假设，也不改变
+Q-01–Q-08。
 
 ## 4. 确认记录
 
@@ -252,3 +274,105 @@ SSE 验证订阅，WebSocket 仅验证推流对照，不把 WebSocket 当作 MPT
 - 步骤 3 只把已经确认的工作假设作为参考行为，最终支持度仍以真实代码、测试和可核对的
   协议行为为准；
 - 本轮不创建 GitHub issue；确认后更新本文件的确认记录、总纲状态与步骤 2 子计划。
+
+## 6. 再评审补充的架构张力、实施条件与愿景用例判断
+
+> 本节记录代码事实与分析边界，**不拍板 Rust API**，也不改变 Q-01–Q-08 的确认结果。
+> 代码证据以当前分支 `2f55630` 为准，步骤 3 执行时仍需重新核对。
+
+### 6.1 `Call` 请求级身份注入（O-10）
+
+现状线索：
+
+- `DESIGN_BLUEPRINT` 约定每个 service 实例每连接一份，`Call` trait 方法拿不到
+  `MptpContext`；`MptpContext` 虽有泛型请求状态 `R` 与 `request_state()`，但这只是
+  “可放状态”的容器，不是“验证结果已写入”的契约；
+- 当前 `AuthMiddleware` 在 `AuthOutcome::Allowed` 分支只调用 `next(ctx)`
+  （`crates/mptp_serving/src/auth.rs`），没有把 `AuthIdentity` 写入请求状态；
+- 同一条物理连接可能先匿名后登录、切换会话或被撤销，身份是**请求级**而不是连接
+  创建时固定的。因此仅凭每连接 service 实例或连接上下文，不能安全替代请求级身份。
+
+可能方向（仅列候选，均非设计决定）：
+
+1. 每请求构造或重置 service 视图；
+2. 在 trait 方法/宏生成层加入非线上的请求上下文参数（例如上下文句柄）；
+3. 由 dispatcher 把请求级状态注入 service 可访问的作用域句柄；
+4. 由应用/中间件显式构造请求作用域服务，service 只持有应用共享状态。
+
+这些方向会改变公开 API、宏签名或每连接实例语义，必须先由步骤 2 观察 ASP.NET Core 的
+`HttpContext.User`/作用域/动作调用链，再由步骤 3 结合现状提出最小方案并经用户确认；
+本阶段不选定其中任何一个。
+
+### 6.2 默认 `Head` 自省与单端点路由模型（O-11）
+
+现状线索：
+
+- `RadixRouter` 的匹配入口以“方法 → 选定单端点”为主，`EndpointSet::allowed()` 只给出
+  同路径端点方法集合的静态并集；
+- 默认 `Head` 要在没有显式 `Head` handler 时，取得路径下的全部候选端点、端点方法集合
+  与元数据，在认证后按调用者评估策略，并且不能触发业务 handler 的写路径。
+
+这不是在单个中间件里“过滤 405 Allow”就能完成的事：需要可复用的“按路径枚举候选端点/
+元数据”的查询面，以及把授权评估与 handler 执行分开的内部结构。候选的最小方向是区分
+“查询候选端点”和“执行匹配端点”，但具体是否扩展 `RadixRouter`、`TrRouteMatcher` 或
+提供独立自省接口，留待步骤 2 对 ASP.NET Core `EndpointDataSource`、元数据和
+`IAuthorizationService` 的观察与步骤 3 核对后决定。
+
+### 6.3 请求头分页与强类型绑定（O-12）
+
+现状线索：
+
+- `Q-02` 已确认历史分页通过请求头承载；
+- `MptpContext` 暴露头表与 Cookie 读取，但当前没有发现“请求头 → handler 声明类型”的
+  通用声明式绑定；宏目标也尚未形成最终语法；
+- 若没有这层绑定，业务不得不手写 `ctx.headers()` 解析，违背 `R-BIND-02` 的可组合目标。
+
+步骤 2 需观察 ASP.NET Core 的自定义请求头/模型绑定/验证路径；步骤 3 需核对
+`mptp_serving` 与 `rpc_svc_macro` 能否提供最小参数来源声明、重复/缺失/非法值的 400
+语义以及与 body/query 参数的组合规则。具体语法和宏扩展不在本文件定稿。
+
+### 6.4 插件客户端与 typed `Call`/流入口的接缝（O-13）
+
+这是本次核对发现的对愿景示例影响最大的实施条件：
+
+- `ClientProxy` 在运行期持有 `&MptpClient<C>`，且 `TrRpcClientExt` 只为
+  `MptpClient<C>` 实现（`crates/rpc_core_v1/src/client/proxy_.rs`）；
+- `open_pull_async` / `open_push_async` 的参数也是 `&MptpClient<C>`
+  （`crates/rpc_core_v1/src/client/typed_.rs`）；
+- `PluggableMptpClient` 实现了标准 `TrMptpClient` 与请求方法糖，但未实现
+  `TrRpcClientExt`，也没有把 typed 流 helper 接到插件生命周期
+  （`crates/mptp_client/src/pluggable_.rs`）；
+- 因此，愿景文档中“在 `PluggableMptpClient` 上直接 `client.call::<Svc>()` 并调用
+  `open_pull_async`/`open_push_async`”目前不是可编译的 API 形状；若绕过插件客户端改用
+  裸 `MptpClient`，又会失去 Cookie/凭据/401 策略。这正是 #12 要解决的核心接缝。
+
+步骤 2 只能记录 ASP.NET Core 客户端/服务端策略分层的对照；步骤 3 需把该接缝作为
+`R-CLIENT-01/02/03` 与 `C-CLIENT-04` 的明确缺口或计划内迁移项核对，不能假设它已经
+存在。
+
+此外，愿景示例中还有若干**目标 API 而非现状 API** 的写法，应明确区分：
+
+- `RpcDataTypeInfo::pull::<T>(...)` / `push::<T>(...)` 目前没有这些便捷构造；当前是
+  `RpcDataTypeInfo::new(codec)` + `with_request_suffix`/`with_response_suffix`/
+  `with_accept` 等构建器；
+- `RadixRouter::new` 产生 `R = ()`；示例中声明 `RadixRouter<C, (), RequestAuthState, B>`
+  需要改用 `new_with_request_state`（或 `new_in_with_state_and_request`）并提供匹配
+  根 handler；且当前 `AuthMiddleware` 不会填充 `RequestAuthState`；
+- `#[rpc(..., meta(...))]`、默认 `Head` 自动生成、专用自省响应头、声明式头绑定都是
+  **目标需求**，`rpc_svc_macro` 尚未纳入 workspace，当前不能当作已支持语法；
+- `client.head(...)` 目前是低层请求构造（`TrMptpClientBumpExt`），返回原始回复；没有
+  从专用结构化头解出“允许方法集合”的 typed introspection API。
+
+### 6.5 对愿景用例的定位
+
+`fleet` 用例（多路复用连接上的 Call + 资源方法 + Pull/Push 流 + 认证/取消 + 显式
+分配器）与 `mptp_rpc` 的定位相符，能有效检验框架是否真的把“方法、流、策略、状态”
+组织起来；其中“每方法差异化策略”“浏览器/HTTP 生态”“多实例/MQ”“Stable Rust 门槛”
+四类难以兼顾场景也基本符合当前边界。当前核心 crate 依赖 nightly 特性与显式分配器/
+取消模型，因此愿景用例即使去掉尚未实现的 API，仍不能直接作为 Stable Rust 的接口样例；
+是否隐藏这些内部约束是一个 API 取舍，需在后续设计中单独确认。
+
+但该愿景文档的代码应被当作**使用体验/验收场景的目标草案**，而不是可直接编译的 API
+契约。它同时假设了尚未决定的请求级上下文注入、默认 Head 自省、宏 `meta` 关联、 typed
+请求头绑定和 #12 插件客户端接缝；这些假设相互牵制，不能只挑其中一个先落地。
+在步骤 2/3 完成、上述接缝经用户确认后，再用最小编译 spike 验证示例才有意义。
