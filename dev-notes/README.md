@@ -104,8 +104,9 @@
   框架；当前均为未定稿计划，待讨论修正后按步骤执行。已明确：参考应用采用浏览器客户端
   与 ASP.NET Core 服务端，实时部分同时实现 SignalR 与 SSE，认证只用 Cookie，参考应用
   入库到 `external/`，研究不创建 issue、不设时间盒，每一步按评审意见迭代并小批量提交。
-  **当前状态：步骤 1 已按再评审收口；步骤 2 的 T2.1–T2.8 产出完成、待用户评审
-  （参考应用、29 个真实 Kestrel 端口测试、浏览器冒烟与组件/源码文档），步骤 3 未开始。**
+  **当前状态：步骤 1 已按再评审收口；步骤 2 的参考应用与 T2.1–T2.8 产出已完成，
+  2026-12-19 按用户反馈重写了直接面向 Rust 实现的代码拆解文档（旧组件/源码文档保留为
+  历史参考），步骤 3 未开始。**
   步骤 1 产出：
   [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)
   （T1.1/T1.2 需求与场景）、
@@ -130,9 +131,11 @@
   步骤 2 交接提示词见
   [`rpc-framework-next-session-20261219-1802.md`](archived/rpc-framework-next-session-20261219-1802.md)。
   步骤 2 产出：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、
-  组件协作/代码解析/R-C 覆盖/T1.5 观察
+  面向 Rust 实现的代码拆解
+  [`2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md`](2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md)、
+  历史组件协作/代码解析/R-C 覆盖/T1.5 观察
   [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、
-  源码阅读与原理抽象
+  历史源码阅读与原理抽象
   [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)、
   开工阅读摘要与探针清单
   [`2026-12-19-1815-rpc-framework-aspnetcore-startup.md`](2026-12-19-1815-rpc-framework-aspnetcore-startup.md)。

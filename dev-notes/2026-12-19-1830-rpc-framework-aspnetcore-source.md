@@ -7,6 +7,10 @@
 > - `dotnet/runtime` tag `v10.0.15`（commit `a3788b71495457354b64ca8040b6ded5ff6ca4f9`），
 >   仓库：<https://github.com/dotnet/runtime/blob/v10.0.15/>。
 >
+> **方向已调整（2026-12-19）**：按用户反馈，后续以直接面向 Rust 实现的代码拆解
+> [`2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md`](2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md)
+> 为入口。本文保留作源码定位历史参考，不再作为后续主文档模板。
+>
 > 核对环境：.NET SDK `10.0.404`，ASP.NET Core Runtime `10.0.15`。实际读取的文件保存在
 > 工作区 `.tmp/chat/aspnetcore-src/`（未入库）；本文只引用仓库路径与行号，不提交框架源码。
 > 阅读是“最小必读清单”的下限，不追求穷尽；文末列出未读/未验证项。

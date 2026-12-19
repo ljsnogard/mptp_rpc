@@ -27,7 +27,7 @@
 > 确认后进入步骤 2。
 >
 > v0.6 修订（2026-12-19）：步骤 1 按用户指示收口；生成步骤 2 交接提示词
-> [`rpc-framework-next-session-20261219-1802.md`](rpc-framework-next-session-20261219-1802.md)，
+> [`rpc-framework-next-session-20261219-1802.md`](archived/rpc-framework-next-session-20261219-1802.md)，
 > 下一会话启动 ASP.NET Core 参考应用；步骤 3 仍未开始。
 >
 > v0.7 修订（2026-12-19）：步骤 2 的 T2.1–T2.8 产出完成，待用户评审。参考应用在
@@ -215,7 +215,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 | 步骤 | 子计划文档 | 核心问题 | 主要产出 | 完成门槛 |
 | --- | --- | --- | --- | --- |
 | 1 | [`2026-12-19-0934-rpc-framework-requirements-plan.md`](2026-12-19-0934-rpc-framework-requirements-plan.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)，T1.3 `R-*` 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，T1.4 能力清单见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md) | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
-| 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
+| 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](archived/rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
 | 3 | [`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
 
 步骤 1 的配套输入/参考：[`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md)
@@ -359,7 +359,7 @@ issue、不设时间盒）不再重复提问：
 | --- | --- |
 | 总纲 | 草案 v0.7，步骤 2 产出完成待评审 |
 | 步骤 1 需求总结 | T1.1–T1.5 已完成并收口。R-* 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，C-* 见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)，可选附录见 [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) |
-| 步骤 2 ASP.NET Core 参考应用 | T2.1–T2.8 产出完成，待用户评审：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、组件协作/代码解析 [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、源码原理 [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；29/29 真实端口测试与一次浏览器冒烟 |
+| 步骤 2 ASP.NET Core 参考应用 | T2.1–T2.8 产出完成，待用户评审：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、2026-12-19 按用户反馈重写的面向 Rust 代码拆解 [`2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md`](2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md)；历史组件协作/代码解析 [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、历史源码原理 [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；29/29 真实端口测试与一次浏览器冒烟 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |
 
 ### 8.1 本轮收口修订记录

@@ -17,6 +17,13 @@
 > 实际读取路径/行号与原理总结见源码文档。本文的“观察”来自实际代码、29 个真实 Kestrel 端口
 > 测试以及一次本地 Chromium + Playwright 浏览器冒烟；只写来源无法验证的结论不视为运行证据。
 >
+> **方向已调整（2026-12-19）**：按用户反馈，后续以直接面向 Rust 实现的代码拆解
+> [`2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md`](2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md)
+> 为入口。本文保留作历史参考，其中的 T2.x 执行记录、测试/浏览器验证过程和实时传输细节
+> 不再作为后续主文档模板。具体而言，旧 §1 的运行证据/产出、§5 的实时管线传输细节、
+> §7 的 O-* 观察记录、§9 的未实现/待评审工作记录不再作为入口；旧 §4 的请求管线、
+> §6 的身份/Head/请求头绑定等核心分析已重新筛选进新文档，旧文不再更新。
+>
 > 文中代码位置默认相对 `external/aspnetcore-chat/src/AspNetCoreChat/`，测试位置相对
 > `external/aspnetcore-chat/tests/AspNetCoreChat.Tests/`。
 
