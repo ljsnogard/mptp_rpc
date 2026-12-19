@@ -9,9 +9,9 @@
 > 装箱。本文的 handler 示例已同步到当前形状；其余假设（`meta` 语法、默认 `Head`、
 > 插件客户端 typed 入口）仍按步骤 2/3 验证。
 >
-> 依据：[`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)（v0.4）、[`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)（v0.3）、[`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)（v0.4）、[`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)（v0.2）、[`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、[`../README.md`](../README.md) 及核心 crate 源码。
+> 依据：[`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)（v0.4）、[`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)（v0.3）、[`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)（v0.4）、[`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)（v0.2）、[`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、[`../README.md`](../README.md) 及核心 crate 源码。
 >
-> 配套文档：[`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)（步骤 1 产出物再评审报告）。
+> 配套文档：[`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)（步骤 1 产出物再评审报告）。
 
 ---
 
@@ -364,7 +364,7 @@ impl OrderController {
 }
 ```
 
-- **依据**：issue #5/#6 与 [`../crates/mptp_serving/src/router_.rs`](../crates/mptp_serving/src/router_.rs) 明确 `location` 是纯路径、不解析 RFC 3986 query/authority；T1.5 Q-02 也因此把历史分页参数退回到请求头；[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（`B-BOUND-04`）限制 controller 最多 1 个 body 参数；模式报告 [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md) §7 明确排除 CORS/Antiforgery/HSTS 等浏览器合规中间件。
+- **依据**：issue #5/#6 与 [`../crates/mptp_serving/src/router_.rs`](../crates/mptp_serving/src/router_.rs) 明确 `location` 是纯路径、不解析 RFC 3986 query/authority；T1.5 Q-02 也因此把历史分页参数退回到请求头；[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（`B-BOUND-04`）限制 controller 最多 1 个 body 参数；模式报告 [`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md) §7 明确排除 CORS/Antiforgery/HSTS 等浏览器合规中间件。
 
 #### 难以兼顾 3：多实例水平扩展、强一致跨节点会话撤销与分区消费组
 
@@ -378,7 +378,7 @@ async fn revoke_globally_and_rebalance(_session_id: SessionId) {
 }
 ```
 
-- **依据**：[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md) 是“每连接构建一个 router + 每连接一份 service 实例”的单进程模型；总纲 [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) §1.4.2 与附录 [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md) 已明确将跨实例协调、持久化日志、分区/复制/Consumer Group 排除在 `mptp_rpc` 框架核心之外。框架只提供单节点内的流取消与状态注入原语，多实例分布式一致性需由应用层或外部基础设施补齐。
+- **依据**：[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md) 是“每连接构建一个 router + 每连接一份 service 实例”的单进程模型；总纲 [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md) §1.4.2 与附录 [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) 已明确将跨实例协调、持久化日志、分区/复制/Consumer Group 排除在 `mptp_rpc` 框架核心之外。框架只提供单节点内的流取消与状态注入原语，多实例分布式一致性需由应用层或外部基础设施补齐。
 
 #### 难以兼顾 4：追求“低门槛、稳定版 Rust、极速迭代”的常规业务团队 CRUD 开发
 

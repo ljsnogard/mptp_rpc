@@ -4,11 +4,11 @@
 > 后续组件设计讨论，**不是最终设计，也不是 T1.3 的 `R-*` 正式需求清单**。
 >
 > 依据：
-> [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
+> [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)
 > （T1.1/T1.2 场景与决定）、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、
-> [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)。
+> [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)。
 > T1.3 的正式需求清单见
-> [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)。
+> [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)。
 > 本报告中的组件名和类型名都是**候选概念**，不代表最终 Rust API、crate 归属或已实现能力。
 >
 > v0.2 按评审意见修订：按抽象层次重组组件职责表，区分**通用基础设施**与**demo/应用特化**
@@ -741,10 +741,10 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
 
 ### 11.1 本仓库/工作区资料
 
-- [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)：
+- [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)：
   T1.1/T1.2 需求与场景；
 - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)：RPC 框架目标规格；
-- [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)：研究总纲；
+- [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)：研究总纲；
 - `mpmc-chan/README.md`：有界 MPMC 通道的竞争消费与背压语义；
 - `buffex.rs/buffex_tokio_adapt/src/lib.rs`：SPSC ring 适配器、环与收发方向说明。
 

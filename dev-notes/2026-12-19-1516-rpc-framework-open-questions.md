@@ -6,20 +6,20 @@
 >
 > 用户已于 2026-12-19 逐项确认 Q-01–Q-08（选择记录见第 4 节）。这些条目是**步骤 2 的
 > 工作默认，不是最终设计结论**；`Head` 默认回复格式与自省边界的最终设计仍需后续评审。
-> 再评审（`rpc-framework-study-review-20261219-1654.md`）判定步骤 1 已达到收口标准；
+> 再评审（`2026-12-19-1654-rpc-framework-study-review.md`）判定步骤 1 已达到收口标准；
 > O-10–O-13 与实施条件已增补，**不改变 Q-01–Q-08 的确认结果**。步骤 1 已按用户指示
 > 收口，下一步按步骤 2 子计划与交接提示词执行。
 >
 > 依据：
-> - [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
+> - [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)
 >   （T1.3 v0.3）；
-> - [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)
+> - [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)
 >   （T1.4 v0.5）；
-> - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)；
+> - [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)；
 > - [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)
 >   的待确认问题。
-> - [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)
->   与 [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)。
+> - [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)
+>   与 [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)。
 > - 步骤 2 交接：
 >   [`rpc-framework-next-session-20261219-1802.md`](rpc-framework-next-session-20261219-1802.md)。
 >

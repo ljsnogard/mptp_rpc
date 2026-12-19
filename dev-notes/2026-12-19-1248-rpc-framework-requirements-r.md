@@ -8,9 +8,9 @@
 > - 用户 2026-12-19 确认的决定（`mptp_absmq` 附录化、增加 `Call`/`Head` 最小场景、
 >   `Head` 默认实现与自省、暂不建 issue）；
 > - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)；
-> - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) 的语义分层
+> - [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md) 的语义分层
 >   与核心范围；
-> - [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
+> - [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)
 >   （T1.1/T1.2 来源）与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)。
 >
 > 基线：本轮修订起点 commit `6846ad6`；任务 A 范围/分层提交 `c23e8b2`。
@@ -20,7 +20,7 @@
 >
 > 本清单不包含 `mptp_rpc` 之外的平台工程：`mptp_absmq`、Iggy/Kafka 适配、消息分区、
 > 多实例协调等只保留在
-> [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
+> [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)，
 > **不是核心需求，不进入 P0**。
 >
 > 字段约定：

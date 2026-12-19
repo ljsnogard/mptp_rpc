@@ -55,7 +55,7 @@ mptp_wire / abs_mptp / smux_v1
 
 ## 设计文档
 
-- [`dev-notes/mptp-serving-framework-20261112-1845.md`](../dev-notes/mptp-serving-framework-20261112-1845.md)
+- [`dev-notes/2026-11-12-1845-mptp-serving-framework.md`](../dev-notes/2026-11-12-1845-mptp-serving-framework.md)
 - [`dev-notes/mptp-api-plan-20261112-1850.md`](../dev-notes/mptp-api-plan-20261112-1850.md)
 
 [`mptp_smux`]: ../mptp_smux

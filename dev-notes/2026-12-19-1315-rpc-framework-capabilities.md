@@ -4,9 +4,9 @@
 > 逐项核对框架能力的 `C-*`；**不评估现有代码是否已支持，也不创建 crate/代码**。
 >
 > 本次重构依据：
-> - [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
+> - [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)
 >   （T1.3 v0.2）；
-> - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) 的语义分层；
+> - [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md) 的语义分层；
 > - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)
 >   与 [`rpc-framework-next-session-20261219-1450.md`](rpc-framework-next-session-20261219-1450.md)；
 > - 用户 2026-12-19 确认的决定（`mptp_absmq` 附录化、`Call`/`Head` 最小场景与默认
@@ -16,7 +16,7 @@
 > `96f85dc`。用户已于 2026-12-19 确认 T1.5 Q-01–Q-08 的步骤 2 工作默认；这些仍不是
 > 最终设计。
 > `mptp_absmq`、Iggy/Kafka 与跨进程 MQ 参考已移到
-> [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
+> [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)，
 > **不进入核心能力矩阵**。
 
 ## 0. 方法与范围
@@ -240,11 +240,11 @@ T1.5 Q-06/Q-07 又确认了步骤 2 的工作默认：回复用**专用结构化
 
 ## 7. 参考资料与附录
 
-- [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)：
+- [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)：
   T1.3 正式需求；
-- [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)：总纲与
+- [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)：总纲与
   语义分层；
-- [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)：
+- [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)：
   可选 `mptp_absmq` 规范与通信代价参考；
 - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)：
   独立评审；

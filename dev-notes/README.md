@@ -19,9 +19,9 @@
   已定稿并实现、验收通过（2026-12-16，已关闭；用户确认按推荐方案）。覆盖 cookie key/value 同构与命名空间隔离、
   `Cookie` 聚合数组 / `Set-Cookie` 重复头、`Expiration` 相对寿命、AuthToken 标准 cookie key、
   新增 `Auth_Challenge` 标准响应头、401/403 语义与 `abs_mptp` 标准 trait。
-  关联：[`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)、
-  [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)、
-  [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)。
+  关联：[`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)、
+  [`2026-12-15-1900-auth-token-cookie.md`](2026-12-15-1900-auth-token-cookie.md)、
+  [`2026-12-15-1935-auth-challenge-flow.md`](2026-12-15-1935-auth-challenge-flow.md)。
 - [#2 InMemCookiesJar：host/path/Secure/过期匹配与异步协作锁](https://github.com/ljsnogard/mptp_rpc/issues/2)：
   已定稿并实现、验收通过（2026-12-16，已关闭；用户确认按推荐方案）。覆盖 nouri request target 解析与 host/path
   规范化、域匹配与路径匹配、无 authority 时的 host 语义、Secure/显式 Cookie/响应状态策略、
@@ -42,8 +42,8 @@
   保持纯 path router（[str_util_rs#1](https://github.com/ljsnogard/str_util_rs/issues/1)），
   路径规范化由协议/请求入口统一定义，路由与 Cookie/Auth 共用。若未来协议扩展 authority，
   在 `abs_mptp` / `mptp_wire` 的通用 request-target 层用 `nouri` 解析一次，不交给路由模式。
-  关联：[`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)、
-  [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)。
+  关联：[`2026-10-20-0200-mptp-protocol.md`](2026-10-20-0200-mptp-protocol.md)、
+  [`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)。
 - [#6 统一 canonical path 规范化入口：路由与 Cookie/Auth 共用同一份 path](https://github.com/ljsnogard/mptp_rpc/issues/6)：
   已定稿并实现（2026-12-16，用户确认按推荐方案，已关闭）。在 `mptp_wire::path` 新增中性
   `normalize_path`（`cookies::normalize_path` 与 crate 根保留兼容 re-export）；服务端请求入口
@@ -95,11 +95,11 @@
 本目录保留**与语言无关的 MPTP 协议综述**，以及围绕 RPC 框架重构的决策与计划记录：
 
 - **RPC 框架可行性研究计划（草案，2026-12-19）**：
-  [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)
+  [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)
   为总纲；子计划分别为
-  [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md)（需求总结）、
-  [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)（ASP.NET Core 参考应用）、
-  [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md)（对比与缺口结论）。
+  [`2026-12-19-0934-rpc-framework-requirements-plan.md`](2026-12-19-0934-rpc-framework-requirements-plan.md)（需求总结）、
+  [`rpc-framework-aspnetcore-plan-20261219-0935.md`](archived/rpc-framework-aspnetcore-plan-20261219-0935.md)（ASP.NET Core 参考应用）、
+  [`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md)（对比与缺口结论）。
   目标是评估现有 `mptp_msging` / `mptp_serving` 基础设施是否足以支撑基于 Rust 的 MPTP RPC
   框架；当前均为未定稿计划，待讨论修正后按步骤执行。已明确：参考应用采用浏览器客户端
   与 ASP.NET Core 服务端，实时部分同时实现 SignalR 与 SSE，认证只用 Cookie，参考应用
@@ -107,46 +107,46 @@
   **当前状态：步骤 1 已按再评审收口；步骤 2 的 T2.1–T2.8 产出完成、待用户评审
   （参考应用、29 个真实 Kestrel 端口测试、浏览器冒烟与组件/源码文档），步骤 3 未开始。**
   步骤 1 产出：
-  [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)
+  [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)
   （T1.1/T1.2 需求与场景）、
-  [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)
+  [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)
   （T1.3 `R-*`）、
-  [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)
+  [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)
   （T1.4 `C-*`）、
-  [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)
+  [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)
   （T1.5 已确认的步骤 2 工作默认）。
   需求重复模式与组件组合的独立建模报告见
-  [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)；
+  [`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md)；
   `mptp_absmq` 仅作为可选框架间协作附录
-  [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
+  [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)，
   不进入核心/P0。前序独立评审（已归档）见
   [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)；
   最新再评审见
-  [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)，
+  [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)，
   配套愿景与价值评估见
-  [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)；
+  [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)；
   步骤 1 交接提示词（已归档）见
   [`archived/rpc-framework-next-session-20261219-1450.md`](archived/rpc-framework-next-session-20261219-1450.md)；
   步骤 2 交接提示词见
-  [`rpc-framework-next-session-20261219-1802.md`](rpc-framework-next-session-20261219-1802.md)。
+  [`rpc-framework-next-session-20261219-1802.md`](archived/rpc-framework-next-session-20261219-1802.md)。
   步骤 2 产出：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、
   组件协作/代码解析/R-C 覆盖/T1.5 观察
-  [`rpc-framework-aspnetcore-20261219-1830.md`](rpc-framework-aspnetcore-20261219-1830.md)、
+  [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、
   源码阅读与原理抽象
-  [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)、
+  [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)、
   开工阅读摘要与探针清单
-  [`rpc-framework-aspnetcore-startup-20261219-1815.md`](rpc-framework-aspnetcore-startup-20261219-1815.md)。
+  [`2026-12-19-1815-rpc-framework-aspnetcore-startup.md`](2026-12-19-1815-rpc-framework-aspnetcore-startup.md)。
   下一会话评审/后续交接见
-  [`rpc-framework-next-session-20261219-1900.md`](rpc-framework-next-session-20261219-1900.md)。
-- [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：
+  [`2026-12-19-1900-rpc-framework-next-session.md`](2026-12-19-1900-rpc-framework-next-session.md)。
+- [`docs/mptp-request-to-cookie.md`](../docs/mptp-request-to-cookie.md)：
   **使用指南**（非设计决定）：从 `MptpClient::view` 的最小请求开始，逐层解释请求前缀、
   头表、请求/回复体、结构化 `Cookie` / `Set-Cookie` 的线上字节与对端反应，直到
   `InMemCookiesJar` / `ClientPolicy` 自动携带与更新 Cookie。
-- [`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)：通信格式（前缀、头表、
+- [`2026-10-20-0200-mptp-protocol.md`](2026-10-20-0200-mptp-protocol.md)：通信格式（前缀、头表、
   定长 / 分块体、后缀流、会话顺序）与实现模型；
-- [`rpc-preludes-20261022-2110.md`](rpc-preludes-20261022-2110.md)：`rpc_core_v1::preludes`
+- [`rpc-preludes-20261022-2110.md`](archived/rpc-preludes-20261022-2110.md)：`rpc_core_v1::preludes`
   的导出内容与后续文档补全清单。
-- [`router-20261106-0112.md`](router-20261106-0112.md)：分层 router 的设计提案——
+- [`router-20261106-0112.md`](archived/router-20261106-0112.md)：分层 router 的设计提案——
   可注入的注册契约 `TrRouter`（**添加规则只有两个入口**：绑定 handler / 绑定子 router）
   与匹配契约 `TrRouteMatcher`；每个 router 以自己为根的局部路由表，父层不枚举子 router
   内部规则；每个 router 自带根 handler（顶层绝对根 / 子 router 相对根，下层未命中不上抛）；
@@ -156,14 +156,14 @@
   以及「资源 = handle + 绑定、不抽 `TrResource` trait」的资源模型；含 trait 设计与示例
   用法。初稿的两层 router / 全局单表 / level+interface+scope / 静态动态双入口等方案已被
   取代。
-- [`mptp-smux-20261110-0730.md`](mptp-smux-20261110-0730.md)：`mptp_smux` 的职责
+- [`2026-11-10-0730-mptp-smux.md`](2026-11-10-0730-mptp-smux.md)：`mptp_smux` 的职责
   边界与 README 依据：MPTP over `smux_v1` 的定位、与未来 `mptp_quic` 的共通点、
   当前各层使用方式、越界与缺口，以及 `client` / `server` feature 的目标划分。
-- [`mptp-smux-refactor-20261111-0650.md`](mptp-smux-refactor-20261111-0650.md)：
+- [`mptp-smux-refactor-20261111-0650.md`](archived/mptp-smux-refactor-20261111-0650.md)：
   `mptp_smux` 的七种 AccessMethod 标准实现、服务端单一 `TrServeHandler` / `MptpServlet`、
   `SessionCore` 共享会话、`no_std` + `client` / `server` feature，以及 Router 迁出本 crate
   的设计与验收清单。
-- [`mptp-smux-demo-20261111-1934.md`](mptp-smux-demo-20261111-1934.md)：
+- [`mptp-smux-demo-20261111-1934.md`](archived/mptp-smux-demo-20261111-1934.md)：
   `mptp_smux_v1_demo` 重写为 Bevy 太阳系场景的规划与实施记录：客户端 / 服务端直接
   MPTP，`abs_art-facade` + compio，每进程最多两个业务线程，Bevy 客户端 feature-gated，
   `bevy_egui` 滑杆，denco 编解码，每客户端一条 MPTP 连接；订阅模型为 `View` 目录发现 +
@@ -172,44 +172,41 @@
   （丢弃 `Response` 不可观察、对端消失时 `income_async` 不一定报错）及 demo 的业务层
   对策。2026-11-12 追加中文字体、行星纹理、双视角相机、可调光照与 `PlanetParams`
   广播的实施记录。
-- [`scene-param-evolution-20261112-1251.md`](scene-param-evolution-20261112-1251.md)：
+- [`scene-param-evolution-20261112-1251.md`](archived/scene-param-evolution-20261112-1251.md)：
   以 demo 的需求变化为例，记录 `mptp_smux` 的传输不变量、场景业务契约的不变量，以及
   `PlanetParams` 的可变范围、服务端清洗、开放纹理主题编号和后续需要新 API 的情形。
-- [`denco-migration-20261103-0551.md`](denco-migration-20261103-0551.md)：`mptp_smux` /
-  `abs_mptp_smux` 与下游 crate 适配新版 denco（默认分支 `9550d95`）与 abs_mm
-  dev/0.3.0 的改动、依赖统一与验证结果。
-- [`mptp-serving-framework-20261112-1845.md`](mptp-serving-framework-20261112-1845.md)：
+- [`2026-11-12-1845-mptp-serving-framework.md`](2026-11-12-1845-mptp-serving-framework.md)：
   MPTP 服务端框架设计：借鉴 ASP.NET Core 的四层关注点分离（路由只匹配、端点携带元数据、
   中间件按元数据执行策略、处理器只关心业务），用 Salvo 式基于路由规则的路径树组织功能；
   明确不用 Salvo 的 Depot（类型擦除状态袋）与 Tower 的 `Service`/`Layer` 类型体操。
-- [`mptp-api-plan-20261112-1850.md`](mptp-api-plan-20261112-1850.md)：
+- [`mptp-api-plan-20261112-1850.md`](archived/mptp-api-plan-20261112-1850.md)：
   MPTP/SMUX API 优化计划：客户端行为收敛到「方法糖 + 类型状态 builder + 显式半关闭 /
   取消 / 超时」，服务端升级为「端点 + 元数据 + 中间件 + 处理器」，并把 QUIC 做成
   `abs_smux` 的第二个实现（`abs_mptp` 继续依赖 `abs_smux`，不抽 `abs_mux`）；含 P0–P4
   分阶段与公开 API 变更清单。
-- [`integration-decisions-20261112-2045.md`](integration-decisions-20261112-2045.md)：
+- [`integration-decisions-20261112-2045.md`](archived/integration-decisions-20261112-2045.md)：
   集成阶段的设计决策：取消令牌进 `MptpContext` 引入 `K: Clone` 公开约束（暂缓待确认）、
   框架保持 `Send`-by-design（compio 需非 `Send` 变体）、`MptpConnection` 属 `mptp_smux`
   绑定层、demo 迁移按 tokio 先行 / compio 待后。
-- [`rpc-svc-macro-mptp-serving-20261112-2130.md`](rpc-svc-macro-mptp-serving-20261112-2130.md)：
+- [`rpc-svc-macro-mptp-serving-20261112-2130.md`](archived/rpc-svc-macro-mptp-serving-20261112-2130.md)：
   `rpc_svc_macro` 面向 `mptp_serving` 的改造方向（设计稿）：从「service trait + interface
   marker + body enum 分派」改成「每个方法 = 一个 `Endpoint`」的 C# Attribute 形状（方法 +
   路径 + 元数据 + 参数来源），宏直接落在 `RadixRouter` / `Endpoint` / `EndpointMetadata` /
   `TrEndpointHandler` 上，退役 `RpcRouter` / `TrRpcService` / `TrRpcCallCtx`；含三个框架侧
   前置缺口、理想语法、场景 demo 前后对照与 P0–P3 分阶段。
-- [`mptp-serving-gap-plan-20261113-0050.md`](mptp-serving-gap-plan-20261113-0050.md)：
+- [`mptp-serving-gap-plan-20261113-0050.md`](archived/mptp-serving-gap-plan-20261113-0050.md)：
   `mptp_serving` 对齐框架设计稿的差距清单（G1–G7）与分阶段实施计划（Phase A–F），含
   每阶段文件 / 步骤 / 验收门槛、风险回退，以及**开新会话接续用的提示词**；面向
   「本会话做不完、跨会话推进」的场景。
-- [`rpc-svc-macro-handlers-20261113-0700.md`](rpc-svc-macro-handlers-20261113-0700.md)：
+- [`rpc-svc-macro-handlers-20261113-0700.md`](archived/rpc-svc-macro-handlers-20261113-0700.md)：
   `rpc_svc_macro` 的 handler 形态扩展：尾参 `TrCancellationToken` 与自由函数 handler 的
   落地记录，以及闭包 `FnHandler` + `bind_handler!` 的可行性结论（受 Rust 生命周期约束
   不可行，附 spike 证据与替代方案）。
-- [`mptp-serving-implementation-20261113-0115.md`](mptp-serving-implementation-20261113-0115.md)：
+- [`mptp-serving-implementation-20261113-0115.md`](archived/mptp-serving-implementation-20261113-0115.md)：
   上述差距计划的实施记录（round 27–31 / Phase A–F）：C1 泛型请求级状态 `R`、D1 `next`
   回调洋葱的 arena 放置方案、兜底 500 与观测 hook、元数据分配器参数化与组元数据继承，
   以及遗留缺口（宏的非 Pull 端点参数来源、跨 router 自动继承等）。
-- [`rpc-code-first-trait-20261113-1230.md`](rpc-code-first-trait-20261113-1230.md)：
+- [`rpc-code-first-trait-20261113-1230.md`](archived/rpc-code-first-trait-20261113-1230.md)：
   恢复「用 trait 定义 RPC 协议」的 code-first 能力调研：先拆解 ASP.NET Core /
   protobuf-net.Grpc 的「interface → `Method` 描述符 → per-method Endpoint → handler →
   activator」链路，再给出 mptp_rpc 的落点——`#[rpc(service)]` / `#[rpc(namespace, services)]` /
@@ -218,7 +215,7 @@
   `impl_of` 生成；含 2026-11-13 评审决策（不兼容旧格式、独立 `rpc_serv_ext`、
   `RpcEndpointInfo`、去 `path` 术语、denco `()` 支持）、完整样式代码、P0–P5 计划与
   公开 API 变更清单。
-- [`rpc-svc-macro-call-20261115-1120.md`](rpc-svc-macro-call-20261115-1120.md)：
+- [`2026-11-15-1120-rpc-svc-macro-call.md`](2026-11-15-1120-rpc-svc-macro-call.md)：
   code-first Call 的宏落地记录——`#[rpc(service = "...", api = X)]` trait 与
   `#[rpc(impl_of(X))]` 的生成形状、隐藏关联类型 `__Req_*` / `__Call` 的跨 crate 命名方案、
   `mptp_im_demo` 迁移（手写 dispatcher 删除、类型 ID golden 不变）、两处实现偏差
@@ -231,31 +228,29 @@
 
 文件格式一律为 Markdown。
 
-`[日期]-[主题]-`，其中日期时间格式为 `YYYY-MM-DD-hhmm`。
+文件名一律为 `YYYY-MM-DD-HHMM-[主题].md`，即**日期和时间在前、主题在后**；日期时间取
+创建/整理该文档时的本地时间，例如 `2026-12-16-0634-client-server-policy.md`。
 
-- **模块类文档**：主题取模块名，例如 `connection-20261002-0548.md`；
+- **模块类文档**：主题取模块名，例如 `2026-10-02-0548-connection.md`；
 - **非模块类文档**：主题取文档自身的性质或方向，用小写英文短语，例如
-  `outlook-concurrency-20261002-2322.md`。
-- [`rpc-typed-push-pull-20261114-1300.md`](rpc-typed-push-pull-20261114-1300.md)：
+  `2026-10-02-2322-outlook-concurrency.md`。
+- `archived/` 内为历史归档，保留归档时的文件名，不随现行命名规则重命名。
+- [`rpc-typed-push-pull-20261114-1300.md`](archived/rpc-typed-push-pull-20261114-1300.md)：
   类型化 Pull / Push 与类型头协议的设计 + 实施记录：A-01 生命周期 spike（不改
   `TrAsyncIterator` GAT，用共享守卫状态）、`Just` / `Slot` 语义、显式 64 位
   `DataTypeId` 与版本规则、`Call` / `Post` / `Pull` / `Push` 方向表、
   `RpcDataTypeInfo` / `RpcEndpointInfo`、有限 Push 边界、`mptp_smux` 增量
   （`RequestSuffixStream` / `into_resp_suffix_async`）与未决风险。
-- [`type-id-denco-20261114-1945.md`](type-id-denco-20261114-1945.md)：用 denco 的结构化
+- [`2026-11-14-1945-type-id-denco.md`](2026-11-14-1945-type-id-denco.md)：用 denco 的结构化
   TypeId 统一 `Data_Type_Id` 的提案 + 决策记录：`rpc_core_v1/type-id` facade 默认开、
   `TrDataTypeId` blanket impl、`DataTypeId::from_nonzero_u64`、线上 ID 破坏的迁移、
   golden / 冲突检测、`rpc_svc_macro` 的 opt-in 提案（未实施，A-08 仍 GAP）与其余子项目
   的“改 / 不改”结论。
-- [`rpc-svc-macro-next-session-20261115.md`](rpc-svc-macro-next-session-20261115.md)：
-  下一会话实施 `rpc_svc_macro` Call 请求信封的交接提示词：基线、**哪些章节仍是现行
-  设计、哪些是旧形状**、宏的 trait / `impl_of` 目标输出、`CC-01..CC-20` 验收、已知坑与
-  推荐步骤；开头带有 demo 工作区未提交变更的警告。
-- [`rpc-client-headers-20261115-1600.md`](rpc-client-headers-20261115-1600.md)：
+- [`rpc-client-headers-20261115-1600.md`](archived/rpc-client-headers-20261115-1600.md)：
   typed unary 客户端携带额外请求头的决策 + 实施记录：C1 / C2 / C3 选型，
   `ClientProxy::with_headers` + `call_endpoint_typed_with_headers_async` 的公开 API、
   宏生成代理的接线、合并顺序（额外头先写、协议头后写）、兼容性 / 迁移与验证。
-- [`rpc-session-cookie-proposal-20261116-0843.md`](rpc-session-cookie-proposal-20261116-0843.md)：
+- [`rpc-session-cookie-proposal-20261116-0843.md`](archived/rpc-session-cookie-proposal-20261116-0843.md)：
   **提案草案（未实施）**：MPTP 会话与 Cookie 语义。把 demo 的「手动附头」升级为框架能力：
   `mptp_wire::cookie`（解析 / 序列化）、`MptpClient` 连接级 `CookieJar`（自动处理
   `Set-Cookie` / `Cookie`，Pull / Push / unary 一致）、`ServingSession` 待写回复头
@@ -273,7 +268,7 @@
   （`UseAuthentication` / `UseAuthorization` / `[Authorize]` / `SignInAsync` / policy
   provider / result handler）、为什么不需要宏、服务端 / 客户端最小机制、收益与代价，
   以及唯一建议的可选宏改动：通用 `install_into_with_metadata` hook。
-- [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)：
+- [`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)：
   **设计草案 v4（未定稿）**：带 authority 的 MPTP 结构化 Cookie 与
   `mptp_wire::InMemCookiesJar`。MPTP cookie 的 key/value 与 header 同构（key 为数字或字符串，
   value 为数字或带 `type_id` 的 MessagePack 对象），而不是 HTTP 文本。v2 吸收评审意见：
@@ -291,7 +286,7 @@
   `url` 参数、借用返回与 `Send + Sync`/异步锁冲突、`TrConfig::CookiesJar` 缺实例与挂点）、
   InMemJar 的身份/作用域/过期/排序/容量/wire 形状、测试与待决问题，以及与旧会话 cookie 提案的
   取代关系。
-- [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)：
+- [`2026-12-15-1900-auth-token-cookie.md`](2026-12-15-1900-auth-token-cookie.md)：
   **规范草案（未定稿）**：MPTP AuthToken Cookie 表示。调研结论是 HTTP 没有统一的
   AuthToken cookie RFC；相关规范只有 RFC 9110 的认证框架、RFC 6750 Bearer token
   （禁止明文 cookie 存 bearer token、要求 TLS/短寿命/audience）、RFC 8959
@@ -299,7 +294,7 @@
   `"mptp.auth_token"` 标准 cookie key + `AuthToken{token: Bin}` 结构化值 + 强制
   `secure`/host-only/窄 Path/短 TTL/轮换/不记录等要求，并给出与 `Authorization` 头的
   优先级约定与待决问题。
-- [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)：
+- [`2026-12-15-1935-auth-challenge-flow.md`](2026-12-15-1935-auth-challenge-flow.md)：
   **研判草案（未定稿）**：公共 / 受保护资源场景下的认证挑战与无感验证。结论：客户端
   无需预先知道哪些 API 要认证；服务端用 401 + 结构化 `AuthChallenge`（error/realm/
   scopes/可选 login_location）引导，403 表示凭据有效但权限不足；有效 token 期间由

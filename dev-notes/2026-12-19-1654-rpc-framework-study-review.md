@@ -6,9 +6,9 @@
 >
 > 前序评审归档：[`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)
 >
-> 评审对象：[`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)（v0.4）及其关联的步骤 1 全部产出与子计划文档（`0934` v0.3、`0935` v0.3、`0936` v0.3、`1006` v0.7、`1215` v0.3、`1248` v0.3、`1315` v0.4、`1516` 开放问题 v0.2、`1516` 附录），以及同期修订的 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)。
+> 评审对象：[`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)（v0.4）及其关联的步骤 1 全部产出与子计划文档（`0934` v0.3、`0935` v0.3、`0936` v0.3、`1006` v0.7、`1215` v0.3、`1248` v0.3、`1315` v0.4、`1516` 开放问题 v0.2、`1516` 附录），以及同期修订的 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)。
 >
-> 配套评估文档：[`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)（设计愿景感知与实战价值评估）。
+> 配套评估文档：[`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)（设计愿景感知与实战价值评估）。
 
 ---
 
@@ -24,11 +24,11 @@
 
 | 维度 | 修订结果 | 依据文档 |
 | --- | --- | --- |
-| 范围收口 | 明确切分“RPC 框架核心必选范围”与“应用支撑/远期扩展”；`mptp_absmq` 与 Iggy/Kafka 借鉴已剥离为可选附录，不再进入 P0 或步骤 3 核心缺口矩阵 | [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) §1.4、[`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md) |
-| 分层统一 | 保留根 [`../README.md`](../README.md) 的 crate 栈 `L0–L4`，研究文档统一改用总纲 §1.4.3 的七个语义层；模式报告 `1215` v0.3 废止旧 `L0–L4` 改用“模式职责域”，与步骤 3 子计划 §3.2 完全对齐 | [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md) §1.4.3、[`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md) v0.3、[`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md) §3.2 |
-| T1.3 需求质量 | 恢复“交流模型”列并拆出独立的步骤 2 验收标准与步骤 3 判定口径；完成去设计化；P0 从 43/51 收敛至 **25/34**；补齐 `R-CTX-01`、请求绑定、响应构造、客户端细分以及七种 `AccessMethod` 覆盖矩阵（纳入 `Call` 与默认 `Head` 自省） | [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md) v0.3 |
-| T1.4 能力与事实校正 | 删除失真“现状代码示例”，改为只读核对过的真实符号摘录（`Endpoint::new` 带分配器 `B` 的 `Arc`、`AuthMiddleware::new(verifier)`、`RadixRouter::new`）；核心能力细化到可直接对接步骤 3 源码符号的颗粒度 | [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md) v0.4、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（`f0a5405`） |
-| T1.5 开放问题收敛 | 补齐 T1.5，将步骤 2 前必须拍板的 Q-01–Q-08 逐项获用户确认（标注为工作默认、非最终设计），并与留待步骤 2/3 观察判定的 `O-01`–`O-09` 清晰隔离 | [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md) v0.2 |
+| 范围收口 | 明确切分“RPC 框架核心必选范围”与“应用支撑/远期扩展”；`mptp_absmq` 与 Iggy/Kafka 借鉴已剥离为可选附录，不再进入 P0 或步骤 3 核心缺口矩阵 | [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md) §1.4、[`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) |
+| 分层统一 | 保留根 [`../README.md`](../README.md) 的 crate 栈 `L0–L4`，研究文档统一改用总纲 §1.4.3 的七个语义层；模式报告 `1215` v0.3 废止旧 `L0–L4` 改用“模式职责域”，与步骤 3 子计划 §3.2 完全对齐 | [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md) §1.4.3、[`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md) v0.3、[`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md) §3.2 |
+| T1.3 需求质量 | 恢复“交流模型”列并拆出独立的步骤 2 验收标准与步骤 3 判定口径；完成去设计化；P0 从 43/51 收敛至 **25/34**；补齐 `R-CTX-01`、请求绑定、响应构造、客户端细分以及七种 `AccessMethod` 覆盖矩阵（纳入 `Call` 与默认 `Head` 自省） | [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md) v0.3 |
+| T1.4 能力与事实校正 | 删除失真“现状代码示例”，改为只读核对过的真实符号摘录（`Endpoint::new` 带分配器 `B` 的 `Arc`、`AuthMiddleware::new(verifier)`、`RadixRouter::new`）；核心能力细化到可直接对接步骤 3 源码符号的颗粒度 | [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md) v0.4、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（`f0a5405`） |
+| T1.5 开放问题收敛 | 补齐 T1.5，将步骤 2 前必须拍板的 Q-01–Q-08 逐项获用户确认（标注为工作默认、非最终设计），并与留待步骤 2/3 观察判定的 `O-01`–`O-09` 清晰隔离 | [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md) v0.2 |
 | 步骤 2 源码边界 | 在步骤 2 子计划 T2.8 补上了最小必读 ASP.NET Core 源码清单（路由、认证/授权、MVC Invoker、SignalR Dispatcher/LifetimeManager、Channel/SSE），避免了无边界发散 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md) v0.3 |
 
 ---
@@ -38,14 +38,14 @@
 ### 3.1 轻量级同步瑕疵与死链（建议启动步骤 2 前顺手修平）
 
 1. **旧评审报告归档后的死链**：
-   - `d5726f3` 将旧评审移至 [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)，但 [`README.md`](README.md)、[`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)、[`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md) 与 [`rpc-framework-next-session-20261219-1450.md`](rpc-framework-next-session-20261219-1450.md) 中的相对链接仍指向未归档路径 `rpc-framework-study-review-20261219-1431.md`。
+   - `d5726f3` 将旧评审移至 [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)，但 [`README.md`](README.md)、[`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)、[`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md) 与 [`rpc-framework-next-session-20261219-1450.md`](rpc-framework-next-session-20261219-1450.md) 中的相对链接仍指向未归档路径 `rpc-framework-study-review-20261219-1431.md`。
 2. **`DESIGN_BLUEPRINT.md` 装配示例修改不彻底**：
    - `f0a5405` 校正了手写 handler 的 `bump_clone()`/`bump_future_`，但随后的“服务端装配”代码块（[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md#L387-L408)）仍直接写了 `ImRouter::new(Arc::new(FallbackHandler))` 和 `Endpoint::new(..., Arc::new(RoomHeadHandler::new_(...)))`，与上方 L368–L370“不能照抄无分配器的 `Arc::new`”的提示形成自相矛盾。
 3. **步骤 2 子计划（`0935` v0.3）正文工作项未完全同步 T1.5**：
    - 虽然头部和 §8 已引用 Q-01–Q-08，但正文 T2.4 仍把“创建房间、删除表情包”标为可选，且漏掉了新增的 `Call` 最小场景（当前用户资料查询 `R-API-04`）与默认 `Head` 自省（`R-API-05`）；
    - T2.5 仍写“按待确认问题补齐（Fetch 流式请求体或最小 WebSocket）”，未同步为已确认的最小 WebSocket（Q-04）。
 4. **总纲 §2 表格残留旧表述**：
-   - [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md#L146) §2 表格中“注册/登录/登出”仍写着“`Call` 或 `Post`（待步骤 1 确认）”，与步骤 1 已确认的 `Post`/`Drop` + `Call` 另设当前用户资料查询场景略有滞后。
+   - [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md#L146) §2 表格中“注册/登录/登出”仍写着“`Call` 或 `Post`（待步骤 1 确认）”，与步骤 1 已确认的 `Post`/`Drop` + `Call` 另设当前用户资料查询场景略有滞后。
 
 ### 3.2 进入步骤 2/3 时必须正面回答的三个深层架构张力
 

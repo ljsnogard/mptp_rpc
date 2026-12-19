@@ -23,14 +23,14 @@
 按步骤 2 交接提示词顺序阅读：
 
 - [`README.md`](README.md)（issue 索引、研究文档定位与命名规范）；
-- [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)（总纲 v0.6）；
-- [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md) 与
-  [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)；
+- [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)（总纲 v0.6）；
+- [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md) 与
+  [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)；
 - [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)（步骤 2 子计划）；
-- [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)（`R-*`）与
-  [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)（`C-*`）；
-- [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)（T1.5）；
-- [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)（T1.1/T1.2 场景，重点 §3）、
+- [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)（`R-*`）与
+  [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)（`C-*`）；
+- [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)（T1.5）；
+- [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)（T1.1/T1.2 场景，重点 §3）、
   [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、[`../README.md`](../README.md)；
 - 当前源码要点：`crates/mptp_serving/src/{lib,endpoint_,handler_,middleware_,metadata_,context_,serve_handler_,router_,auth}.rs`、
   `crates/rpc_core_v1/src/client/{proxy_,typed_}.rs` 与 `stream/`、`crates/mptp_msging/src/request_.rs`、

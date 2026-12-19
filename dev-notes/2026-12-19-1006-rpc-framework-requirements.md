@@ -19,23 +19,23 @@
 > 注销/过期立即终止流；一条流只承载一个 `Pull` 或 `Push`；状态码统一 `400` 等。
 >
 > v0.5（2026-12-19）：完成 T1.3；正式 `R-*` 需求清单见独立目录
-> [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，
+> [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，
 > 已合并 `B-*`、T1.2 场景需求及模式报告中的服务端自组织/基础设施隐含需求。
 >
 > v0.6（2026-12-19）：完成 T1.4；能力清单与 `mptp_absmq`/通信代价选型见
-> [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)。
+> [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)。
 >
 > v0.7（2026-12-19）：按用户确认与评审报告同步步骤 1 收口：新增 `Call` 最小场景与
 > 默认 `Head`/自省场景；历史分页按 T1.5 Q-02 使用请求头；房间参与者/历史按 Q-01；
 > 管理员会话寻址按 Q-03；SSE `Push` 对照按 Q-04；`Call` 最小操作按 Q-05；`Head`
 > 临时载体/自省边界按 Q-06/Q-07；其余工作默认按 Q-08。`mptp_absmq` 附录化，不再作为
 > 核心需求。T1.5 见
-> [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)；
+> [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)；
 > 可选附录见
-> [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
+> [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)。
 >
-> 上位计划：[步骤 1 子计划](rpc-framework-requirements-plan-20261219-0934.md)、
-> [研究总纲](rpc-framework-study-20261219-0933.md)。
+> 上位计划：[步骤 1 子计划](2026-12-19-0934-rpc-framework-requirements-plan.md)、
+> [研究总纲](2026-12-19-0933-rpc-framework-study.md)。
 >
 > 基线：`mptp_rpc` commit `fe0341c`（本轮修订起点 `6846ad6`）；需求来源
 > [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（2026-12-19 措辞修订）。
@@ -478,7 +478,7 @@ chat session 的权限；管理员如何创建/授权不在最小场景细节内
 **2026-12-19 T1.5 已确认的步骤 2 工作默认**：Q-01 参与者/历史、Q-02 历史分页请求头、
 Q-03 会话寻址、Q-04 SSE `Push` 用最小 WebSocket、Q-05 `Call` 最小操作、Q-06 专用
 结构化 `Head` 头、Q-07 最小静态自省、Q-08 其余工作默认。它们不是最终设计，详见
-[`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)。
+[`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)。
 
 **原待确认问题记录（保留问题原文，最新确认状态以 T1.5 为准）**：
 
@@ -644,15 +644,15 @@ Q-03 会话寻址、Q-04 SSE `Push` 用最小 WebSocket、Q-05 `Call` 最小操�
 ## 8. 下一步
 
 协议架构建模与组件组合参考报告见
-[`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
+[`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md)
 （独立报告，仅作来源与模式参考）；T1.3 正式需求清单见
-[`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)；
+[`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)；
 T1.4 能力清单见
-[`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)；
+[`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)；
 T1.5 开放问题与步骤 2 工作默认见
-[`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)；
+[`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)；
 `mptp_absmq` 只保留在可选附录
-[`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
+[`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)。
 
 1. 步骤 1 的 T1.1–T1.5 已产出；等待用户完成最终评审并确认收口。
 2. 步骤 2 只在用户确认步骤 1 收口后开始，按 T1.5 已确认的步骤 2 工作默认实现/观察
@@ -667,14 +667,14 @@ T1.5 开放问题与步骤 2 工作默认见
 | 2026-12-19 | `6165ce0` | 按用户评审意见修正宏/客户端载体/Shared/controller 路由模式与强类型参数绑定 | 本文件 | 草案 v0.2，待评审 |
 | 2026-12-19 | `eb81903` | 新增 T1.2 聊天室应用场景细化（`S-*`/`S-Q-*`）；同步 BLUEPRINT 2026-12-19 修订 | 本文件 | 草案 v0.3，待评审 |
 | 2026-12-19 | `396b7a3` | 按用户评审修订 T1.2：session Drop 权限、公共 Pull/个人 Push 分流、房间生命周期、历史 View、ring 背压、状态码 400 | 本文件 | 草案 v0.4，待评审 |
-| 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、T1.2 场景需求及模式报告的隐含服务端自组织需求，形成 `R-*` 清单 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `d639f72` | T1.3：完成正式 `R-*` 清单（含当时纳入的 `mptp_absmq` 等候选） | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `a969bdf` | T1.4：完成能力清单与通信设施选型 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `0a363ee` | T1.4：补充分层含义与 Rust 协作示例 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.2，待评审 |
+| 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、T1.2 场景需求及模式报告的隐含服务端自组织需求，形成 `R-*` 清单 | `2026-12-19-1248-rpc-framework-requirements-r.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `d639f72` | T1.3：完成正式 `R-*` 清单（含当时纳入的 `mptp_absmq` 等候选） | `2026-12-19-1248-rpc-framework-requirements-r.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `a969bdf` | T1.4：完成能力清单与通信设施选型 | `2026-12-19-1315-rpc-framework-capabilities.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `0a363ee` | T1.4：补充分层含义与 Rust 协作示例 | `2026-12-19-1315-rpc-framework-capabilities.md` | 草案 v0.2，待评审 |
 | 2026-12-19 | `6846ad6` | 记录独立评审报告与下一会话交接提示词 | 评审/交接文档 | 参考 |
 | 2026-12-19 | `c23e8b2` | 任务 A：明确核心范围/语义分层，建立 `mptp_absmq` 可选附录 | 总纲、附录 | 已完成 |
-| 2026-12-19 | `105586f` | 任务 B：重构 T1.3，补字段/去设计化/收敛 P0/Call-Head-上下文-绑定-响应-客户端 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.2 |
-| 2026-12-19 | `96f85dc` | 任务 C：重塑 T1.4，能力细化、示例纠正、Head 自省能力 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.3 |
-| 2026-12-19 | `570fbcd` | 任务 D：补齐 T1.5 待确认草案 | `rpc-framework-open-questions-20261219-1516.md` | 草案 v0.1，待确认 |
+| 2026-12-19 | `105586f` | 任务 B：重构 T1.3，补字段/去设计化/收敛 P0/Call-Head-上下文-绑定-响应-客户端 | `2026-12-19-1248-rpc-framework-requirements-r.md` | 草案 v0.2 |
+| 2026-12-19 | `96f85dc` | 任务 C：重塑 T1.4，能力细化、示例纠正、Head 自省能力 | `2026-12-19-1315-rpc-framework-capabilities.md` | 草案 v0.3 |
+| 2026-12-19 | `570fbcd` | 任务 D：补齐 T1.5 待确认草案 | `2026-12-19-1516-rpc-framework-open-questions.md` | 草案 v0.1，待确认 |
 | 2026-12-19 | `fe0341c` | 用户确认 T1.5 工作默认并同步 R/C | 三份需求/能力/问题文档 | 工作假设确认 |
 | 2026-12-19 | `fe0341c` | 任务 E：T1.1/T1.2 增加 Call/Head 场景并同步 T1.5 确认结果 | 本文件 | 草案 v0.7 |

@@ -6,10 +6,10 @@
 - 触发：Cookie 很大程度是为 AuthToken 服务的；需要先弄清 HTTP 是否存在可直接照搬的
   AuthToken cookie 规范，再决定 MPTP 的 AuthToken cookie 形状。
 - 相关文档：
-  [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)（MPTP 结构化 Cookie 与
-  InMemCookiesJar 设计）、[`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)
+  [`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)（MPTP 结构化 Cookie 与
+  InMemCookiesJar 设计）、[`2026-12-15-1935-auth-challenge-flow.md`](2026-12-15-1935-auth-challenge-flow.md)
   （认证挑战与无感验证流程）、
-  [`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)。
+  [`2026-10-20-0200-mptp-protocol.md`](2026-10-20-0200-mptp-protocol.md)。
 - 说明：本文的「标准」是 MPTP 自己的协议约定，不是 HTTP 的复刻；HTTP 相关标准只作为语义、
   安全要求和可互操作表示法的依据。
 

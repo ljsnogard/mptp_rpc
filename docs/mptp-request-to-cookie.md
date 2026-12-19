@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17
 - 定位：**当前实现的库使用指南**（不是新的协议决定；协议决定以 issue 与
-  [`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md) 为准）。
+  [`2026-10-20-0200-mptp-protocol.md`](2026-10-20-0200-mptp-protocol.md) 为准）。
 - 适用范围：从「发起一次最简单的 MPTP 请求」讲到「让请求带上结构化的 Cookie」。
   以 `mptp_smux` 的客户端 / 服务端 API 为表面入口，再展开到 `mptp_wire` 的线上数据与
   `mptp_client` 的新插件客户端，以及仍保留给 #12 的 `rpc_core_v1` 旧策略层。
@@ -520,13 +520,13 @@ let policy = ClientPolicy::new()
 
 ## 5. 相关文档与代码索引
 
-- 协议总览：[`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)
+- 协议总览：[`2026-10-20-0200-mptp-protocol.md`](2026-10-20-0200-mptp-protocol.md)
 - 结构化 Cookie / `InMemCookiesJar` 设计背景：
-  [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)
+  [`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)
 - AuthToken Cookie：
-  [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)
+  [`2026-12-15-1900-auth-token-cookie.md`](2026-12-15-1900-auth-token-cookie.md)
 - 认证挑战与有限重试：
-  [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)、
+  [`2026-12-15-1935-auth-challenge-flow.md`](2026-12-15-1935-auth-challenge-flow.md)、
   [`2026-12-16-0634-client-server-policy.md`](2026-12-16-0634-client-server-policy.md)
 - 请求前缀 / 头表 / 体：
   [`crates/mptp_wire/src/prefix.rs`](../crates/mptp_wire/src/prefix.rs)、

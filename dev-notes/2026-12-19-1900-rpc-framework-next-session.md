@@ -35,11 +35,11 @@ ASP.NET Core 自身实现细节、组件百科、API 用法或本轮工作过程
 ## 1. 必读材料（按需读，目标是回答上面的问题）
 
 1. 本提示词；[`README.md`](README.md)（issue 索引、当前状态、文件入口）；
-2. [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)：范围、术语、
+2. [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)：范围、术语、
    语义分层与阶段边界；
-3. [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)（`R-*`）、
-   [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)（`C-*`）、
-   [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)（T1.5，
+3. [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)（`R-*`）、
+   [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)（`C-*`）、
+   [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)（T1.5，
    重点 Q-01–Q-08 工作默认与 O-10–O-13）；
 4. [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)：协议端/服务端/客户端三方分工、`Call`/controller/
    手写 handler 的目标形状、router 与元数据契约、能力边界；
@@ -47,8 +47,8 @@ ASP.NET Core 自身实现细节、组件百科、API 用法或本轮工作过程
    `../external/aspnetcore-chat/src/AspNetCoreChat/`、`wwwroot/`。**以实际代码中的调用点为准**，
    不要从 ASP.NET Core 教程倒推应用用了什么；
 6. 上一版步骤 2 文档（仅作为“可保留分析的来源”，不是写作模板）：
-   [`rpc-framework-aspnetcore-20261219-1830.md`](rpc-framework-aspnetcore-20261219-1830.md)、
-   [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)。
+   [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、
+   [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)。
    其中的源码路径/行号可辅助定位，但应按本次问题重新核对；
 7. 当前 Rust 源码（用实际符号与代码作证据，不凭旧文档印象）：
    `crates/mptp_serving`（`Endpoint`、`EndpointMetadata`、`RadixRouter`、`TrMiddleware`/`Pipeline`、

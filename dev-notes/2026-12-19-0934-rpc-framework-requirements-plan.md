@@ -1,19 +1,19 @@
 # 步骤 1 子计划：需求总结（DESIGN_BLUEPRINT + 聊天室应用）
 
 > 状态：**草案 v0.5（2026-12-19，步骤 1 已收口；步骤 2 待执行）**。
-> 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
+> 上位文档：[RPC 框架可行性研究计划总纲](2026-12-19-0933-rpc-framework-study.md)。
 > 下一步：[步骤 2 子计划：ASP.NET Core 参考应用](rpc-framework-aspnetcore-plan-20261219-0935.md)。
-> 当前产出：[`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)、
-> [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)、
-> [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)、
-> [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)
+> 当前产出：[`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)、
+> [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)、
+> [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)、
+> [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)
 > （T1.1/T1.2 需求与场景、T1.3 R-*、T1.4 C-*、T1.5 已确认的步骤 2 工作默认）；
 > 另见模式报告与可选附录
-> [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
+> [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)。
 > 最新再评审见
-> [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)
+> [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)
 > （判定达到收口标准），配套愿景评估见
-> [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)。
+> [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)。
 > 步骤 2 交接提示词见
 > [`rpc-framework-next-session-20261219-1802.md`](rpc-framework-next-session-20261219-1802.md)。
 >
@@ -41,9 +41,9 @@
   中的 crate 职责表、关键概念映射表；
 - 相关既有讨论：
   - [`2026-12-16-0634-client-server-policy.md`](2026-12-16-0634-client-server-policy.md)
-  - [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)
-  - [`mptp-serving-framework-20261112-1845.md`](mptp-serving-framework-20261112-1845.md)
-  - [`rpc-svc-macro-call-20261115-1120.md`](rpc-svc-macro-call-20261115-1120.md)
+  - [`2026-12-15-1935-auth-challenge-flow.md`](2026-12-15-1935-auth-challenge-flow.md)
+  - [`2026-11-12-1845-mptp-serving-framework.md`](2026-11-12-1845-mptp-serving-framework.md)
+  - [`2026-11-15-1120-rpc-svc-macro-call.md`](2026-11-15-1120-rpc-svc-macro-call.md)
   - [`archived/rpc-session-cookie-proposal-20261116-0843.md`](archived/rpc-session-cookie-proposal-20261116-0843.md)
 - 当前的 crate 实现状态，尤其是 `mptp_msging`、`mptp_serving` 与 `rpc_core_v1`；#12
   的迁移状态记录为背景，而不是本阶段的缺口结论。`rpc_svc_macro` 将在完整参考结论后
@@ -133,19 +133,19 @@
 
 实际产出文档：
 
-1. [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)：
+1. [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)：
    使用背景与范围、使用者模型摘要、T1.2 聊天室/表情包/认证场景、MPTP 语义映射、
    `Call`/`Head` 最小场景、E2E 剧本与 `B-*` 来源线索；
-2. [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)：
+2. [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)：
    T1.3 正式 `R-*`（完整字段、七种方法矩阵、来源与 `B-BOUND-*` 处理）；
-3. [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)：
+3. [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)：
    T1.4 `C-*` 能力清单与模块/符号候选，含默认 `Head`/自省能力；
-4. [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)：
+4. [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)：
    T1.5 开放问题、步骤 2 工作默认与用户确认记录；
 5. 参考与附录：
-   [`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
+   [`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md)
    （重复模式/组件组合，仅来源参考）与
-   [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)
+   [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)
    （`mptp_absmq` 可选规范，不进入核心矩阵）。
 
 ## 5. 验收门槛
@@ -181,22 +181,22 @@
 | --- | --- | --- | --- | --- |
 | 2026-12-19 | 待执行时填写 | 建立子计划 | 本文件 | 草案 |
 | 2026-12-19 | b282856 之后 | 吸收术语与范围澄清（v0.2） | 本文件 | 草案 |
-| 2026-12-19 | `258bec1` | T1.1：从 `DESIGN_BLUEPRINT` 提炼需求线索 | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `eb81903` | T1.2：聊天室应用场景细化（`S-*`/`S-Q-*`） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.3，待评审 |
-| 2026-12-19 | `396b7a3` | 按评审修订 T1.2（session/Pull/Push 分流、房间生命周期、历史 View、ring 背压等） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.4，待评审 |
-| 2026-12-19 | `2497cff` | 需求重复模式与组件组合建模（独立报告，未进入 T1.3） | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.1，参考用 |
-| 2026-12-19 | `8aabc03` | 按评审意见将组件模型按层重组，区分通用基础设施与 demo，并补充消息日志/Kafka 类抽象分析 | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.2，参考用 |
-| 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、`S-*` 与模式报告的隐含服务端自组织需求 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `d639f72` | T1.3：完成正式 `R-*` 清单 | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `a969bdf` | T1.4：能力清单（`C-*`）、`mptp_absmq` 候选规范与通信代价选型 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.1，待评审 |
-| 2026-12-19 | `0a363ee` | 补充 T1.4：分层含义/实现阶段、层间协作与 Rust 代码示例 | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.2，待评审 |
+| 2026-12-19 | `258bec1` | T1.1：从 `DESIGN_BLUEPRINT` 提炼需求线索 | `2026-12-19-1006-rpc-framework-requirements.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `eb81903` | T1.2：聊天室应用场景细化（`S-*`/`S-Q-*`） | `2026-12-19-1006-rpc-framework-requirements.md` | 草案 v0.3，待评审 |
+| 2026-12-19 | `396b7a3` | 按评审修订 T1.2（session/Pull/Push 分流、房间生命周期、历史 View、ring 背压等） | `2026-12-19-1006-rpc-framework-requirements.md` | 草案 v0.4，待评审 |
+| 2026-12-19 | `2497cff` | 需求重复模式与组件组合建模（独立报告，未进入 T1.3） | `2026-12-19-1215-rpc-framework-pattern-model.md` | 草案 v0.1，参考用 |
+| 2026-12-19 | `8aabc03` | 按评审意见将组件模型按层重组，区分通用基础设施与 demo，并补充消息日志/Kafka 类抽象分析 | `2026-12-19-1215-rpc-framework-pattern-model.md` | 草案 v0.2，参考用 |
+| 2026-12-19 | `649c3e7` | T1.3：合并 `B-*`、`S-*` 与模式报告的隐含服务端自组织需求 | `2026-12-19-1248-rpc-framework-requirements-r.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `d639f72` | T1.3：完成正式 `R-*` 清单 | `2026-12-19-1248-rpc-framework-requirements-r.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `a969bdf` | T1.4：能力清单（`C-*`）、`mptp_absmq` 候选规范与通信代价选型 | `2026-12-19-1315-rpc-framework-capabilities.md` | 草案 v0.1，待评审 |
+| 2026-12-19 | `0a363ee` | 补充 T1.4：分层含义/实现阶段、层间协作与 Rust 代码示例 | `2026-12-19-1315-rpc-framework-capabilities.md` | 草案 v0.2，待评审 |
 | 2026-12-19 | `6846ad6` | 记录独立评审与下一会话交接提示词 | 评审/交接文档 | 参考 |
 | 2026-12-19 | `c23e8b2` | 任务 A：核心范围/语义分层与 `mptp_absmq` 可选附录 | 总纲、附录 | 已完成 |
-| 2026-12-19 | `105586f` | 任务 B：重构 T1.3（字段、去设计化、P0 收敛、Call/Head、上下文/绑定/响应、客户端） | `rpc-framework-requirements-r-20261219-1248.md` | 草案 v0.2 |
-| 2026-12-19 | `96f85dc` | 任务 C：重塑 T1.4（核心能力细化、示例纠正、Head 自省） | `rpc-framework-capabilities-20261219-1315.md` | 草案 v0.3 |
-| 2026-12-19 | `570fbcd` | 任务 D：补齐 T1.5 待确认草案 | `rpc-framework-open-questions-20261219-1516.md` | 草案 v0.1，待确认 |
+| 2026-12-19 | `105586f` | 任务 B：重构 T1.3（字段、去设计化、P0 收敛、Call/Head、上下文/绑定/响应、客户端） | `2026-12-19-1248-rpc-framework-requirements-r.md` | 草案 v0.2 |
+| 2026-12-19 | `96f85dc` | 任务 C：重塑 T1.4（核心能力细化、示例纠正、Head 自省） | `2026-12-19-1315-rpc-framework-capabilities.md` | 草案 v0.3 |
+| 2026-12-19 | `570fbcd` | 任务 D：补齐 T1.5 待确认草案 | `2026-12-19-1516-rpc-framework-open-questions.md` | 草案 v0.1，待确认 |
 | 2026-12-19 | `fe0341c` | 用户确认 T1.5 Q-01–Q-08 并同步 R/C 工作假设 | 三份主文档 | 工作假设已确认 |
-| 2026-12-19 | `08a50e8` | 任务 E：同步 T1.1/T1.2 的 Call/Head 场景与确认结果 | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.7 |
+| 2026-12-19 | `08a50e8` | 任务 E：同步 T1.1/T1.2 的 Call/Head 场景与确认结果 | `2026-12-19-1006-rpc-framework-requirements.md` | 草案 v0.7 |
 | 2026-12-19 | `08a50e8` | 任务 E：同步总纲、子计划与 README 的链接/状态/基线 | 本文件及导航文档 | 步骤 1 主文档完成，待用户收口 |
 | 2026-12-19 | `2f55630` | 引入再评审与设计愿景/价值评估 | 评审/愿景文档 | 再评审判定达到收口标准 |
 | 2026-12-19 | `2f55630` | 按再评审修复轻量同步；T1.5 增补 O-10–O-13 与实施条件 | T1.5、总纲、步骤 2 子计划、蓝图等 | 本次收口修订 |

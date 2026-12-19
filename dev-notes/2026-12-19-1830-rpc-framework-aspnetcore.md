@@ -7,7 +7,7 @@
 > 参考应用：[`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)；运行/测试/账号说明见
 > [`../external/aspnetcore-chat/README.md`](../external/aspnetcore-chat/README.md)。
 > 源码阅读与原理抽象见
-> [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)。
+> [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)。
 >
 > 基线：步骤 2 开工提交 `7d3f245`（阅读摘要/探针清单）；代码/测试提交 `6820c3e`–`99e525a`
 > （T2.1–T2.6、补充测试与 SSE 委托内建结果；文档提交在其后）；环境 .NET SDK `10.0.404`、
@@ -62,7 +62,7 @@
 | 浏览器冒烟 | 2026-12-19 用本机 Chromium + Playwright 驱动：匿名 401 挑战、注册不自动登录、登录、Call、创建房间、默认 Head、SignalR Pull/Push/回显、SSE + WebSocket fan-out、请求头历史、上传、登出终止三条流；脚本在 `.tmp` 未入库 |
 | 应用 README | `external/aspnetcore-chat/README.md`：运行命令、账号、端点/流、已知限制、版本/包版本 |
 | 本文件 | 组件协作、请求/实时管线、身份/自省、R/C 覆盖、T1.5 O 观察、隐藏需求、未实现项 |
-| 源码原理 | [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md) |
+| 源码原理 | [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md) |
 
 测试命令（本环境 `~/.nuget` 不可写时需把 NuGet 缓存放到可写目录）：
 
@@ -130,7 +130,7 @@ NUGET_PACKAGES=<可写目录> timeout 300 dotnet test
 ## 3. `C-*` 能力覆盖表
 
 > 这里只记录“参考应用能观察到什么/不能观察什么”，不是步骤 3 对 `mptp_rpc` 现状的判定。
-> 代码位置与测试见 §2；`C-*` 编号取自 `rpc-framework-capabilities-20261219-1315.md`。
+> 代码位置与测试见 §2；`C-*` 编号取自 `2026-12-19-1315-rpc-framework-capabilities.md`。
 
 | 能力 | 参考应用证据/覆盖 | 说明 |
 | --- | --- | --- |
@@ -436,7 +436,7 @@ Kestrel
 
 ### 7.1 Q-01 字面歧义记录（需评审）
 
-`rpc-framework-open-questions-20261219-1516.md` Q-01 选项 A 原句包含“创建收尾时仍无活跃流则
+`2026-12-19-1516-rpc-framework-open-questions.md` Q-01 选项 A 原句包含“创建收尾时仍无活跃流则
 房间关闭”。交接提示词摘要则写“创建请求不自动保活”；`S-E2E-04` 的可运行流程是 Alice 创建
 房间后再参与/订阅。本应用按交接提示词与 E2E 流程实现为：**创建请求不计参与者、创建时不立即
 关闭；首次参与者出现后，移除最后一名参与者时原子关闭并删除历史**；并发竞态测试验证了

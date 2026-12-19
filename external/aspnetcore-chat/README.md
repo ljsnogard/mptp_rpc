@@ -6,9 +6,9 @@ Core 如何承接路由、端点元数据、中间件、Cookie 认证/授权、M
 WebSocket 实时流、Channel 背压与生命周期，为步骤 3 对照 `mptp_rpc` 提供事实依据。
 
 组件协作、源码原理抽象、`R-*`/`C-*` 覆盖表与 T1.5 观察记录见 dev-notes：
-[`../../dev-notes/rpc-framework-aspnetcore-20261219-1830.md`](../../dev-notes/rpc-framework-aspnetcore-20261219-1830.md)
+[`../../dev-notes/2026-12-19-1830-rpc-framework-aspnetcore.md`](../../dev-notes/2026-12-19-1830-rpc-framework-aspnetcore.md)
 （源码原理见
-[`../../dev-notes/rpc-framework-aspnetcore-source-20261219-1830.md`](../../dev-notes/rpc-framework-aspnetcore-source-20261219-1830.md)；
+[`../../dev-notes/2026-12-19-1830-rpc-framework-aspnetcore-source.md`](../../dev-notes/2026-12-19-1830-rpc-framework-aspnetcore-source.md)；
 若文件名不同，以 `dev-notes/README.md` 索引为准）。
 
 ## 环境与版本（2026-12-19 记录）

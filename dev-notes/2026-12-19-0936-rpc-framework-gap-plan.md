@@ -1,7 +1,7 @@
 # 步骤 3 子计划：对比结论与框架缺口清单
 
 > 状态：**草案 v0.3（2026-12-19，未开始；待步骤 1 收口与步骤 2 输入）**。
-> 上位文档：[RPC 框架可行性研究计划总纲](rpc-framework-study-20261219-0933.md)。
+> 上位文档：[RPC 框架可行性研究计划总纲](2026-12-19-0933-rpc-framework-study.md)。
 > 上一步：[步骤 2 子计划：ASP.NET Core 参考应用](rpc-framework-aspnetcore-plan-20261219-0935.md)。
 >
 > 本阶段只做对比、证据收集与结论，不实施缺口，也不未经确认修改 Rust 公共 API。
@@ -27,10 +27,10 @@
 ## 2. 输入与基线
 
 - 步骤 1 的需求总结（`R-*`，含 MPTP 语义映射与验收标准）与能力清单
-  [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)
+  [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)
   （`C-*`，含对应的模块/符号候选）；
 - T1.5 已确认的步骤 2 工作默认
-  [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)，
+  [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)，
   只作为参考行为，不是最终设计；
 - 步骤 2 的参考应用、测试结果、组件协作文档（`A-*`）与关键源码原理抽象；
 - 执行当天的 `mptp_rpc` HEAD、workspace members、crate 文档与实现；

@@ -33,9 +33,9 @@
 > v0.7 修订（2026-12-19）：步骤 2 的 T2.1–T2.8 产出完成，待用户评审。参考应用在
 > [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)，29 个真实 Kestrel 端口测试
 > 通过；组件协作/代码解析见
-> [`rpc-framework-aspnetcore-20261219-1830.md`](rpc-framework-aspnetcore-20261219-1830.md)，
+> [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)，
 > 源码原理见
-> [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)；
+> [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；
 > 步骤 3 未开始。
 >
 > 基线：`mptp_rpc` 当前 HEAD 与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
@@ -119,7 +119,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 - 分布式消息队列、持久化日志、多实例协调、跨进程事件总线等**应用/平台支撑**；
 - **`mptp_absmq`**：它是可选的框架间协作规范候选，不是 `mptp_rpc` 框架核心，也不作为
   P0 需求；Iggy/Kafka 借鉴与通信代价分析保留在
-  [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)，
+  [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)，
   不进入步骤 3 的核心缺口矩阵。
 
 #### 1.4.3 唯一语义分层表
@@ -214,13 +214,13 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 | 步骤 | 子计划文档 | 核心问题 | 主要产出 | 完成门槛 |
 | --- | --- | --- | --- | --- |
-| 1 | [`rpc-framework-requirements-plan-20261219-0934.md`](rpc-framework-requirements-plan-20261219-0934.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`rpc-framework-requirements-20261219-1006.md`](rpc-framework-requirements-20261219-1006.md)，T1.3 `R-*` 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，T1.4 能力清单见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 见 [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md) | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
+| 1 | [`2026-12-19-0934-rpc-framework-requirements-plan.md`](2026-12-19-0934-rpc-framework-requirements-plan.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)，T1.3 `R-*` 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，T1.4 能力清单见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md) | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
 | 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
-| 3 | [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
+| 3 | [`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
 
-步骤 1 的配套输入/参考：[`rpc-framework-pattern-model-20261219-1215.md`](rpc-framework-pattern-model-20261219-1215.md)
+步骤 1 的配套输入/参考：[`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md)
 （重复模式与组件组合建模）用于来源追踪，其组件名不是需求；`mptp_absmq` 只保留在
-[`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md)。
+[`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md)。
 
 ### 3.1 步骤之间的依赖与回流
 
@@ -287,7 +287,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 新会话接手时使用：
 
-> 先读 `mptp_rpc/dev-notes/README.md`、[`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)
+> 先读 `mptp_rpc/dev-notes/README.md`、[`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)
 > 及当前步骤的子计划；核对 git 状态与相关既有 issue，然后按用户最新评审意见推进当前
 > 步骤；可按评审回退到上一阶段，并小批量提交。
 
@@ -338,19 +338,19 @@ issue、不设时间盒）不再重复提问：
 - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)：RPC API 使用方式、宏形态与能力边界；
 - [`2026-12-16-0634-client-server-policy.md`](2026-12-16-0634-client-server-policy.md)：
   客户端策略与服务端中间件扩展点方向；
-- [`auth-challenge-flow-20261215-1935.md`](auth-challenge-flow-20261215-1935.md)：
+- [`2026-12-15-1935-auth-challenge-flow.md`](2026-12-15-1935-auth-challenge-flow.md)：
   401/403 挑战与客户端恢复；
-- [`mptp-serving-framework-20261112-1845.md`](mptp-serving-framework-20261112-1845.md)：
+- [`2026-11-12-1845-mptp-serving-framework.md`](2026-11-12-1845-mptp-serving-framework.md)：
   端点/元数据/中间件/router 设计；
-- [`rpc-svc-macro-call-20261115-1120.md`](rpc-svc-macro-call-20261115-1120.md)：
+- [`2026-11-15-1120-rpc-svc-macro-call.md`](2026-11-15-1120-rpc-svc-macro-call.md)：
   Call 服务宏的落地形状与边界；
-- [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)、
-  [`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)：
+- [`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)、
+  [`2026-12-15-1900-auth-token-cookie.md`](2026-12-15-1900-auth-token-cookie.md)：
   Cookie 与 AuthToken 的协议草案。
 - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)：
   前序独立评审（已归档）；
-- [`rpc-framework-study-review-20261219-1654.md`](rpc-framework-study-review-20261219-1654.md)、
-  [`rpc-framework-vision-and-value-20261219-1654.md`](rpc-framework-vision-and-value-20261219-1654.md)：
+- [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)、
+  [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)：
   最新再评审与设计愿景/价值评估；
 
 ## 8. 当前状态
@@ -358,8 +358,8 @@ issue、不设时间盒）不再重复提问：
 | 项目 | 状态 |
 | --- | --- |
 | 总纲 | 草案 v0.7，步骤 2 产出完成待评审 |
-| 步骤 1 需求总结 | T1.1–T1.5 已完成并收口。R-* 见 [`rpc-framework-requirements-r-20261219-1248.md`](rpc-framework-requirements-r-20261219-1248.md)，C-* 见 [`rpc-framework-capabilities-20261219-1315.md`](rpc-framework-capabilities-20261219-1315.md)，T1.5 见 [`rpc-framework-open-questions-20261219-1516.md`](rpc-framework-open-questions-20261219-1516.md)，可选附录见 [`rpc-framework-absmq-appendix-20261219-1516.md`](rpc-framework-absmq-appendix-20261219-1516.md) |
-| 步骤 2 ASP.NET Core 参考应用 | T2.1–T2.8 产出完成，待用户评审：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、组件协作/代码解析 [`rpc-framework-aspnetcore-20261219-1830.md`](rpc-framework-aspnetcore-20261219-1830.md)、源码原理 [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)；29/29 真实端口测试与一次浏览器冒烟 |
+| 步骤 1 需求总结 | T1.1–T1.5 已完成并收口。R-* 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，C-* 见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)，可选附录见 [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) |
+| 步骤 2 ASP.NET Core 参考应用 | T2.1–T2.8 产出完成，待用户评审：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、组件协作/代码解析 [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、源码原理 [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；29/29 真实端口测试与一次浏览器冒烟 |
 | 步骤 3 对比与缺口结论 | 未开始；子计划已建 |
 
 ### 8.1 本轮收口修订记录

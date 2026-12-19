@@ -6,8 +6,8 @@
 - 场景：客户端（主动端）连接一个服务端（被动端）；服务端同时提供**无需认证即可调用的
   RPC API / 资源**和**必须认证后才能调用的 RPC API / 资源**。
 - 相关文档：
-  [`cookies-jar-20261215-1225.md`](cookies-jar-20261215-1225.md)（MPTP 结构化 Cookie、
-  `InMemCookiesJar`）、[`auth-token-cookie-20261215-1900.md`](auth-token-cookie-20261215-1900.md)
+  [`2026-12-15-1225-cookies-jar.md`](2026-12-15-1225-cookies-jar.md)（MPTP 结构化 Cookie、
+  `InMemCookiesJar`）、[`2026-12-15-1900-auth-token-cookie.md`](2026-12-15-1900-auth-token-cookie.md)
   （MPTP AuthToken cookie 规范）、
   [`rpc-session-cookie-proposal-20261116-0843.md`](rpc-session-cookie-proposal-20261116-0843.md)
   （早期 session / cookie 提案，§13 已明确授权不进入 `#[rpc]` 宏）。

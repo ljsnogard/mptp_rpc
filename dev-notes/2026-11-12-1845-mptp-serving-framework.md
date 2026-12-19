@@ -5,7 +5,7 @@
 - 范围：MPTP 之上的**服务端框架**如何分层、如何分离关注点；不涉及客户端、传输绑定、
   业务体编解码、具体线格式
 - 相关文档：
-  - [`mptp-protocol-20261020-0200.md`](mptp-protocol-20261020-0200.md)
+  - [`2026-10-20-0200-mptp-protocol.md`](2026-10-20-0200-mptp-protocol.md)
   - [`router-20261106-0112.md`](router-20261106-0112.md)
   - [`mptp-smux-refactor-20261111-0650.md`](mptp-smux-refactor-20261111-0650.md)
   - [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)
