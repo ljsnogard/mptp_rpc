@@ -1,14 +1,20 @@
 # RPC 框架需求总结（步骤 1 产出）
 
-> 状态：**草案 v0.1（2026-12-19，未定稿）**；当前只完成 **T1.1：从
+> 状态：**草案 v0.2（2026-12-19，未定稿）**；当前只完成 **T1.1：从
 > `DESIGN_BLUEPRINT` 提炼框架使用者模型与需求线索**，T1.2–T1.5 待后续补充。
+>
+> v0.2 按用户评审意见修订：补充宏的“切面关联能力”需求线索；客户端实际载体改为
+> `PluggableMptpClient`（`MptpClient` 只是纯协议实现）；共享所有权优先 `mm_ptr::Shared`
+> 而非 `Arc`；controller 的 `#[rpc(...)]` 参数是 `matchit_route` 的**路由模式**，并要求
+> 强类型参数绑定。
 >
 > 上位计划：[步骤 1 子计划](rpc-framework-requirements-plan-20261219-0934.md)、
 > [研究总纲](rpc-framework-study-20261219-0933.md)。
 >
 > 基线：`mptp_rpc` commit `258bec1`；需求来源
 > [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)（2026-12-16 修订）。
-> 本文的 `B-*` 是从 `DESIGN_BLUEPRINT` 提取的**需求线索**，T1.3 会与聊天室场景需求
+> 本文的 `B-*` 主要从 `DESIGN_BLUEPRINT` 提取；其中少量用户评审补充项会明确标注
+> “用户澄清（BLUEPRINT 未明确）”，并作为待确认的需求线索。T1.3 会与聊天室场景需求
 > 合并、去重并固化为 `R-*`。本文不评估现有代码是否满足需求（那是步骤 3 的任务）。
 
 ## 0. 本阶段范围与阅读结论
@@ -58,8 +64,12 @@ T1.1 只回答：**`DESIGN_BLUEPRINT` 作为 RPC 框架使用者的目标规格�
 
 `DESIGN_BLUEPRINT` 的设计原则（“设计原则与职责边界”）明确：
 
-1. **宏只做形状转换**：把业务方法展开为端点处理器、`RadixRouter` 登记函数与客户端代理；
-   不表达认证、授权、重试、超时、限流等横切关注点。
+1. **宏不内置具体的横切策略，但可能需要提供切面关联能力**：`DESIGN_BLUEPRINT` 明确
+   宏只做形状转换，不表达认证、授权、重试、超时、限流等具体策略的概念与执行语义；这些
+   应由服务端中间件/端点元数据与客户端策略层承担。但该文档**没有明确说明宏是否需要
+   让 controller / API（端点）声明自己与某个切面或策略标识的关联**。从实际使用看，
+   宏至少可能需要提供“把端点与切面关联起来”的最小能力（例如属性参数、额外元数据、
+   安装时挂载点等），具体形状与表达力尚未确定，见 `B-ARCH-07` 与 §6。
 2. **trait 只表达 `CALL`**：一个 service 一条 `CALL /<完整前缀>`，方法名放在请求枚举里，
    不出现在路径上；`View` / `Post` / `Drop` / `Pull` 等非 Call 端点用 controller 或手写
    `TrEndpointHandler`。
@@ -98,8 +108,14 @@ let goods: Vec<GoodsInfo> = client
 ```
 
 - 挂载点是每个 service 的 marker：`client.call::<Marker>()`，不经过 interface 类型；
-- `ClientProxy` 运行期只持有 `&MptpClient<C>`，marker 是零大小类型参数；调用点只出现
-  业务参数，路径/枚举变体/编解码由宏生成；
+- `DESIGN_BLUEPRINT` 当前写的是“`ClientProxy` 运行期只持有 `&MptpClient<C>`，marker 是
+  零大小类型参数”；但 `MptpClient<C>` 是纯协议/传输实现，**不会理解 Cookie，也不能
+  自动处理身份验证和尝试策略**。按当前架构，高层客户端的实际载体应是
+  `mptp_client::PluggableMptpClient`（内部包含一个 `MptpClient`，通过插件组合 Cookie、
+  凭据与尝试策略）。因此需求应写成：`ClientProxy` 应基于 `PluggableMptpClient`（或
+  等价的插件化客户端抽象）工作，`MptpClient<C>` 只是其底层协议实现；BLUEPRINT 中只
+  提 `&MptpClient<C>` 的表述需要更新（与 #11、#12 的方向一致）；
+- marker 是零大小类型参数；调用点只出现业务参数，路径/枚举变体/编解码由宏生成；
 - 每个方法返回可取消 future，可显式交取消令牌，也可直接 `.await`；
 - 错误统一为 `RpcResult<T>`（`Result<T, RpcError>`）；业务错误为
   `RpcError::Service { status, message }`，传输/编解码/远端错误各映射为对应变体。
@@ -113,24 +129,34 @@ let goods: Vec<GoodsInfo> = client
 - 生成的 `ServiceDispatcher` 实现 `TrEndpointHandler`：解码请求枚举 → 按变体取方法级
   `RpcDataTypeInfo` → `validate_request_types` → 调业务 impl（带请求取消子令牌）→
   写 typed 回复或错误状态；
-- 生成 `install_into(router, Arc<Impl>)`：绑定
+- 生成 `install_into(router, mm_ptr::Shared<Impl>)`：绑定
   `Endpoint::new(<Marker as TrRpcInterface>::PREFIX, MethodSet::CALL, dispatcher)` 并挂
   `RpcServiceInfo` 元数据；
-- 同一个 `Arc<Impl>` 被该 service 的所有方法共享；每个连接一个 service 实例；trait 方法
-  拿不到 `MptpContext`，连接身份由实例自己持有；
+- 同一个 `mm_ptr::Shared<Impl>` 被该 service 的所有方法共享（**优先使用
+  `mm_ptr::Shared` 替代 `Arc`**；BLUEPRINT 示例里的 `Arc` 是历史表述）；每个连接一个
+  service 实例；trait 方法拿不到 `MptpContext`，连接身份由实例自己持有；
 - 限制：trait 方法必须 `&self`、无泛型、无默认实现；`impl_of` 不支持泛型 impl 或 impl 级
   `where`；impl 块里不能覆盖 `__Req_*` / `__Call`。
 
 ### 2.4 服务端 crate：controller（非 Call 端点）
 
 使用者用 `#[rpc(interface = "...")]` 标注固有 impl 块，在每个方法上写
-`#[rpc(<方法> = "相对路径")]`：
+`#[rpc(<方法> = "<pattern>")]`。这里的值不是普通静态路径字符串，而是**相对路由模式
+（route pattern）**：
 
 - 支持 `call` / `view` / `head` / `post` / `drop` / `push` / `pull`；完整 pattern =
-  `interface + "/" + 相对路径`；
+  `interface + "/" + 相对 pattern`；
+- pattern 使用 `matchit_route` 的模式语言（参数占位如 `{id}`；具体语法与字面花括号的
+  转义规则以 `matchit_route` 为准，例如字面 `{` / `}` 按其规则写作 `{{` / `}}`；
+  用户沟通中以 `{{Id}}` 举例的模板也按这一原则理解）；
+- 路由匹配后，宏应把请求中被 pattern 捕获的内容**以强类型方式绑定并传给 handler
+  参数**（例如按参数名匹配、按参数类型解析校验），而不是要求业务方法自己从
+  `ctx.route()` 取字符串；与 ASP.NET Core 的路由模型绑定 / Rust Web 框架的 path
+  extractor 类似。名称对应规则、与其他参数来源（body 等）的组合方式、解析失败的状态码
+  处理仍需在 T1.2/T1.3 确认，见 `B-CTRL-09`；
 - 带 `#[rpc(...)]` 的方法才是端点，其余方法保留为辅助方法；
 - 宏为每个端点生成 `TrEndpointHandler` 和
-  `__rpc_controller_<Self>::install_into(router, Arc<Self>)`；
+  `__rpc_controller_<Self>::install_into(router, mm_ptr::Shared<Self>)`；
 - unary 端点：`async fn`，返回 `Result<T, E>`，`E: TrReplyError`；支持 0 或 1 个 body
   参数；`Head` / `Drop` 的回复不允许带体，宏只写状态，客户端代理走
   `call_endpoint_no_body_async`；
@@ -139,9 +165,9 @@ let goods: Vec<GoodsInfo> = client
   + `call_endpoint_async`；
 - controller 客户端代理只覆盖 **1 个 body 参数的 unary 端点**，不生成 `Pull` 代理；
 - 宏 Pull 端点：controller 方法为普通 `fn`，返回
-  `impl TrAsyncIterator<Item = T, Err = E>`；路径参数按参数名从 `ctx.route()` 解码；宏
-  逐项写后缀流；**宏不写响应类型头**（`Body_Type` / `Data_Type_Id`），需要类型化校验的
-  Pull 必须手写；
+  `impl TrAsyncIterator<Item = T, Err = E>`；路径参数当前按参数名从 `ctx.route()` 解码
+  （与新增的强类型参数绑定需求见 `B-CTRL-09`）；宏逐项写后缀流；**宏不写响应类型头**
+  （`Body_Type` / `Data_Type_Id`），需要类型化校验的 Pull 必须手写；
 - 宏目前不提供“读请求后缀 + 回复”的流式 Push 支持；有限 Push 用手写 handler；
 - `Head` 需要“读路径参数 + 自定义响应头 + 无体收尾”时用手写 handler；
 - 手写端点与宏端点可混挂在同一个 router 上。
@@ -174,11 +200,12 @@ let goods: Vec<GoodsInfo> = client
 | ID | 需求/约束 | 依据 |
 | --- | --- | --- |
 | `B-ARCH-01` | RPC 通信由协议端、客户端、服务端三方 crate 分工；协议端只承载两端契约，不写传输/UI/服务端状态，不直接依赖 `mptp_serving` / `mptp_smux` | “框架要完成的部分和用户要完成的部分” |
-| `B-ARCH-02` | 宏只做形状转换；认证、授权、重试、超时、限流等横切关注点不进入宏 | 设计原则第 1 条 |
+| `B-ARCH-02` | 宏只做形状转换，不内置认证、授权、重试、超时、限流等具体横切策略的概念与执行语义；横切策略由中间件/元数据与客户端策略层承担 | 设计原则第 1 条 |
 | `B-ARCH-03` | service trait 只表达 `CALL`（一条 `CALL /<完整前缀>`）；非 Call 访问用 controller 或手写 handler | 设计原则第 2 条 |
 | `B-ARCH-04` | 每个 service 一个零大小 marker，携带 `TrRpcInterface::PREFIX`；不引入 interface struct / namespace / service_of | 设计原则第 3 条、协议端宏生成内容 |
 | `B-ARCH-05` | 装配期完成：每连接构建一个 router、service 实例每连接一份；router 构建后只读，不支持运行期增删 | 设计原则第 4 条、Router 契约第 5 条 |
 | `B-ARCH-06` | 服务端横切策略通过 `TrMiddleware` / `Pipeline` + `EndpointMetadata` 完成；宏生成的 dispatch 不承载业务外策略 | 设计原则第 5 条 |
+| `B-ARCH-07` | 宏可能需要提供“把 controller / API（端点）与某个切面/策略标识关联起来”的最小声明能力（例如属性参数、额外元数据、安装挂载点），但不决定切面的具体实现与语义；具体形状与是否需要待确认 | 用户澄清（BLUEPRINT 未明确）；参见 §1.3 |
 
 ### 3.2 协议端契约与 Call trait（`B-CALL-*`）
 
@@ -196,7 +223,7 @@ let goods: Vec<GoodsInfo> = client
 
 | ID | 需求/约束 | 依据 |
 | --- | --- | --- |
-| `B-CLIENT-01` | 客户端通过 `client.call::<Marker>()` 挂载 service；marker 为零大小类型参数；运行期 `ClientProxy` 只持有 `&MptpClient<C>` | “客户端调用” |
+| `B-CLIENT-01` | 客户端通过 `client.call::<Marker>()` 挂载 service；marker 为零大小类型参数；运行期 `ClientProxy` 应以 `mptp_client::PluggableMptpClient`（内含纯协议 `MptpClient<C>`，组合 Cookie/凭据/尝试策略插件）为实际载体，而不是只持有裸 `MptpClient<C>` | “客户端调用”；按用户澄清与 #11/#12 修正 |
 | `B-CLIENT-02` | 调用点只出现业务参数；路径、枚举变体、编解码由宏生成 | 同上 |
 | `B-CLIENT-03` | 每个方法返回可取消 future；支持显式 `.may_cancel_with(token)` 与直接 `.await`；所有错误统一为 `RpcResult<T>`，业务/传输/编解码/远端错误按 `RpcError` 变体映射 | 同上 |
 
@@ -205,8 +232,8 @@ let goods: Vec<GoodsInfo> = client
 | ID | 需求/约束 | 依据 |
 | --- | --- | --- |
 | `B-SERVICE-01` | `#[rpc(impl_of(Marker))]` 用于 trait impl；业务 impl 原样保留；宏生成隐藏模块中的 `ServiceDispatcher`（解码请求枚举、按方法取 `RpcDataTypeInfo`、校验请求类型、调用业务实现并写回复/错误状态） | “服务端一侧：实现 Call service” |
-| `B-SERVICE-02` | 生成的 `install_into(router, Arc<Impl>)` 绑定 `Endpoint(PREFIX, MethodSet::CALL, dispatcher)` 并挂 `RpcServiceInfo` 元数据；安装函数消费并返回 router，错误类型为 `InsertError` | 同上、服务端装配 |
-| `B-SERVICE-03` | 同一 `Arc<Impl>` 被该 service 的所有方法共享；每连接一个 service 实例；trait 方法拿不到 `MptpContext`，连接身份由实例自己持有 | “服务端一侧”要点 |
+| `B-SERVICE-02` | 生成的 `install_into(router, mm_ptr::Shared<Impl>)` 绑定 `Endpoint(PREFIX, MethodSet::CALL, dispatcher)` 并挂 `RpcServiceInfo` 元数据；安装函数消费并返回 router，错误类型为 `InsertError` | 同上、服务端装配；按用户约定优先 `mm_ptr::Shared` |
+| `B-SERVICE-03` | 同一 `mm_ptr::Shared<Impl>`（优先替代 `Arc`）被该 service 的所有方法共享；每连接一个 service 实例；trait 方法拿不到 `MptpContext`，连接身份由实例自己持有 | “服务端一侧”要点；按用户约定优先 `mm_ptr::Shared` |
 | `B-SERVICE-04` | 业务方法返回的 future 由用户自己提供（如 `ReadyAsync` 或自定义类型） | 同上 |
 | `B-SERVICE-05` | 宏的 Call 形态不提供方法级中间件 hook；方法级策略在解码请求前不可见，只能通过 service 级策略、dispatcher hook 或拆分 service 解决 | “能力边界”第 1 条 |
 
@@ -214,7 +241,7 @@ let goods: Vec<GoodsInfo> = client
 
 | ID | 需求/约束 | 依据 |
 | --- | --- | --- |
-| `B-CTRL-01` | `#[rpc(interface = "前缀")]` 用于固有 impl；每个带 `#[rpc(<访问方法> = "相对路径")]` 的方法是一个端点，完整 pattern 为 `interface + "/" + 相对路径`；支持 `call`/`view`/`head`/`post`/`drop`/`push`/`pull` | “非 Call 端点：controller” |
+| `B-CTRL-01` | `#[rpc(interface = "前缀")]` 用于固有 impl；每个带 `#[rpc(<访问方法> = "<pattern>")]` 的方法是一个端点，`<pattern>` 是使用 `matchit_route` 模式语言（含参数占位与字面花括号转义）的**相对路由模式**，完整 pattern 为 `interface + "/" + 相对 pattern`；支持 `call`/`view`/`head`/`post`/`drop`/`push`/`pull` | “非 Call 端点：controller”；按用户澄清修正“相对路径”的表述 |
 | `B-CTRL-02` | 宏为每个端点生成 `TrEndpointHandler` 与 `__rpc_controller_<Self>::install_into`；没有 `#[rpc(...)]` 的方法保留为辅助方法 | 同上 |
 | `B-CTRL-03` | unary 端点：`async fn`，返回 `Result<T, E>`，`E: TrReplyError`，支持 0 或 1 个 body 参数；`Head` / `Drop` 不允许回复体，宏只写状态，客户端代理走 `call_endpoint_no_body_async` | 同上 |
 | `B-CTRL-04` | controller 生成 `{Self}Rpc<'a, C>` 客户端代理与 `rpc(&client)`，但它生成在服务端 impl 所在隐藏模块，跨 crate 客户端不能直接引用；应使用协议端路径常量 + `call_endpoint_async` | 同上 |
@@ -222,6 +249,7 @@ let goods: Vec<GoodsInfo> = client
 | `B-CTRL-06` | `Pull` 宏端点：普通 `fn` 返回 `impl TrAsyncIterator`；路径参数按参数名从 `ctx.route()` 解码；宏逐项写后缀流；**不写响应类型头**，类型化 Pull 必须手写 | “非 Call 端点：Pull/Push/Head 与手写逃生口” |
 | `B-CTRL-07` | 宏不提供“读请求后缀 + 回复”的流式 `Push` 支持；有限 Push 与需要自定义头/路径参数/无体收尾的 `Head` 用手写 handler | 同上、“能力边界”第 5 条 |
 | `B-CTRL-08` | 手写 `TrEndpointHandler` 与宏端点可混挂同一 router；装配者可给端点挂 `RpcDataTypeInfo` 等元数据 | 同上、“服务端装配” |
+| `B-CTRL-09` | controller 路由 pattern 捕获的参数应以**强类型**方式绑定/传递给 handler 参数（按参数声明类型解析校验，而不是业务方法自己用 `ctx.route().get` 取字符串）；名称对应规则、与其他参数来源的组合、解析失败的状态码语义待定 | 用户澄清（BLUEPRINT 未明确；BLUEPRINT 当前只写 `ctx.route().get/get_typed` 与无框架级 400）；参考 ASP.NET Core 路由模型绑定 / Rust Web 框架 |
 
 ### 3.6 router、中间件、元数据与状态（`B-ROUTER-*`）
 
@@ -235,6 +263,10 @@ let goods: Vec<GoodsInfo> = client
 | `B-ROUTER-06` | `RadixRouter::use_middleware(mw)` 按装配顺序执行；`TrMiddleware` 拿到 `&Endpoint`、`&mut MptpContext` 与 `next`，可在 handler 前短路（返回 `Option<Status>`）；`Endpoint::with_metadata::<T>` 挂任意 `'static` 标记，`endpoint.metadata().get::<T>()` 读取 | 第 6 条 |
 | `B-ROUTER-07` | 示例的 `TypeCheckMiddleware` 读取 `RpcDataTypeInfo`，在 handler 前拒绝缺失/不匹配的类型头（400 / 406）；Call 端点挂 `RpcServiceInfo`，类型校验由 dispatcher 自己完成 | 第 6 条 |
 | `B-ROUTER-08` | `RadixRouter<C, S, R, A>` 可带连接级状态 `S` 与请求级状态 `R`；当前规格只要求默认状态（`S = R = ()`）加“每连接 service 实例持有上下文”的用法 | 第 7 条 |
+
+> 与 `B-ROUTER-04` 的关系：BLUEPRINT 当前要求路径参数由 handler 通过
+> `ctx.route().get/get_typed` 手动读取，且没有框架级 400；用户澄清提出的 controller
+> 强类型参数绑定（`B-CTRL-09`）会改变这条边界，T1.3 需要把两者合并为明确的最终需求。
 
 ### 3.7 类型化流与类型头（`B-STREAM-*`）
 
@@ -260,9 +292,9 @@ let goods: Vec<GoodsInfo> = client
 | `B-BOUND-06` | 客户端代理限制 | 只有 Call 的 `ClientProxy` 与 controller 的 `{Self}Rpc`；没有 Pull/Push 客户端代理 |
 | `B-BOUND-07` | 路由限制 | 没有运行期增删、没有 `TrRouter` / 撤销、没有类型化路径参数 derive、没有框架级 400；同 pattern 同方法无冲突检测（先到先得） |
 | `B-BOUND-08` | 多前缀 | 同一 trait 多前缀（`apis = [...]`）未实现；一个 marker 对应一个 service 前缀 |
-| `B-BOUND-09` | 代码生成前置 | 协议 crate 需要 `associated_type_defaults` 与 `impl_trait_in_assoc_type`；`rpc_core_v1` 打开 `type-id`；直接依赖 `abs_denco`；DTO 使用 `Decode`/`Encode`/`TrHasTypeId` 派生；宏生成的 installer 固定使用 `std::alloc::Global` 分配器，生成代码使用 `std` 的 `Arc`/`Vec` |
+| `B-BOUND-09` | 代码生成前置 | 协议 crate 需要 `associated_type_defaults` 与 `impl_trait_in_assoc_type`；`rpc_core_v1` 打开 `type-id`；直接依赖 `abs_denco`；DTO 使用 `Decode`/`Encode`/`TrHasTypeId` 派生；宏生成的 installer 固定使用 `std::alloc::Global` 分配器，生成代码使用 `std` 的 `Arc`/`Vec`（这是 BLUEPRINT 记录的实现边界；按用户约定，目标实现应优先以 `mm_ptr::Shared` 替代 `Arc`） |
 | `B-BOUND-10` | 自由函数 | `#[rpc(call = "完整/路径")] async fn ...` 为低优先级候选，未纳入当前规格；实测支持不稳定 |
-| `B-BOUND-11` | 凭据与策略 | `#[rpc]` 宏不表达认证/授权/重试/超时/cookie；服务端用 `TrMiddleware` + `EndpointMetadata`，客户端由后续策略层承担；当前规格不纳入未提交的 admin 授权改造（`with_headers` / 组元数据 / 中间件鉴权） |
+| `B-BOUND-11` | 凭据与策略 | `#[rpc]` 宏不内置认证/授权/重试/超时/cookie 的具体策略；服务端用 `TrMiddleware` + `EndpointMetadata`，客户端由后续策略层承担；当前规格不纳入未提交的 admin 授权改造（`with_headers` / 组元数据 / 中间件鉴权）。但宏是否需要表达端点与切面的关联见 `B-ARCH-07`（BLUEPRINT 未明确） |
 
 ## 5. 验证基线（`DESIGN_BLUEPRINT` 的验收参考）
 
@@ -284,11 +316,16 @@ let goods: Vec<GoodsInfo> = client
 - 长连接流的认证与授权：未登录不能拉取、流生命周期内的取消/断开、挑战；
 - 注册/登录/登出与 Cookie / AuthChallenge / 401/403 的具体协议与服务端流程；
   `DESIGN_BLUEPRINT` 只引用既有讨论，不展开；
-- 表情包的列举、下载、上传（资源同步/异步访问）及文件/内容类型语义；
+- 表情包的列举、下载、上传（响应式访问）及文件/内容类型语义；
 - 连接级与跨连接共享状态（房间 Hub、连接注册表、向特定连接推送）；
 - 背压、有界缓冲、慢消费者、消息顺序、历史补发、重连/恢复；
 - 可观测性（日志/指标/追踪）、限流/配额、优雅关闭；
 - 通过 `rpc_core_v1::ClientPolicy` 与 `mptp_client` 插件体系承载的客户端策略；
+- 宏的端点与切面关联能力（`B-ARCH-07`；BLUEPRINT 未明确）；
+- controller 路由模式的强类型参数绑定（`B-CTRL-09`；BLUEPRINT 当前只提供手动
+  `ctx.route().get/get_typed`）；
+- 高层客户端的插件化载体（`PluggableMptpClient`）与 Cookie/凭据/策略生命周期
+  （BLUEPRINT 只写 `&MptpClient<C>`，见 §2.2）；
 - 目标应用所需的 Run/部署/测试基线及端到端验证方式。
 
 ## 7. 下一步
@@ -304,3 +341,4 @@ let goods: Vec<GoodsInfo> = client
 | 日期 | 基线 commit | 本次范围 | 产出 | 状态 |
 | --- | --- | --- | --- | --- |
 | 2026-12-19 | `258bec1` | T1.1：从 `DESIGN_BLUEPRINT` 提炼使用者模型与需求线索 | 本文件 | 草案 v0.1，待评审 |
+| 2026-12-19 | `6165ce0` | 按用户评审意见修正宏/客户端载体/Shared/controller 路由模式与强类型参数绑定 | 本文件 | 草案 v0.2，待评审 |
