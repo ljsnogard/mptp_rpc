@@ -109,10 +109,14 @@ public sealed class RoomsController : ControllerBase
             {
                 return NotFound(new ApiError("room_not_found", "Room not found."));
             }
+            var subscription = _broker_.Subscribe(roomId, session.UserId);
+            if (subscription is null)
+            {
+                return NotFound(new ApiError("room_not_found", "Room not found."));
+            }
             return new SseSubscriptionResult(
                 _broker_,
-                roomId,
-                session.UserId,
+                subscription,
                 session.Token,
                 _metrics_,
                 _sseLogger_);

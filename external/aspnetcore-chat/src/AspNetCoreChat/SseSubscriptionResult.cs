@@ -1,4 +1,5 @@
-using System.Text;
+using System.Net.ServerSentEvents;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -7,30 +8,30 @@ using Microsoft.Extensions.Logging;
 namespace AspNetCoreChat;
 
 /// <summary>
-/// SSE 订阅结果（text/event-stream）。每条请求一条独立订阅与有界 Channel；
-/// 客户端断开、会话撤销或房间关闭都会结束结果并把订阅从房间移除。
+/// SSE 订阅结果：把房间有界订阅转换为 <see cref="SseItem{T}"/> 流，委托 .NET 10 内建的
+/// <c>Results.ServerSentEvents&lt;JsonElement&gt;</c>（<c>ServerSentEventsResult&lt;T&gt;</c> /
+/// <c>SseFormatter</c>）设置头、格式化事件并写入响应。应用负责：
+/// 1) 每订阅有界 Channel 与慢消费者移除；2) 会话撤销/请求取消的链接令牌；
+/// 3) ready/message/closed 事件语义与 finally 清理。
 /// </summary>
 public sealed class SseSubscriptionResult : IActionResult
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions SseJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly RoomBroker _broker_;
-    private readonly long _roomId_;
-    private readonly long _userId_;
+    private readonly RoomSubscription _subscription_;
     private readonly CancellationToken _sessionToken_;
     private readonly ChatMetrics _metrics_;
     private readonly ILogger<SseSubscriptionResult> _logger_;
 
     public SseSubscriptionResult(
         RoomBroker broker,
-        long roomId,
-        long userId,
+        RoomSubscription subscription,
         CancellationToken sessionToken,
         ChatMetrics metrics,
         ILogger<SseSubscriptionResult> logger)
     {
         _broker_ = broker;
-        _roomId_ = roomId;
-        _userId_ = userId;
+        _subscription_ = subscription;
         _sessionToken_ = sessionToken;
         _metrics_ = metrics;
         _logger_ = logger;
@@ -40,106 +41,92 @@ public sealed class SseSubscriptionResult : IActionResult
     public async Task ExecuteResultAsync(ActionContext context)
     {
         var http = context.HttpContext;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            http.RequestAborted,
-            _sessionToken_);
-        var token = linked.Token;
-        var subscription = _broker_.Subscribe(_roomId_, _userId_);
-        if (subscription is null)
-        {
-            http.Response.StatusCode = StatusCodes.Status404NotFound;
-            return;
-        }
-
-        _metrics_.Record(ChatEventTypes.SseStarted, roomId: _roomId_, userId: _userId_);
-        http.Response.StatusCode = StatusCodes.Status200OK;
-        http.Response.ContentType = "text/event-stream; charset=utf-8";
-        http.Response.Headers["Cache-Control"] = "no-cache";
-        http.Response.Headers["X-Accel-Buffering"] = "no";
-        var body = http.Response.Body;
+        _metrics_.Record(
+            ChatEventTypes.SseStarted,
+            roomId: _subscription_.RoomId,
+            userId: _subscription_.UserId);
         try
         {
-            await WriteEventAsync(body, "ready", new { roomId = _roomId_ }, token);
-            while (true)
-            {
-                bool hasData;
-                try
-                {
-                    hasData = await subscription.Reader.WaitToReadAsync(token);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (RoomClosedException)
-                {
-                    await TryWriteEventAsync(
-                        body,
-                        "closed",
-                        new { roomId = _roomId_, reason = "room_closed" },
-                        token);
-                    break;
-                }
-                catch (SlowConsumerException)
-                {
-                    // Q-08：有界缓冲满则断开该订阅者，避免慢消费者阻塞其他订阅者/发布者。
-                    break;
-                }
-                if (!hasData)
-                {
-                    break;
-                }
-                while (subscription.Reader.TryRead(out var message))
-                {
-                    await WriteEventAsync(body, "message", message, token);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (IOException)
-        {
-            // 客户端断开时写响应体可能直接失败；清理在 finally 中完成。
+            // .NET 10 内建结果：设置 text/event-stream 头、禁用响应缓冲、用 SseFormatter
+            // 逐项写事件，并把 httpContext.RequestAborted 作为取消令牌传给枚举/写入。
+            var result = Results.ServerSentEvents(BuildEventsAsync(http, _subscription_));
+            await result.ExecuteAsync(http);
         }
         finally
         {
-            _broker_.Unsubscribe(subscription);
-            _metrics_.Record(ChatEventTypes.SseEnded, roomId: _roomId_, userId: _userId_);
+            _broker_.Unsubscribe(_subscription_);
+            _metrics_.Record(
+                ChatEventTypes.SseEnded,
+                roomId: _subscription_.RoomId,
+                userId: _subscription_.UserId);
             _logger_.LogInformation(
                 "SSE subscription ended in room {RoomId} for user {UserId}",
-                _roomId_,
-                _userId_);
+                _subscription_.RoomId,
+                _subscription_.UserId);
         }
     }
 
-    private static async Task WriteEventAsync(
-        Stream body,
-        string eventName,
-        object payload,
-        CancellationToken token)
+    private async IAsyncEnumerable<SseItem<JsonElement>> BuildEventsAsync(
+        HttpContext http,
+        RoomSubscription subscription,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var json = JsonSerializer.Serialize(payload, JsonOptions);
-        var bytes = Encoding.UTF8.GetBytes($"event: {eventName}\ndata: {json}\n\n");
-        await body.WriteAsync(bytes, token);
-        await body.FlushAsync(token);
-    }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            http.RequestAborted,
+            _sessionToken_);
+        var token = linked.Token;
+        yield return new SseItem<JsonElement>(
+            JsonSerializer.SerializeToElement(
+                new { roomId = subscription.RoomId },
+                SseJsonOptions),
+            "ready");
 
-    private static async Task TryWriteEventAsync(
-        Stream body,
-        string eventName,
-        object payload,
-        CancellationToken token)
-    {
-        try
+        while (true)
         {
-            await WriteEventAsync(body, eventName, payload, token);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (IOException)
-        {
+            bool hasData;
+            Exception? terminal = null;
+            try
+            {
+                hasData = await subscription.Reader.WaitToReadAsync(token);
+            }
+            catch (Exception exception)
+            {
+                hasData = false;
+                terminal = exception;
+            }
+            if (terminal is OperationCanceledException)
+            {
+                yield break;
+            }
+            if (terminal is SlowConsumerException)
+            {
+                // Q-08：有界缓冲满则断开该订阅者；不阻塞发布者或其他订阅者。
+                yield break;
+            }
+            if (terminal is RoomClosedException)
+            {
+                yield return new SseItem<JsonElement>(
+                    JsonSerializer.SerializeToElement(
+                        new { roomId = subscription.RoomId, reason = "room_closed" },
+                        SseJsonOptions),
+                    "closed");
+                yield break;
+            }
+            if (terminal is not null)
+            {
+                throw terminal;
+            }
+            if (!hasData)
+            {
+                yield break;
+            }
+            while (subscription.Reader.TryRead(out var message))
+            {
+                yield return new SseItem<JsonElement>(
+                    JsonSerializer.SerializeToElement(message, SseJsonOptions),
+                    "message");
+            }
         }
     }
 }
