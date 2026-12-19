@@ -7,6 +7,16 @@
 > （不含其工作区未提交的 admin 授权改造）。本文件只列 demo 已经验证的能力；已知边界
 > 集中写在文末「能力边界」。旧的 interface struct / `RpcRouter` / `service_of` 形状不再
 > 描述，历史记录查 `dev-notes/archived/`。
+>
+> **2026-12-19 措辞修订**：按评审澄清明确目标规格中的几处表述（措辞修订不等同于
+> `mptp_im_demo` 已验证）：
+> - 宏不实现具体横切策略，但需要提供端点与切面（aspect）关联的最小声明能力，具体形式待确认；
+> - `ClientProxy` 的实际运行载体是 `mptp_client::PluggableMptpClient`（内含纯协议
+>   `MptpClient<C>`），不是裸 `MptpClient<C>`；
+> - 共享所有权优先使用 `mm_ptr::Shared` 替代 `Arc`；
+> - controller 的 `#[rpc(访问方法 = "<pattern>")]` 使用 `matchit_route` 路由模式
+>   （参数占位如 `{id}`，字面花括号按 `{{` / `}}` 转义），模式捕获的参数应强类型绑定到
+>   handler 参数。
 
 ## 本文中涉及的几个角色
 
@@ -28,11 +38,14 @@
 
 ## 设计原则与职责边界
 
-1. **宏只做形状转换**：把业务方法展开成端点处理器、`RadixRouter` 登记函数与客户端代理。
-   它不表达「哪个方法需要哪个 token / 哪种策略」。认证、授权、重试、超时、限流等横切
-   关注点属于客户端策略层与服务端中间件（方向见
+1. **宏只做形状转换与切面关联声明，不实现横切策略**：把业务方法展开成端点处理器、
+   `RadixRouter` 登记函数与客户端代理；同时允许业务在 controller / API（端点）或 service
+   上声明它与某个切面/策略标识的关联（例如通过属性参数、附加元数据或安装 hook）。宏不
+   决定这些切面的具体扩展点、执行顺序或策略语义；认证、授权、重试、超时、限流等具体
+   执行属于客户端策略层与服务端中间件（方向见
    [`dev-notes/2026-12-16-0634-client-server-policy.md`](dev-notes/2026-12-16-0634-client-server-policy.md)
    与 [`dev-notes/auth-challenge-flow-20261215-1935.md`](dev-notes/auth-challenge-flow-20261215-1935.md)）。
+   切面关联的最小形式与表达力仍待确认。
 2. **trait 只表达 `CALL`**：一个 service 一条 `CALL /<完整前缀>`，方法名放在请求枚举里，
    不出现在路径上。非 `CALL` 的 `View` / `Post` / `Drop` / `Pull` 用 controller；需要
    完全控制时手写 `TrEndpointHandler`。
@@ -41,7 +54,8 @@
 4. **装配在装配期完成**：每条连接构建一个 router；service 实例每连接一份（实例自己持有
    连接上下文）。router 构建后只读，不做运行期增删。
 5. **服务端横切策略走中间件 + 端点元数据**：`TrMiddleware` / `Pipeline` 在 handler 之前
-   读 `EndpointMetadata` 做短路；不把业务以外的策略塞进宏生成的 dispatch。
+   读 `EndpointMetadata` 做短路；宏声明的切面关联最终以元数据/策略标识等形式被中间件
+   消费，不把具体策略实现塞进宏生成的 dispatch。
 
 ---
 
@@ -157,7 +171,7 @@ pub enum GoodsCustomerServiceCall {
 ```rust
 use goods::{GoodsAdminSvc, GoodsCustomerSvc, GoodsId, GoodsInfo};
 
-let client = Client; // 示意，非真实代码
+let client = Client; // 示意：装配好的 PluggableMptpClient（内含 MptpClient）
 let goods: Vec<GoodsInfo> = client
     .call::<GoodsCustomerSvc>()
     .list()
@@ -173,8 +187,10 @@ let info: GoodsInfo = client
 
 - 挂载点是**每个 service 的 marker**：`client.call::<GoodsCustomerSvc>()`，不经过
   `ApiV1` 之类的 interface 类型；
-- `ClientProxy` 运行期只持有 `&MptpClient<C>`，marker 是零大小类型参数；调用点只出现
-  业务参数，路径 / 枚举变体 / 编解码由宏生成；
+- `ClientProxy` 的运行期载体是 `mptp_client::PluggableMptpClient`（内部持有纯协议实现
+  `MptpClient<C>`，并通过插件组合 Cookie、凭据与尝试策略等；不要再把 `ClientProxy`
+  描述为只持有 `&MptpClient<C>`）；marker 是零大小类型参数；调用点只出现业务参数，
+  路径 / 枚举变体 / 编解码由宏生成；
 - 每个方法都返回可取消 future，调用点可以用 `.may_cancel_with(token)` 显式交出取消
   令牌，也可以直接 `.await`；
 - 错误统一为 `RpcResult<T>`（`Result<T, RpcError>`）；业务错误在 trait service 侧为
@@ -186,14 +202,14 @@ let info: GoodsInfo = client
 在**服务端 crate** 里，用户这样定义 RPC 服务的实现：
 
 ```rust
-use std::sync::Arc;
+use mm_ptr::Shared;
 
 use abs_cancel::TrMayCancel;
 use rpc_core_v1::messaging::RpcResult;
 use rpc_svc_macro::rpc;
 
 pub struct GoodsCustomerServiceImpl {
-    ctx_: Arc<ConnCtx>,
+    ctx_: Shared<ConnCtx>,
 }
 
 #[rpc(impl_of(GoodsCustomerSvc))]
@@ -228,24 +244,28 @@ impl GoodsCustomerService for GoodsCustomerServiceImpl {
   - `ServiceDispatcher`（实现 `TrEndpointHandler`）：解码请求枚举 → 按变体取方法级
     `RpcDataTypeInfo` → `validate_request_types` → 调业务 impl
     （`.may_cancel_with(ctx.cancel().child_token())`）→ 写 typed 回复或错误状态；
-  - `install_into(router, Arc<Impl>)`：绑定一个
+  - `install_into(router, Shared<Impl>)`：绑定一个
     `Endpoint::new(<Marker as TrRpcInterface>::PREFIX, MethodSet::CALL, dispatcher)`
     并挂上 `RpcServiceInfo` 元数据。
-- 同一个 `Arc<Impl>` 被该 service 的所有方法共享；业务方法返回的 future 由用户自己提供
+- 同一个 `Shared<Impl>` 被该 service 的所有方法共享（**共享所有权优先使用
+  `mm_ptr::Shared` 替代 `Arc`**；示例省略 `Shared` 的分配器参数，实际按项目 allocator
+  约定书写）；业务方法返回的 future 由用户自己提供
   （例如 `gen_mcf2` 生成的 `ReadyAsync`，或直接返回 `ReadyAsync` / 自定义类型）。
 - 每个连接一个 service 实例：trait 方法拿不到 `MptpContext`，连接身份由实例自己持有
-  （demo 中为 `ctx_: Arc<ConnCtx>`）。
+  （demo 中为 `ctx_: Shared<ConnCtx>`）。
 - `impl_of` 暂不支持泛型 impl 或 impl 级 where 子句；impl 块里不能覆盖 `__Req_*` /
   `__Call`。
 
 ## 非 Call 端点：controller
 
-`#[rpc(interface = "...")]` 用于**固有 impl 块**；每个带 `#[rpc(方法 = "路径")]` 的
-方法是一个端点，完整 pattern = `interface + "/" + 相对路径`：
+`#[rpc(interface = "...")]` 用于**固有 impl 块**；每个带 `#[rpc(访问方法 = "<pattern>")]`
+的方法是一个端点。`<pattern>` 不是普通静态路径字符串，而是相对 `interface` 的
+`matchit_route` 路由模式（可含参数占位，如 `{id}`；字面花括号按匹配库规则转义为
+`{{` / `}}`）。完整 pattern = `interface + "/" + 相对 pattern`：
 
 ```rust
 pub struct GoodsAdminController {
-    ctx_: Arc<ConnCtx>,
+    ctx_: Shared<ConnCtx>,
 }
 
 #[rpc(interface = "admin/goods")]
@@ -262,8 +282,8 @@ impl GoodsAdminController {
         // ...
     }
 
-    /// Drop /admin/goods/offline
-    #[rpc(drop = "offline")]
+    /// Drop /admin/goods/offline/{id}（`id` 由路由模式强类型绑定）
+    #[rpc(drop = "offline/{id}")]
     async fn offline(&self, id: u64) -> Result<(), GoodsError> {
         // ...
     }
@@ -272,8 +292,11 @@ impl GoodsAdminController {
 
 - 访问方法支持 `call` / `view` / `head` / `post` / `drop` / `push` / `pull`；方法默认
   原样保留为辅助方法，只有带 `#[rpc(...)]` 的才是端点。
+- 路由模式捕获的参数值应**以强类型方式绑定到 handler 参数**（按方法参数声明的类型
+  解析/校验，例如 `id: u64` 或自定义类型），而不是要求业务方法自己从 `ctx.route()`
+  取字符串；参数名对应规则、与其他参数来源的组合方式、解析失败时的状态码语义待确认。
 - 宏为每个端点生成 `TrEndpointHandler`，并生成
-  `__rpc_controller_<Self>::install_into(router, Arc<Self>)`。
+  `__rpc_controller_<Self>::install_into(router, Shared<Self>)`。
 - unary 端点：`async fn`，返回 `Result<T, E>`，`E: TrReplyError`；端点支持 0 或 1 个
   body 参数。
 - `Head` / `Drop` 的回复不允许带体：宏只写状态；客户端代理走
@@ -286,7 +309,8 @@ impl GoodsAdminController {
 ## 非 Call 端点：Pull / Push / Head 与手写逃生口
 
 - **宏的 Pull 端点**：controller 方法为普通 `fn`，返回
-  `impl TrAsyncIterator<Item = T, Err = E>`；路径参数按参数名从 `ctx.route()` 解码；宏
+  `impl TrAsyncIterator<Item = T, Err = E>`；路由模式捕获的参数按参数名/参数类型强类型
+  绑定到方法参数（目标语义；当前实现按参数名从 `ctx.route()` 解码，迁移时核对）；宏
   逐项写后缀流。宏**不写响应类型头**（`Body_Type` / `Data_Type_Id`），因此需要类型化
   校验的 Pull 必须手写。
 - **Push**：宏目前不提供「读请求后缀 + 回复」的流式支持；有限 Push 用手写 handler。
@@ -341,17 +365,22 @@ let router = router.bind_endpoint(
 用户通过生成的 `install_into` 把服务实现注册进 router：
 
 ```rust
+use abs_mm::CoreAlloc;
+use mm_ptr::Shared;
+use std::sync::Arc;
+
 type ImRouter = RadixRouter<ServingCfg>;
 
-fn build_router_(ctx: Arc<ConnCtx>) -> anyhow::Result<ImRouter> {
-    // 顶层 router：以自己为根，根 handler 是绝对兜底
+fn build_router_(ctx: Shared<ConnCtx>) -> anyhow::Result<ImRouter> {
+    // 顶层 router：以自己为根，根 handler 是绝对兜底。
+    // 根 handler 仍按 RadixRouter 当前 API 使用 Arc；service/controller 实例按约定使用 Shared。
     let router = ImRouter::new(Arc::new(FallbackHandler));
     let router = router.use_middleware(TypeCheckMiddleware);
 
-    let session = Arc::new(SessionServiceImpl::new_(ctx.clone()));
+    let session = Shared::new(SessionServiceImpl::new_(ctx.clone()), CoreAlloc);
     let router = __rpc_impl_of_SessionServiceImpl_via_SessionSvc::install_into(router, session)?;
 
-    let controller = Arc::new(RoomController::new_(ctx.clone()));
+    let controller = Shared::new(RoomController::new_(ctx.clone()), CoreAlloc);
     let router = __rpc_controller_RoomController::install_into(router, controller)?;
 
     let router = router
@@ -389,8 +418,8 @@ let servlet = MptpServlet::<ServingCfg, _>::new(build_router_(ctx)?);
    规则」。父 router 只知道子 router 的挂载前缀，不知道子 router 内部规则；子 router
    也不知道父层的绝对前缀。
 2. **规则入口**：
-   - `bind(pattern, methods, handler)` / `bind_endpoint(Endpoint)`：精确路径模式 + 方法
-     集合；
+   - `bind(pattern, methods, handler)` / `bind_endpoint(Endpoint)`：路由模式（pattern）+
+     方法集合；
    - `bind_router(prefix, child)`：静态前缀 + 子 router；
    - 方法糖 `.head/.view/.post/.drop/.push/.pull/.call` 与
      `.on(pattern, MethodSet, handler)`；
@@ -400,10 +429,11 @@ let servlet = MptpServlet::<ServingCfg, _>::new(build_router_(ctx)?);
    子 router 未命中时返回 `Root`，由顶层 router 的根 handler 兜底；子 router 自己的
    根 handler 不参与这条路径。路径命中但方法不允许时返回 `MethodNotAllowed`，其
    `Allow` 是同一路径上所有端点方法集合的并集。
-4. **路径参数**：`{name}`（以及其他匹配库支持的模式）匹配后通过
-   `ctx.route().get(name)` / `get_typed::<T>(name)` 读取。没有类型化路径参数 derive，
-   也没有「参数解析失败在进入 handler 前统一回 400」的框架行为——由 handler 自己决定
-   状态码。
+4. **路径参数**：模式参数（如 `{name}`，以及匹配库支持的其他模式）匹配后，底层仍通过
+   `ctx.route().get(name)` / `get_typed::<T>(name)` 提供；controller 宏应把 pattern 捕获
+   的值按强类型绑定到 handler 参数（具体名称对应、参数来源组合与解析失败状态码待确认）。
+   手写 handler 可以直接读取 `ctx.route()` 并自行决定状态码；当前没有类型化路径参数
+   derive，也没有框架级「参数解析失败统一回 400」的行为。
 5. **契约**：匹配契约 `TrRouteMatcher<C, S, R, A>` 与可直接交给 `MptpServlet` 的服务
    契约 `TrServeHandler<C>` 分离；`RadixRouter` 同时实现两者。没有 `TrRouter` 注册契约、
    没有撤销 / 运行期增删、没有 `remove_route`。
@@ -412,7 +442,8 @@ let servlet = MptpServlet::<ServingCfg, _>::new(build_router_(ctx)?);
      `&Endpoint`、`&mut MptpContext` 与 `next`，可以在 handler 前短路（返回
      `Option<Status>`）；
    - `Endpoint::with_metadata::<T>` 挂任意 `'static` 标记；
-     `endpoint.metadata().get::<T>()` 读取；
+     `endpoint.metadata().get::<T>()` 读取；端点元数据也承载宏或装配者声明的切面关联 /
+     策略标识，供中间件消费；
    - demo 的 `TypeCheckMiddleware` 读取 `RpcDataTypeInfo`，在 handler 前拒绝缺失 /
      不匹配的类型头（400 / 406）。Call 的端点挂的是 `RpcServiceInfo`，类型校验由
      dispatcher 自己完成。
@@ -435,23 +466,29 @@ let servlet = MptpServlet::<ServingCfg, _>::new(build_router_(ctx)?);
    仅白名单；`impl_of` 不支持泛型 impl / impl 级 where；不能覆盖 `__Req_*` / `__Call`。
 4. **controller**：端点支持 0/1 个 body 参数；客户端代理仅 1 个 body 参数，`Pull` 不
    生成代理；端点不挂 `RpcDataTypeInfo`（因此不参与类型头中间件）；代理生成在服务端
-   模块，跨 crate 不可用（客户端用 `call_endpoint_async` + 协议路径常量）。
+   模块，跨 crate 不可用（客户端用 `call_endpoint_async` + 协议路径常量）。路由模式的
+   强类型参数绑定是目标需求（见 controller 章节），参数对应与失败语义待确认。
 5. **流**：宏 Pull 不写响应类型头，类型化 Pull 手写；Push 没有宏流式支持；HEAD 需要
    读路径参数 / 自定义头时手写。
 6. **客户端代理**：只有 Call 的 `ClientProxy` 与 controller 的 `{Self}Rpc`；没有
    Pull / Push 客户端代理。
-7. **路由**：没有运行期增删、没有 `TrRouter` / 撤销、没有类型化路径参数 derive、没有
-   框架级 400；同 pattern 同方法无冲突检测（先到先得）。
+7. **路由**：没有运行期增删、没有 `TrRouter` / 撤销；同 pattern 同方法无冲突检测（先到
+   先得）。路由模式参数的强类型绑定是 controller 宏的目标需求（2026-12-19 澄清）；
+   「没有类型化路径参数 derive / 没有框架级 400」仅是当前实现的边界，不再是目标边界，
+   具体失败语义待确认。
 8. **多前缀**：同一 trait 多前缀（`apis = [...]`）未实现；一个 marker 对应一个 service
    前缀。
 9. **代码生成前置**：协议 crate 需要 `associated_type_defaults` 与
    `impl_trait_in_assoc_type`；`rpc_core_v1` 打开 `type-id`；直接依赖 `abs_denco`；
    DTO 使用 `Decode` / `Encode` / `TrHasTypeId` 派生。宏生成的 installer 固定使用
-   `std::alloc::Global` 分配器，生成代码使用 `std` 的 `Arc` / `Vec`。
+   `std::alloc::Global` 分配器；共享所有权优先使用 `mm_ptr::Shared` 替代 `Arc`（当前
+   生成代码仍有 `std` 的 `Arc` / `Vec` 用法，宏重写时按此约定核对）。
 10. **自由函数**：低优先级候选，未纳入当前规格。
-11. **凭据与策略**：`#[rpc]` 宏不表达认证 / 授权 / 重试 / 超时 / cookie；服务端用
-    `TrMiddleware` + `EndpointMetadata`，客户端由后续策略层承担。本规格不纳入未提交的
-    admin 授权改造（`with_headers` / 组元数据 / 中间件鉴权）。
+11. **凭据与策略**：`#[rpc]` 宏不实现认证 / 授权 / 重试 / 超时 / cookie 的具体策略；
+    服务端用 `TrMiddleware` + `EndpointMetadata`，客户端由后续策略层承担。但宏可能需要
+    提供把 controller / API（端点）与切面关联起来的声明能力（2026-12-19 澄清；具体形式
+    与表达力待确认）。本规格不纳入未提交的 admin 授权改造（`with_headers` / 组元数据 /
+    中间件鉴权）。
 
 ## 验证基线
 
