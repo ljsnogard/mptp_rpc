@@ -9,8 +9,9 @@
 > 源码阅读与原理抽象见
 > [`rpc-framework-aspnetcore-source-20261219-1830.md`](rpc-framework-aspnetcore-source-20261219-1830.md)。
 >
-> 基线：步骤 2 开工提交 `7d3f245`（阅读摘要/探针清单）；代码/测试提交 `6820c3e`–`1d63402`
-> （T2.1–T2.6 与补充测试）；环境 .NET SDK `10.0.404`、ASP.NET Core Runtime `10.0.15`。
+> 基线：步骤 2 开工提交 `7d3f245`（阅读摘要/探针清单）；代码/测试提交 `6820c3e`–`99e525a`
+> （T2.1–T2.6、补充测试与 SSE 委托内建结果；文档提交在其后）；环境 .NET SDK `10.0.404`、
+> ASP.NET Core Runtime `10.0.15`。
 > 源码阅读使用 `dotnet/aspnetcore` tag `v10.0.15`（`547fc16b976e18911f9df7630f1f75758ab248f2`）
 > 与 `dotnet/runtime` tag `v10.0.15`（`a3788b71495457354b64ca8040b6ded5ff6ca4f9`）；
 > 实际读取路径/行号与原理总结见源码文档。本文的“观察”来自实际代码、29 个真实 Kestrel 端口
