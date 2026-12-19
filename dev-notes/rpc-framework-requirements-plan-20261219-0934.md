@@ -162,3 +162,4 @@
 | 2026-12-19 | `eb81903` | T1.2：聊天室应用场景细化（`S-*`/`S-Q-*`） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.3，待评审 |
 | 2026-12-19 | `396b7a3` | 按评审修订 T1.2（session/Pull/Push 分流、房间生命周期、历史 View、ring 背压等） | `rpc-framework-requirements-20261219-1006.md` | 草案 v0.4，待评审 |
 | 2026-12-19 | `2497cff` | 需求重复模式与组件组合建模（独立报告，未进入 T1.3） | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.1，参考用 |
+| 2026-12-19 | `8aabc03` | 按评审意见将组件模型按层重组，区分通用基础设施与 demo，并补充消息日志/Kafka 类抽象分析 | `rpc-framework-pattern-model-20261219-1215.md` | 草案 v0.2，参考用 |

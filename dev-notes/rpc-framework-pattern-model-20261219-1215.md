@@ -1,6 +1,6 @@
 # RPC 框架协议架构建模报告：重复需求模式、组件组合与 ASP.NET Core 参考
 
-> 状态：**草案 v0.1（2026-12-19，未定稿）**。本报告是步骤 1 的独立参考报告，用于模式提取和
+> 状态：**草案 v0.2（2026-12-19，未定稿）**。本报告是步骤 1 的独立参考报告，用于模式提取和
 > 后续组件设计讨论，**不是最终设计，也不是 T1.3 的 `R-*` 正式需求清单**。
 >
 > 依据：
@@ -8,15 +8,19 @@
 > （T1.1/T1.2 场景与决定）、[`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)、
 > [`rpc-framework-study-20261219-0933.md`](rpc-framework-study-20261219-0933.md)。
 > 本报告中的组件名和类型名都是**候选概念**，不代表最终 Rust API、crate 归属或已实现能力。
+>
+> v0.2 按评审意见修订：按抽象层次重组组件职责表，区分**通用基础设施**与**demo/应用特化**
+> （`RoomDirectory`/`RoomManager`/`RoomChannel` 只在 demo 层）；增加消息日志/Kafka 类抽象
+> 分析，以及组件间通信模型（`Push` 消息如何到达房间的 `Pull` 流）。
 
 ## 0. 摘要
 
-当前聊天室/表情包场景中反复出现的需求，可以归并为以下六类组件能力：
+当前聊天室/表情包场景中反复出现的需求，可以归并为以下七类组件能力：
 
 1. **单向流边缘**：每个流方向有独立的、带背压的字节或对象缓冲（类似于 `buffex.rs` 的
    SPSC ring），用于 `Push` 的客户端向服务端发送和 `Pull` 的服务端向客户端发送。
-2. **房间广播日志**：房间公共消息流由服务端组装，不是所有订阅者共享一个 MPTP 流；
-   需要一个按房间有序、可被多个订阅者各自读取的广播/日志结构，并支持慢订阅者。
+2. **消息日志/主题广播**：房间公共消息流由服务端组装，不是所有订阅者共享一个 MPTP 流；
+   需要一个按 topic 有序、可被多个订阅者各自读取的消息日志结构，并支持慢订阅者。
 3. **跨连接身份与客户端管理**：会话、连接、流、房间参与者是跨请求、跨连接的状态；
    需要服务端共享的注册表/中间件来认证身份、管理生命周期、定位重复订阅和撤销会话。
 4. **资源授权**：资源（房间、表情包、会话）需要在解析后按“调用者 + 操作 + 资源”判断，
@@ -25,19 +29,31 @@
    可观测性有稳定顺序和短路语义。
 6. **资源生命周期**：房间自动关闭、会话删除终止流、连接断开清理、流所有权等，需要
    统一的登记/清理与取消传播。
+7. **服务端自组织与消息中介**：受参与者约束的资源目录/生命周期管理、按 topic 的
+   发布/订阅日志、组件之间的控制事件与消息路由——它们不直接响应某个用户 API，
+   但支撑资源/会话/流/消息的组织与清理。
 
 关键结论：
 
 - **不能用 MPMC 作为房间广播结构**：MPMC 是竞争消费（一条消息只被一个消费者取走），
   不是每个订阅者都收到同一条消息；一个有界共享队列也无法让多个慢订阅者各自独立推进。
-  应以**每个流方向的 SPSC 流边缘**加上**房间日志 + 每个订阅者的游标**（或独立的每订阅者
+  应以**每个流方向的 SPSC 流边缘**加上**消息日志（TopicLog） + 每个订阅者的游标**（或独立的每订阅者
   队列）来组合。
-- **聊天室的公共 `Pull` 流适合用“日志 + 游标”模型**：同一个房间日志既支持 `Pull` 实时
+- **聊天室的公共 `Pull` 流适合用“日志 + 游标”模型**：同一个 topic 日志既支持 `Pull` 实时
   订阅，也支持同 resource 的 `View` 历史分段读取；慢订阅者只落后自己的游标，不阻塞
-  房间日志写入者或其他订阅者。
+  日志写入者或其他订阅者。
 - **身份是跨连接管理的锚点**：`Session → Connection → Stream` 的登记、撤销和清理，
   以及“按用户/会话的限流/配额/重复订阅管理”，都必须建立在认证后的身份上，
   不能只按单条请求或匿名连接处理。
+- **`RoomDirectory`/`RoomManager` 是 demo/应用层特化，不是 mptp_rpc 基础设施**：
+  `RoomDirectory` 的通用本质是资源/topic 目录，`RoomManager` 的通用本质是受参与者/
+  引用约束的生命周期协调，`RoomLog`/`RoomChannel` 的通用本质是有序消息日志/主题
+  （`TopicLog`）。这些通用能力值得作为 mptp_rpc 的服务端基础设施候选抽象；
+  “房间最后参与者离开即关闭”和“room 作为 topic 名”属于应用策略。
+- **消息队列抽象（Kafka 类）值得部分借鉴**：服务端需要有 topic/log、发布/订阅、
+  独立消费游标、保留/历史、慢消费者策略和可插拔后端；但 Kafka 的分区、复制、
+  consumer group/rebalance 等是规模化/高可用特性，不是当前聊天室场景的必需能力。
+  协议层不应出现 Kafka/topic 概念。
 - **ASP.NET Core 最值得借鉴的是关注点分离和授权分派**：路由与端点元数据、认证、
   授权、资源级授权（`IAuthorizationService`）、按身份/端点的限流、请求超时、
   异常/状态码处理、日志；而 SignalR 的组不是安全边界、组关系不跨重连保留、
@@ -76,85 +92,152 @@
 | P3. 实时流与历史同源 | `S-OP-10`、`S-Q-02`、`S-Q-05` | `Pull /rooms/{id}/events` 与 `View /rooms/{id}/events` 访问同一 resource | 有序日志（seq）+ 按范围读取；实时订阅是同一日志的游标读取 | 历史和实时各存一份，可能出现顺序、内容不一致；补历史与实时交接困难 |
 | P4. 跨连接身份与客户端管理 | `S-OP-03`、`S-Q-07`、`S-Q-08`、`S-Q-15` | 会话撤销关闭多条流；多连接/多标签页；重复订阅；房间参与者 | `SessionRegistry` + `ConnectionRegistry` + `StreamRegistry`（身份为锚点） | 只在单请求内认证，无法在注销/过期时撤销旧流，也无法按用户统计/管理 |
 | P5. 资源授权 | `S-OP-03`、`S-OP-08`、`S-Q-06`、`S-Q-14` | 会话删除（本人/管理员）、表情包删除（所有者） | 端点认证 + 资源解析 + 资源授权（调用者/操作/资源） | 在每个 handler 里写 `if admin ... else if owner ...`，规则分散、难复用、易漏 |
-| P6. 资源生命周期 | `S-OP-09`、`S-Q-01`、`S-Q-12` | 房间在最后参与者离开/断线后关闭；取消/断开清理 | `RoomDirectory` + 参与者集合 + 取消/清理钩子 | 依赖请求返回或连接 GC；漏清理订阅和缓冲；房间残留 |
+| P6. 资源生命周期 | `S-OP-09`、`S-Q-01`、`S-Q-12` | 房间在最后参与者离开/断线后关闭；取消/断开清理 | `ResourceDirectory` + 参与者集合 + 取消/清理钩子 | 依赖请求返回或连接 GC；漏清理订阅和缓冲；房间残留 |
 | P7. 横切策略链 | `S-Q-10`、`S-OBS-01`、S-OP-03/08 | 400 状态映射、401/403、认证与限流/超时/日志 | 有顺序的中间件/管线：路由→认证→端点授权→资源解析→资源授权→限制→handler | 机制分散到业务代码；顺序/短路不一致；流式响应开始后无法再改状态码 |
 | P8. 方法与资源表示 | `S-OP-10`/`S-OP-11`（同 resource）、`S-OP-03`（`Drop`）、`S-OP-12`（`Push`） | 一个 resource 多个访问方法；不同方法有多种表现（历史/实时/删除/发送） | 方法与资源解耦：`Endpoint` + 方法集 + 资源处理 | 用路径和 handler 一一硬编码，无法表示同 resource 的 View/Pull、方法不允许、共享授权 |
+| P9. 服务端自组织与消息路由 | `S-OP-09`、`S-OP-12`、`S-Q-07`、`S-Q-15`、`S-OBS-03` | 用户 `Push` 消息如何到达 room；房间最后参与者关闭；会话撤销关闭流；组件间通知 | `ResourceDirectory`/`TopicLog`/`LifecycleCoordinator` + 控制事件/通知 | handler 直接操作房间对象或全局 map；组件隐式耦合，难以扩展、撤销和清理 |
 
 ### 2.1 模式的进一步归纳
 
-- **P1、P2、P3 可以组成“房间数据面”**：`StreamPipe` 负责单条物理流的背压，`RoomLog`
+- **P1、P2、P3 可以组成“消息中介数据面”**（聊天室是其中一种应用）：`StreamPipe` 负责单条物理流的背压，`TopicLog`
   负责顺序/历史/广播，`SubscriberCursor` 负责每个订阅者的进度；`Push` 通过
-  `StreamPipe` 读取，接受后写入 `RoomLog`，再由分发器驱动各订阅者。
+  `StreamPipe` 读取，接受后写入 `TopicLog`，再由分发器驱动各订阅者。
 - **P4、P5、P6 可以组成“服务端控制面/客户端管理”**：身份、会话、连接、流、房间和
   资源授权共享同一个身份锚点；资源生命周期在控制面中维护。
 - **P7 是这两者的统一入口**：外部请求先经过统一的管线，再进入数据面或资源 handler；
   控制面通过共享注册表提供跨连接状态，不是让每个连接各自维护一份。
 - **P8 决定 P5/P6 的触发方式**：路由后得到方法集与端点元数据，资源授权按实际资源执行；
   同一个 resource 上 `View`/`Pull` 共享资源定位逻辑，但走不同的响应方式。
+- **P9 说明服务端自组织不是“房间”独有的**：资源目录、参与者约束的生命周期、主题
+  日志和控制事件是通用基础设施需求；聊天室只是这些通用机制的一个应用实例。
 
 ---
 
-## 3. 候选组件模型
+## 3. 分层组件模型
 
-### 3.1 总览图（概念，不是最终 API）
+> 上一版组件表把直接响应请求的机制、流/消息数据面、服务端控制面以及聊天室 demo 的业务
+> 名称混在同一个表中。本版按层拆分，并明确“通用基础设施”与“demo/应用特化”的边界。
+> `RoomDirectory` / `RoomManager` / `RoomChannel` 视为应用特化；通用基础对应为
+> `ResourceDirectory` / `LifecycleCoordinator` / `TopicLog`（详见 §3.3）。
 
-```text
-外部连接 / 请求
-      │
-      ▼
-┌──────────────────────── RequestPipeline / Middleware ────────────────────────┐
-│ Route/Endpoint → AuthN → EndpointAuthZ → ResourceResolve → ResourceAuthZ   │
-│                → Limits/Quota → Timeout/Policy → Handler/StreamOpen         │
-└─────────────────────────────────────────────────────────────────────────────┘
-      │                                   │
-      │ 非流式                            │ 流式
-      ▼                                   ▼
-   Response/Store                   StreamHandle (StreamRegistry)
-                                          │
-                         ┌────────────────┴────────────────┐
-                         │                                 │
-                     Pull 源                           Push 目的端
-                         │                                 │
-                 RoomLog + Cursor                  PushIngress/Validator
-                         │                                 │
-                         └────────────-> RoomChannel <──────┘
-                                      │
-                       RoomLog（seq/历史）+ 订阅者游标/队列
-                                      │
-                                每个订阅者的 StreamPipe
-                                      │
-                                wire（suffix 流）
+### 3.1 分层总览
 
-跨连接控制面（共享服务）：
-  SessionRegistry / ConnectionRegistry / StreamRegistry
-  RoomDirectory / ResourceAuthorizer / Quota/LimitRegistry
-  RoomLog / MessageStore / Observability
-```
-
-### 3.2 组件职责表
-
-| 组件（候选名） | 职责 | 拥有的状态/生命周期 | 服务的需求模式 |
+| 层 | 直接服务的对象 | 通用基础设施（mptp_rpc 应评估） | demo/应用特化（不进入协议核心） |
 | --- | --- | --- | --- |
-| `RequestPipeline` / `MiddlewarePipeline` | 按固定顺序执行路由、认证、端点授权、资源解析/授权、限制、处理器；负责短路与错误收尾 | 装配期配置（中间件顺序、端点元数据）；请求级上下文 | P5、P7、P8 |
-| `EndpointRouter`（已有 `mptp_serving` 能力） | 匹配 resource pattern + 方法集；产生 `EndpointMetadata`；处理 `MethodNotAllowed`/根兜底 | 装配期只读路由表 | P8、P7 |
-| `IdentityService` / `SessionRegistry` | 从 Cookie/凭据解析会话与身份；登记/撤销会话；角色、过期、会话→连接/流索引；注销触发撤销 | 全局共享：会话表、撤销事件、会话→连接/流关系 | P4、P5、P6 |
-| `ConnectionRegistry` | 记录连接及其所属会话/用户、连接上的流；连接建立/断开时注册/清理 | 全局共享：连接表、连接关闭事件 | P4、P6 |
-| `StreamRegistry` + `StreamHandle` | 记录每个流的类型（Pull/Push）、所有者（会话/连接/用户）、取消/关闭状态；登记/注销；支持撤销级联 | 全局共享：流表；流本身由 handler/transport 持有 | P1、P4、P6 |
-| `ResourceResolver` | 按路径/方法定位资源：房间、表情包、目标会话、房间日志 | 无长期状态；调用 `RoomDirectory`/`SessionRegistry` 等 | P5、P8 |
-| `ResourceAuthorizer` | 给定调用者、操作、资源，决定 Allow/Forbid/Challenge；可扩展策略（本人/管理员/所有者/房间成员） | 无长期状态；策略装配期配置 | P5、P7 |
-| `RoomDirectory` / `RoomManager` | 房间创建、查询、参与者集合、自动关闭；把房间生命周期变化通知依赖者 | 全局共享：房间表、参与者集合、关闭状态 | P6、P8 |
-| `RoomChannel` / `RoomLog` | 接受消息；按房间分配 `seq`；写入有序日志；向订阅者分发/通知；提供历史范围读取 | 全局共享：有序消息日志、下一个 `seq`、订阅者集合 | P2、P3、P4 |
-| `StreamPipe` / `ItemRing` | 每方向有界缓冲；waker/取消/关闭/错误；背压 | 随流生命周期；每条流方向一个 | P1、P7 |
-| `SubscriberCursor` + `SlowConsumerPolicy` | 每个订阅者的读取进度、缓冲策略；慢订阅者隔离；gap/重同步处理 | 随订阅生命周期；每个订阅一个 | P2、P3 |
-| `PushIngress` / `MessageValidator` | 从用户个人 `Push` 流读取消息；认证发送者；校验；提交到 `RoomChannel` | 随 Push 流生命周期 | P1、P5、P6 |
-| `QuotaManager` / `LimitRegistry` | 按身份/会话/房间配置并发流、连接数、请求速率、订阅数等限制；跨连接聚合计数 | 全局共享：计数/租约/配额状态 | P4、P7 |
-| `Observability` | 连接/会话/流/房间/广播/丢弃等事件；日志、指标、追踪钩子 | 全局配置与采集端点 | P4、P7 |
+| L0 协议与传输 | 外部客户端看到的 MPTP 访问方法、请求/回复、suffix 流、状态/头 | 访问方法、前缀/体/状态/头、类型头、会话/流驱动、传输绑定 | 聊天消息/表情包等业务数据类型 |
+| L1 请求接入与资源 API | 直接响应一次客户端操作（View/Post/Drop/Pull/Push） | EndpointRouter、RequestPipeline（中间件顺序/短路）、AuthN、端点授权、资源解析/授权、请求与流的错误/超时收尾 | 房间、消息、表情包、登录登出等端点及业务 handler |
+| L2 数据面与消息中介 | 服务端内部/跨连接的数据传递、发布订阅、历史读取 | StreamPipe（有界 ring）、TopicLog/MessageLog（seq、追加、保留）、Publisher/Consumer/Cursor、Notify/Watch、慢消费者策略 | 把 room 映射为 topic、聊天消息格式、房间历史保留策略的具体配置 |
+| L3 服务端自组织/控制面 | 服务器内部自管理：身份、连接、流、资源目录、参与者、撤销、清理、配额 | ResourceDirectory/TopicRegistry、SessionRegistry、ConnectionRegistry、StreamRegistry/StreamHandle、LifecycleCoordinator/ParticipantTracker、Event/Notify、QuotaManager、Observability | RoomDirectory/RoomManager（房间创建/查找、房间参与者策略、最后参与者离开后的关闭策略） |
+| L4 存储与外部适配 | 把内部抽象接到具体实现或外部系统 | TrMessageLogBackend/TrSessionStore/TrBlobStore、传输适配器 | 内存实现、最小演示配置 |
 
-> 说明：组件名是为了讨论职责；不要求每个概念都成为一个公开类型或独立 crate。
-> 例如 `SessionRegistry` 与 `ConnectionRegistry` 可以合并为一个“客户端管理”服务，
-> 但职责/状态归属必须清楚。
+### 3.2 各层组件职责
 
----
+#### L0 协议与传输
+
+| 组件（候选名） | 通用职责 | 约束/现状 |
+| --- | --- | --- |
+| `ProtocolVocabulary`（已有 `abs_mptp`/`mptp_wire`） | 访问方法、状态码、标准头、类型头、请求/回复前缀、体与 suffix 流语义 | 只定义协议词汇/形状，不包含聊天室/表情包语义 |
+| `StreamSessionDriver`（已有 `mptp_smux` 等） | 驱动一次请求的前缀/体/suffix/半关闭/取消顺序；绑定连接与 channel | 传输绑定层；不负责路由、授权、房间广播 |
+
+#### L1 请求接入与资源 API（直接响应客户端）
+
+| 组件（候选名） | 通用职责 | 状态/输出 | demo/应用特化 |
+| --- | --- | --- | --- |
+| `EndpointRouter`（已有 `mptp_serving` 能力） | 匹配 resource pattern + 方法集，产生端点元数据；处理方法不允许/根兜底 | 装配期只读路由表 | 房间事件、表情包、认证等路由表 |
+| `RequestPipeline` | 按固定顺序执行中间件：认证、端点授权、资源解析/授权、限制、超时/错误边界、handler；负责短路与收尾 | 装配期中间件顺序/策略；请求级上下文 | 具体策略配置（如房间订阅必须登录） |
+| `AuthN` / `IdentityContext` | 从 Cookie/凭据得到会话与身份（含角色/过期/撤销） | 请求/流上下文中的身份；挑战信息 | 登录/注册/管理员会话来源 |
+| `EndpointAuthZ` | 端点级策略（如必须登录、角色/scope）与 401/403 语义 | 允许/挑战/拒绝 | 订阅/发送/上传/删除等端点策略 |
+| `ResourceResolver` | 按路径/操作定位资源：房间、表情包、目标会话等；可委托 L3 目录 | 资源句柄/资源描述 | room_id → topic 的映射；表情包/会话查找 |
+| `ResourceAuthorizer` | 给定 `Caller + Operation + Resource` 做资源级授权 | Allow/Forbid | 会话本人/管理员、表情包所有者等策略 |
+| `RequestPolicy`（deadline/error boundary） | 普通请求的 deadline、取消、状态码/错误收尾；长流另行处理 | 请求级取消/超时 | 请求超时与流寿命/空闲策略的具体值 |
+| `Handler` / `Controller`（应用层） | 实现具体业务操作、读写资源、调用 L2 发布/订阅 | 业务结果 | 聊天室/表情包/认证等全部业务 handler |
+
+> L1 直接面向用户请求；其中 `Handler` 的业务语义属于应用层。通用框架只提供路由、管线、
+> 授权、资源解析/授权和集成点，不应内置“房间”或“表情包”概念。
+
+#### L2 数据面与消息中介（服务端内部的数据传递）
+
+| 组件（候选名） | 通用职责 | 关键状态 | demo/应用特化 |
+| --- | --- | --- | --- |
+| `StreamPipe` / `BoundedRing` | 每条流方向的独立有界缓冲、背压、取消、关闭、错误 | 容量、积压、waker、关闭状态 | 客户端 `Push` 的 ring；`Pull` 的发送 edge |
+| `TopicLog` / `MessageLog` | 命名主题的有序追加日志：`seq`/offset、保留策略、按范围读取、历史复用 | 消息日志、下一个 `seq`、保留范围 | 每个房间一个 topic；聊天消息类型与保留配置 |
+| `Publisher` / `Producer` | 向指定 topic 发布记录；返回结果/序号；与订阅者解耦 | 生产者句柄/发布结果 | 用户 `Push` 接受消息后的发布路径 |
+| `Subscriber` / `Consumer` + `Cursor` | 以独立游标读取 topic 日志；等待新记录/读取范围；支持多个订阅者独立推进 | 每个订阅者的游标/订阅身份 | 每个 `Pull` 订阅者的读进度 |
+| `SlowConsumerPolicy` | 满队列/落后游标的策略：block/drop-oldest/drop-new/disconnect/重同步 | 策略配置 | `S-Q-16` 待定 |
+| `StreamIngress` / `StreamEgress` | 把 MPTP suffix 流的 `StreamPipe` 与 `Publisher`/`Consumer` 连接；读写 typed item | 流与日志/订阅的桥接状态 | 聊天消息编解码/校验、房间 topic 选择 |
+| `Notify` / `Watch` | 日志追加/状态变化通知；等待新记录、取消、合并唤醒 | 订阅通知状态 | 房间 topic 的发布通知 |
+| `MessageLogBackend`（适配接口） | 具体存储/中介实现（内存、Kafka、其他） | 由实现决定 | Demo 内存实现 |
+
+> L2 的 `TopicLog` 是通用“按 topic 有序日志”的抽象，不绑定聊天室；房间只是应用对 topic
+> 的使用方式。Kafka 式的 topic/log/offset/retention 可在这里作为外部后端映射，但分层
+> 与协议语义不依赖 Kafka（详见 §4.5）。
+
+#### L3 服务端自组织/控制面（服务器内部自管理）
+
+| 组件（候选名） | 通用职责 | 关键状态/事件 | demo/应用特化 |
+| --- | --- | --- | --- |
+| `ResourceDirectory` / `TopicRegistry` | 维护“名字/标识 → 资源/topic 句柄”的目录；创建、查找、关闭 | 目录表、资源句柄、关闭状态 | RoomDirectory（room_id → 房间/TopicLog） |
+| `SessionRegistry` | 会话/用户/角色/过期/撤销；提供会话到连接/流的索引 | 会话表、撤销事件 | 登录会话、管理员会话 |
+| `ConnectionRegistry` | 连接归属（会话/用户）、连接上的流、连接关闭清理 | 连接表、关闭事件 | 浏览器连接模型 |
+| `StreamRegistry` + `StreamHandle` | 流类型（Pull/Push）、所有者（会话/连接/用户）、取消/关闭；建立/反登记 | 流表、流状态 | Pull/Push 流的所有权 |
+| `LifecycleCoordinator` / `ParticipantTracker` | 受参与者/引用计数管理的资源生命周期；最后一个参与者离开等事件；通用关闭机制 | 参与者集合、引用计数、关闭事件 | RoomManager 的“最后参与者离开/断线后关闭房间”策略 |
+| `ControlEventBus` / `Notify` | 组件间控制事件发布/订阅：会话撤销、资源关闭、流关闭等 | 事件订阅表/事件流 | 注销使流终止、房间关闭通知 |
+| `QuotaManager` | 按身份/会话/房间聚合连接数、流数、速率、并发等限制 | 计数/租约/配额 | 具体限额值与策略 |
+| `Observability` | 连接/会话/流/资源/发布/丢弃/关闭等生命周期事件 | 日志/指标/追踪钩子 | 演示/测试观察入口 |
+
+> `RoomDirectory`/`RoomManager` 不是 mptp_rpc 的基础设施名称；它们是 L3 通用机制在聊天室
+> demo 中的具体策略。`LifecycleCoordinator` 只提供“如何受参与者约束地管理生命周期”，
+> “最后参与者离开后关闭房间”是应用策略。
+
+#### L4 存储与外部适配
+
+| 组件（候选名） | 通用职责 | 说明 |
+| --- | --- | --- |
+| `TrMessageLogBackend` / `TrTopicStore` | 把 `TopicLog` 接口接到内存、Kafka、Redis 或其他消息系统 | 保持 L2 语义（seq/offset、订阅游标、保留、背压/通知）可被适配 |
+| `TrSessionStore` / `TrBlobStore` | 会话记录、表情包内容等持久化适配 | 不属于协议词汇 |
+| Transport adapters | 把连接/流映射到具体多流传输 | 不改变 MPTP 语义 |
+
+### 3.3 demo 名称与通用基础设施的对应
+
+| demo/先前候选 | 本质需求 | 通用抽象 | 层 | 归属建议 |
+| --- | --- | --- | --- | --- |
+| `RoomDirectory` | 按房间标识定位到房间资源/topic；房间的存在性 | `ResourceDirectory` / `TopicRegistry` | L3 | 目录机制应是通用基础设施；room 命名/语义是应用层 |
+| `RoomManager` | 房间参与者集合、最后参与者离开/断线后关闭、清理 | `LifecycleCoordinator` / `ParticipantTracker` + 控制事件 | L3 | 生命周期协调是通用机制；“最后参与者关闭房间”是应用策略 |
+| `RoomChannel` / `RoomLog` | 多订阅者有序广播、历史、慢订阅者、保留 | `TopicLog` + `Publisher` / `Subscriber` / `Cursor` | L2 | 消息日志/发布订阅是通用基础设施；room 是 topic 的一种应用命名 |
+| `Room` | 聊天室业务资源 | 无固定通用语义；作为应用资源挂在目录上 | 应用层 | 不进入 mptp_rpc 协议/框架核心 |
+| `PushIngress` / `MessageValidator` | 读取用户发送流并校验消息 | `StreamIngress` + 应用校验策略 | L2/L1 | 流的读取/背压机制通用；消息格式/校验属于应用 |
+| `QuotaManager` | 按身份/连接/流/房间限制 | `QuotaManager` / `LimitRegistry` | L3 | 通用扩展点；具体限额和是否启用是策略 |
+| `ResourceAuthorizer` | 调用者对资源的操作权限 | `ResourceAuthorizer` | L1/L3 | 通用扩展点；策略为应用/安装配置 |
+
+### 3.4 组件间通信模型
+
+组件之间不共享任意可变状态，也不让 handler 直接操作订阅者队列；主要通信方式如下：
+
+| 通信路径 | 形式 | 概念接口/方向 | 说明 |
+| --- | --- | --- | --- |
+| 请求管线 | 直接异步调用（同一请求上下文） | `RequestPipeline → ResourceResolver/EndpointAuthZ/ResourceAuthorizer → Handler` | 路由/认证/资源解析/授权/限制在进入 handler 前完成；由装配期确定顺序 |
+| 发布消息 | 异步调用（生产者与消费者解耦） | `Publisher.publish(topic, record) → TopicLog` | 返回发布结果/序号；不直接调用订阅者；由 topic 串行化并通知 |
+| 订阅/读取 | 游标读取 + 等待通知 | `Subscriber/Cursor → TopicLog.read(cursor)` → `StreamPipe` | 每个订阅者独立推进；慢订阅者停在自身游标/管道，不阻塞发布者 |
+| 控制事件 | 类型化事件/通知订阅 | `SessionRegistry → SessionRevoked` → `ConnectionRegistry/StreamRegistry/ResourceDirectory` | 撤销/过期/关闭等自组织事件；避免跨组件隐式共享状态 |
+| 生命周期 | 参与者/引用计数 + 关闭事件 | `LifecycleCoordinator/ParticipantTracker → LifecycleEvent` | 应用策略（如最后参与者离开则关闭 topic/房间）订阅并执行 |
+| 配额/限制 | 同步/异步租约获取与释放 | `RequestPipeline/StreamRegistry → QuotaManager` | 按身份聚合；请求结束/流关闭时释放；跨连接共享计数 |
+| 外部后端 | trait 实现/适配器 | `TopicLog`/`MessageLogBackend`、`SessionStore`、`BlobStore`、transport | 组件只依赖通用接口；内存实现用于 demo/测试，Kafka 等作为可选适配器 |
+
+**例：一条用户 `Push` 消息如何到达房间的 `Pull` 流**
+
+1. 浏览器打开该用户自己的 `Push` 流；入口经 `RequestPipeline` 认证得到 `Caller/Session`，
+   解析 `/rooms/{room_id}/messages` 的应用资源；应用层 `RoomDirectory`（或其使用的
+   `ResourceDirectory`）把 `room_id` 定位到该房间的 `TopicLog` 句柄。
+2. `StreamIngress` 从请求 `StreamPipe` 读出消息项；应用层校验内容与发送者（发送者来自会话，
+   不用客户端字段），然后调用 `Publisher.publish(room_topic, record)`。
+3. `TopicLog` 对房间 topic 分配 `seq`/offset、写入有序日志、发出追加通知；它不直接调用
+   订阅者，也不等待慢订阅者。
+4. 每个 `Pull` 订阅者的 `Subscriber/Cursor` 从 `TopicLog.read(cursor)` 读取新记录，经
+   自己的 `StreamPipe` 写回 wire。发送者若已订阅该房间，自会在自己的订阅游标中看到
+   回显（`S-Q-03`）。
+5. `Push` 流结束/取消只停止该用户的输入；已接受记录已在 `TopicLog` 中（`S-Q-05`）。
+   如果某个订阅者读不过来，只有它的游标/管道落后（`S-Q-16` 决定策略），不阻塞发布者
+   和其他订阅者。
 
 ## 4. 数据面深入：流、广播日志与慢订阅者
 
@@ -185,7 +268,7 @@ MPMC（Multiple Producer, Multiple Consumer）在本工作区的 [`mpmc-chan`](.
 #### 方案 A：共享日志 + 每订阅者游标（推荐重点评估）
 
 ```text
-RoomLog:
+TopicLog:
   seq: u64
   records: [ seq=1, seq=2, seq=3, ... ]   // 有序、追加、可保留历史
   subscribers: { Sub1(cursor=2), Sub2(cursor=1), Sub3(cursor=3) }
@@ -196,7 +279,7 @@ RoomLog:
 
 - 写一次，所有订阅者共享日志记录；订阅者各自持有游标。
 - 慢订阅者只是游标落后，不阻塞日志追加者或其他订阅者。
-- 与 `View` 历史天然同源：历史读取就是“从指定 seq 范围读取 RoomLog”。
+- 与 `View` 历史天然同源：历史读取就是“从指定 seq 范围读取 TopicLog”。
 - 慢订阅者落后超过保留范围时，需要 gap/重同步策略（关闭订阅、提示缺口、或用历史
   重新定位）；日志保留上限/内存配额需要配置。
 - `Pull` 流只是把日志读取结果写入该订阅者自己的 `StreamPipe`；其本身不另存一份
@@ -205,7 +288,7 @@ RoomLog:
 #### 方案 B：每订阅者独立有界队列/ring
 
 ```text
-RoomBroadcast:
+PerSubscriberQueues:
   subscribers: [
     Sub1: BoundedQueue<MessageRef>(cap=...)
     Sub2: BoundedQueue<MessageRef>(cap=...)
@@ -218,12 +301,12 @@ RoomBroadcast:
 - 每个订阅者是 SPSC（一个广播器写入，一个消费者读取）或“单写多读”包装；不需要 MPMC。
 - 慢消费者策略明确：满时 `DropOldest`/`DropNew`/`Disconnect`/`Block`（但不应阻塞
   其他订阅者）；`Block` 会把广播器拖住，不适合公共聊天流。
-- 与历史的一致性需要额外维护：`RoomLog`/消息库仍需存在，用于 `View` 历史与
+- 与历史的一致性需要额外维护：`TopicLog`/消息库仍需存在，用于 `View` 历史与
   慢订阅者恢复；不能只靠订阅者队列。
 
 #### 推荐的关系
 
-- **房间消息存储/历史 + 实时广播**优先评估方案 A：一个 `RoomLog` 同时服务 `Pull`
+- **房间消息存储/历史 + 实时广播**优先评估方案 A：一个 `TopicLog` 同时服务 `Pull`
   实时、`View` 历史和慢订阅者恢复。
 - 每条物理流的发送仍使用 `StreamPipe`（SPSC ring）做有界缓冲与背压；方案 A/B 解决的是
   “房间到多个订阅者的分发”，`StreamPipe` 解决的是“一个订阅流到网络”的流量控制。
@@ -250,7 +333,7 @@ RoomBroadcast:
 
 ### 4.4 顺序、游标与 Echo
 
-- **顺序来源**：`RoomChannel`/`RoomLog` 是房间内唯一的 `seq` 分配点；所有订阅者看到
+- **顺序来源**：`TopicLog` 是房间内唯一的 `seq` 分配点；所有订阅者看到
   同一 `seq` 顺序。并发 `Push` 以服务端接受顺序为准，不信任客户端时间戳。
 - **历史与实时**：`View` 读 `[from, to]` 范围；`Pull` 从订阅时刻的游标开始（或显式
   指定起点，若后续确认 `S-Q-13`）；两者读取同一日志。
@@ -259,6 +342,52 @@ RoomBroadcast:
   回显。
 - **失败**：`Push` 流中非法消息的回执/终止语义仍待定（`S-Q-16`/`S-Q-17`）；不得因此
   回滚已经进入日志的已接受消息（`S-Q-05`）。
+
+### 4.5 是否需要对类似 Kafka 的消息队列能力抽象
+
+从分层看，聊天室需要的不是“聊天室管理器”，而是一组**服务端消息中介与自组织能力**：
+按 topic/name 追加有序日志、分配 offset/seq、多个订阅者按各自游标读取、按保留策略保留
+历史、发布者与消费者解耦、支持慢订阅者。这与 Kafka 的核心模型高度重叠：Kafka 的
+topic 是多生产者/多订阅者的有序事件流，事件按配置保留而不是消费即删，消费者读的是
+log 中的 offset（[Kafka documentation: log](https://kafka.apache.org/documentation/#log)、
+[Kafka documentation: concepts](https://kafka.apache.org/documentation/#consumergroups)）。
+
+但需要严格区分层次：
+
+1. **MPTP 协议层**：客户端仍看到访问方法、资源路径和 suffix 流；协议不暴露 topic、
+   partition、consumer group 等 broker 概念。Kafka 适配不能污染 `abs_mptp`/`mptp_wire`
+   的协议词汇。
+2. **服务端基础设施层**：`TopicLog`/`MessageLog` 是值得评估的通用抽象。它需要的当前
+   能力是：命名 topic、追加、按 seq/offset 读取范围、独立订阅游标、保留策略、
+   通知/等待、取消/关闭、可插拔后端。`Room` 只是应用层把“房间”映射为 topic 的示例。
+3. **Kafka 等外部适配器**：可以作为 `TrMessageLogBackend` 的实现之一，但不应反向要求
+   协议/业务层理解 Kafka 的 API 或部署拓扑。
+
+**Kafka 能力与当前场景的取舍**：
+
+| Kafka 能力 | 当前聊天室场景是否需要 | 说明 |
+| --- | --- | --- |
+| topic 作为命名事件流 | 需要对应：room/room log 是 topic 的一个应用实例 | 通用名建议 `TopicLog`/`MessageLog`，不要用 `Room*` 命名基础设施 |
+| 多生产者/多订阅者、生产者消费者解耦 | 需要：多个用户 `Push` 写入、所有 `Pull` 订阅者读取 | 发布者不直接调用订阅者 |
+| 按 offset/seq 读取、保留/重放 | 需要：`View` 历史与慢订阅者恢复 | seq/offset 同时服务历史与实时 |
+| 保留策略（时间/大小） | 需要（配置化）：内存“数据库”也需要有界策略 | 具体数值/历史保留由应用配置，待 `S-Q-12` 等确认 |
+| partition/分片 | 当前最小场景不需要 | 未来规模化可放在后端实现，不应进入协议 |
+| replication/高可用、cluster/controller | 当前最小场景不需要 | 未来部署/后端问题 |
+| consumer group、rebalance、offset commit | 当前最小场景不需要，且语义不同 | 聊天室每个订阅者要收到**全部**消息，是各自独立游标，不是 group 内分摊消费 |
+| Kafka Connect/Streams 等生态 | 不需要 | 不属于 mptp_rpc 核心 |
+
+**结论与建议**：
+
+- 可以把“消息日志/topic 抽象 + 可插拔后端”列为 mptp_rpc 服务端基础设施的候选需求/扩展点；
+  但当前不要求实现完整 Kafka 兼容层、broker 集群或 consumer group。
+- 具体归属（`mptp_serving` 扩展、独立 crate，还是先由应用层实现）需要在 T1.3/后续设计中
+  讨论；协议层不依赖外部消息队列。
+- 如果现在只写一个 demo 的 `RoomLog` 而不抽出通用语义，未来其他资源（非聊天）需要
+  类似广播/历史时又要重新设计；因此组件命名和接口应围绕 `TopicLog`/`MessageLog` 等
+  通用概念，room 只是应用映射。
+- 这也解释了“服务端自组织”中的隐藏需求：会话/连接/流/资源目录、生命周期协调、
+  发布订阅日志、控制事件与配额，都是可独立于聊天室复用的基础设施；是否把它们做成
+  框架 crate/API，需要后续需求/缺口分析决定。
 
 ---
 
@@ -273,8 +402,8 @@ User (role)
   └─ Session(session_id, expires, revoked)  ← 认证凭据（Cookie/AuthToken）
        └─ Connection(conn_id)                ← 物理连接/peer
             └─ Stream(stream_id, kind)      ← Pull / Push / 其他流
-                 └─ (Pull) Room subscription → RoomDirectory/RoomLog cursor
-                 └─ (Push) per-user message submission → RoomChannel
+                 └─ (Pull) Resource subscription (demo: room) → ResourceDirectory/TopicLog cursor
+                 └─ (Push) per-user message submission → TopicLog
 ```
 
 关键点：
@@ -297,8 +426,9 @@ User (role)
 2. **连接登记**：连接建立时登记 `ConnectionRegistry`；连接关闭时移除并触发清理。
 3. **流登记**：流建立时创建 `StreamHandle` 并登记到 `StreamRegistry`，关联 session/
    connection/user；流结束/取消时反登记。
-4. **房间参与者登记**：`Pull` 订阅成功时把连接/用户加入 `RoomDirectory` 的参与者集合；
-   取消/断开时移除；最后参与者离开触发房间关闭（与 `S-Q-12` 的定义一致）。
+4. **资源参与者登记（demo 中为房间参与者）**：`Pull` 订阅成功时把连接/用户加入
+   `ResourceDirectory` 的参与者集合；取消/断开时移除；最后参与者离开触发资源关闭
+   （demo 中为房间关闭，与 `S-Q-12` 的定义一致）。
 5. **会话撤销级联**：`Drop /auth/session`、过期/注销触发 `SessionRegistry` 撤销，
    进而关闭该会话关联的连接/流；从房间参与者集合移除，必要时触发房间关闭。
 6. **资源限制/配额**：把“当前用户/会话/房间”对应的连接数、流数、订阅数、消息速率等
@@ -312,7 +442,8 @@ User (role)
   - 请求速率/并发：适用于 `View`/`Post`/`Drop`/`Call` 等请求；
   - 流数量/连接数：适用于 `Pull`/`Push` 长连接，需要“持有租约直到流关闭”；
   - 消息速率/大小：由 `Push` 入口按发送者/房间计量；
-  - 房间参与者/订阅数：由 `RoomDirectory` 维护，房间自动关闭的判定使用它。
+  - 资源参与者/订阅数（demo 中为房间参与者/订阅数）：由 `ResourceDirectory` 维护，
+    资源自动关闭（demo 中为房间关闭）的判定使用它。
 - **超时区分**：普通请求可以用 deadline/超时中间件；长流不能套用普通请求超时，需要
   单独的**流空闲超时/最大寿命/背压策略**。ASP.NET Core 文档也明确提醒：WebSocket、
   静态文件等场景需要不同的超时限制；通用超时不能直接覆盖所有长连接
@@ -401,7 +532,7 @@ MPTP 可以借鉴这一拆分，而不必把 ASP.NET Core 的具体类名搬过�
 | Session（应用会话） | 服务端会话状态 | 与本场景的“认证会话”不同；容易混淆 | 不建议把 ASP.NET Session 模型直接搬进来；认证会话与资源会话要区分 |
 | Cookie Policy / CORS / Antiforgery / HSTS / HTTPS Redirection | 浏览器合规、跨域、防伪造、传输安全 | 多数属于浏览器/部署层；不是 MPTP 协议核心 | 不在协议框架内复制；作为应用/部署安全项单独处理 |
 | Health Checks | 健康检查端点，终端短路 | 适用服务运维，不是消息/流核心 | 可作为服务端运维中间件或独立组件；不影响流模型 |
-| SignalR Hub/Groups/Users（实时机制，不是普通中间件） | 管理连接/用户/组，支持双向流式调用 | **对照价值高**：多连接、房间组、断开、撤销 | 借鉴“用户可有多个连接、组/订阅关系、HubContext 跨连接访问”的需求；但组的成员关系**不是安全边界**、重连后不自动保留、跨服务器无法计数成员（[SignalR groups](https://learn.microsoft.com/en-us/aspnet/core/signalr/groups?view=aspnetcore-10.0)），所以 MPTP 需要显式的 `Session/Connection/Stream/RoomRegistry`，不能只靠分组。SignalR 的流是点对点的，没有“向所有客户端广播一条流”的内建 API（[SignalR streaming](https://learn.microsoft.com/en-us/aspnet/core/signalr/streaming?view=aspnetcore-10.0)），这也支持我们自建房间广播日志的设计 |
+| SignalR Hub/Groups/Users（实时机制，不是普通中间件） | 管理连接/用户/组，支持双向流式调用 | **对照价值高**：多连接、房间组、断开、撤销 | 借鉴“用户可有多个连接、组/订阅关系、HubContext 跨连接访问”的需求；但组的成员关系**不是安全边界**、重连后不自动保留、跨服务器无法计数成员（[SignalR groups](https://learn.microsoft.com/en-us/aspnet/core/signalr/groups?view=aspnetcore-10.0)），所以 MPTP 需要显式的 `Session/Connection/Stream/ResourceRegistry`，不能只靠分组。SignalR 的流是点对点的，没有“向所有客户端广播一条流”的内建 API（[SignalR streaming](https://learn.microsoft.com/en-us/aspnet/core/signalr/streaming?view=aspnetcore-10.0)），这也支持我们自建消息日志/广播流的设计 |
 
 ### 7.1 官方 SignalR 流与背压的注意点
 
@@ -445,13 +576,13 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
   → EndpointRouter 匹配（methods 含 PULL）
   → AuthN：Cookie/会话→身份；未认证 401 + 挑战
   → 端点授权：要求已登录
-  → ResourceResolver：RoomDirectory 查找房间
+  → ResourceResolver：ResourceDirectory 查找房间
   → ResourceAuthorizer：允许该调用者订阅该房间
   → StreamRegistry 建立 Pull StreamHandle（会话/连接/房间）
-  → RoomDirectory 把调用者/流加入参与者集合
+  → ResourceDirectory 把调用者/流加入参与者集合
   → handler 返回响应头/状态，开始 suffix 流
-  → 订阅者循环：RoomLog 中按 cursor 读取 → 写入自己的 StreamPipe → wire
-  → 取消/断开/会话撤销：StreamRegistry 反登记、RoomDirectory 移除参与者、
+  → 订阅者循环：TopicLog 中按 cursor 读取 → 写入自己的 StreamPipe → wire
+  → 取消/断开/会话撤销：StreamRegistry 反登记、ResourceDirectory 移除参与者、
     必要时关闭房间、取消/清理 StreamPipe
 ```
 
@@ -466,7 +597,7 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
   → 建立属于该用户的 Push StreamHandle
   → 读取请求 suffix 的 StreamPipe（ring 背压）
   → PushIngress：从会话身份取得 sender；校验消息
-  → RoomChannel.accept：分配 seq/时间、写 RoomLog、通知订阅者
+  → TopicLog.accept：分配 seq/时间、写 TopicLog、通知订阅者
   → 若发送者订阅了该房间 Pull 流，其订阅游标自然读到回显
   → 流结束/取消：反登记；已接受消息保留在日志中（S-Q-05）
 ```
@@ -480,13 +611,13 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
 请求 View /rooms/{room_id}/events
   → 路由（同一 resource，方法集包含 VIEW）
   → 认证/端点授权（与 Pull 一致或按最终规则）
-  → ResourceResolver/RoomDirectory
+  → ResourceResolver/ResourceDirectory
   → 解析分页参数（具体机制 S-Q-13）
-  → RoomLog.range(from, limit) 读取（与 Pull 同源）
+  → TopicLog.range(from, limit) 读取（与 Pull 同源）
   → 返回响应体；不建立长流
 ```
 
-覆盖需求：`S-OP-10`、`S-E2E-07`、`S-Q-02/13`；也证明 `RoomLog` 同时服务历史和
+覆盖需求：`S-OP-10`、`S-E2E-07`、`S-Q-02/13`；也证明 `TopicLog` 同时服务历史和
 实时流。
 
 ### 8.4 删除会话（`Drop /auth/session`）的调用者差异
@@ -509,9 +640,9 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
 ### 8.5 房间生命周期与自动关闭
 
 ```text
-创建房间（POST /rooms）：RoomDirectory.create -> 房间登记
+创建房间（POST /rooms）：ResourceDirectory.create -> 房间登记
 订阅/加入：Pull 建立 -> 参与者集合 +1（按 S-Q-12 的定义）
-取消/断开：StreamRegistry 注销 + RoomDirectory 移除；最后参与者离开 -> close
+取消/断开：StreamRegistry 注销 + ResourceDirectory 移除；最后参与者离开 -> close
 关闭：通知/取消所有仍关联的流、清理参与者；历史保留/删除按 S-Q-12 决定
 ```
 
@@ -538,9 +669,9 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
 
 1. **一条流一个方向**：每方向一个 `StreamPipe`，有界、可取消、可关闭；单流不需要
    MPMC；`Pull`/`Push` 不能混为同一条流。
-2. **房间广播不经过共享有界队列**：房间写入者不等待慢订阅者；采用日志+游标或每订阅者
+2. **一对多广播不经过共享有界队列**：发布者不等待慢订阅者；采用日志+游标或每订阅者
    有界队列；`Drop/Disconnect/Block` 策略分开定义，公共聊天流不应无限阻塞其它人。
-3. **实时与历史同源**：`RoomLog` 分配 `seq` 并同时服务 `Pull` 和 `View`；不在两处
+3. **实时与历史同源**：`TopicLog` 分配 `seq` 并同时服务 `Pull` 和 `View`；不在两处
    维护两份顺序。
 4. **身份/会话/连接/流必须登记**：跨连接状态放在共享注册表；流建立时绑定身份，
    注销/过期/权限变化可级联终止；连接断开触发清理。
@@ -548,8 +679,8 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
    `Caller + Operation + Resource` 判定；handler 不承载 role/owner 分支。
 6. **顺序强制**：认证在按身份限流前；路由在端点策略前；资源授权在资源修改前；
    流建立后错误使用流语义而不是改状态码。
-7. **资源生命周期显式管理**：房间参与者集合/自动关闭、房间删除策略、历史保留、
-   流的反登记都由 `RoomDirectory`/`StreamRegistry` 处理，不由业务猜测。
+7. **资源生命周期显式管理**：资源参与者集合/自动关闭（demo 中为房间）、资源删除策略、历史保留、
+   流的反登记都由 `ResourceDirectory`/`StreamRegistry` 处理，不由业务猜测。
 8. **限制以身份聚合**：同一用户多连接共享配额/重复订阅管理，不能按每连接各自为政。
 9. **可观测性要有生命周期事件**：连接、会话撤销、流建立/结束、订阅加入/离开、消息
    接受、丢弃/断开/背压、房间关闭。
@@ -574,7 +705,7 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
 1. **先确认数据面模型**：在 T1.3 之前/期间，确认房间广播采用“共享日志 + 每订阅者
    游标”还是“每订阅者有界队列 + 独立历史”，以及慢订阅者策略；这是后续流实现和
    API 设计的关键分叉。
-2. **把跨连接客户端管理作为独立需求块**：Session/Connection/Stream/Room registries
+2. **把跨连接客户端管理作为独立需求块**：Session/Connection/Stream/Resource registries
    及其撤销/清理/重复订阅/配额，不应被拆散到单个端点的实现里。
 3. **把资源授权作为通用扩展点**：在 T1.3 中把 `Drop session`、`Drop emoticon` 等
    用例写成“端点策略 + 资源授权”的通用需求，而不是各自业务分支。
@@ -585,6 +716,10 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
 5. **不要因为 ASP.NET Core 有某个中间件就照搬**：本报告中的“借鉴”以职责/顺序/
    不变量为主；认证会话、SignalR 分组、请求超时、缓存等都必须结合 MPTP 的流语义
    重新判断。
+6. **划清通用基础设施与 demo 的边界**：在 T1.3/后续设计中明确 `TopicLog`/`MessageLog`、
+   `ResourceDirectory`、`LifecycleCoordinator`、`Session/Connection/StreamRegistry` 等
+   是否属于 mptp_rpc 的基础设施候选，避免把 `Room*` 等 demo 名称固化为框架 API；
+   同时评估“内存后端优先、Kafka 等作为可选适配器”的扩展方式，避免协议层依赖外部消息队列。
 
 ---
 
@@ -615,3 +750,11 @@ MPTP 可以把这些顺序写成框架不变量，而不必依赖应用在每个
   超时取消与长连接场景的差异；
 - [dotnet/aspnetcore#71006](https://github.com/dotnet/aspnetcore/issues/71006)：
   SignalR 服务端到客户端流的客户端缓冲与端到端背压问题。
+
+### 11.3 消息日志/队列参考
+
+- [Apache Kafka Documentation: Log](https://kafka.apache.org/documentation/#log)：
+  topic/partition 的追加日志、offset、保留与读取语义；
+- [Apache Kafka Documentation: Introduction and Concepts](https://kafka.apache.org/documentation/#consumergroups)：
+  topic 的多生产者/多订阅者、事件保留、producer/consumer 解耦；
+  本报告只借鉴其中的日志/topic/offset/保留/解耦模型，不引入其分布式集群能力。
