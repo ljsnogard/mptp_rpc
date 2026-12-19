@@ -101,7 +101,9 @@
   [`rpc-framework-aspnetcore-plan-20261219-0935.md`](rpc-framework-aspnetcore-plan-20261219-0935.md)（ASP.NET Core 参考应用）、
   [`rpc-framework-gap-plan-20261219-0936.md`](rpc-framework-gap-plan-20261219-0936.md)（对比与缺口结论）。
   目标是评估现有 `mptp_msging` / `mptp_serving` 基础设施是否足以支撑基于 Rust 的 MPTP RPC
-  框架；当前均为未定稿计划，待讨论修正后按步骤执行。
+  框架；当前均为未定稿计划，待讨论修正后按步骤执行。已明确：参考应用采用浏览器客户端
+  与 ASP.NET Core 服务端，实时部分同时实现 SignalR 与 SSE，认证只用 Cookie，参考应用
+  入库到 `external/`，研究不创建 issue、不设时间盒，每一步按评审意见迭代并小批量提交。
 - [`2026-12-17-0657-mptp-request-to-cookie.md`](2026-12-17-0657-mptp-request-to-cookie.md)：
   **使用指南**（非设计决定）：从 `MptpClient::view` 的最小请求开始，逐层解释请求前缀、
   头表、请求/回复体、结构化 `Cookie` / `Set-Cookie` 的线上字节与对端反应，直到
