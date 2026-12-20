@@ -53,7 +53,7 @@
    决定这些切面的具体扩展点、执行顺序或策略语义；认证、授权、重试、超时、限流等具体
    执行属于客户端策略层与服务端中间件（方向见
    [`dev-notes/2026-12-16-0634-client-server-policy.md`](dev-notes/2026-12-16-0634-client-server-policy.md)
-   与 [`dev-notes/auth-challenge-flow-20261215-1935.md`](dev-notes/auth-challenge-flow-20261215-1935.md)）。
+   与 [`dev-notes/2026-12-15-1935-auth-challenge-flow.md`](dev-notes/2026-12-15-1935-auth-challenge-flow.md)）。
    切面关联的最小形式与表达力仍待确认。
 2. **trait 只表达 `CALL`**：一个 service 一条 `CALL /<完整前缀>`，方法名放在请求枚举里，
    不出现在路径上。非 `CALL` 的 `View` / `Post` / `Drop` / `Pull` 用 controller；需要
@@ -536,13 +536,13 @@ let servlet = MptpServlet::<ServingCfg, _>::new(router);
 
 ## 参考文档
 
-- [`dev-notes/rpc-svc-macro-call-20261115-1120.md`](dev-notes/rpc-svc-macro-call-20261115-1120.md)：
+- [`dev-notes/2026-11-15-1120-rpc-svc-macro-call.md`](dev-notes/2026-11-15-1120-rpc-svc-macro-call.md)：
   Call service / `impl_of` 落地记录与能力边界。
-- [`dev-notes/mptp-serving-framework-20261112-1845.md`](dev-notes/mptp-serving-framework-20261112-1845.md)：
+- [`dev-notes/2026-11-12-1845-mptp-serving-framework.md`](dev-notes/2026-11-12-1845-mptp-serving-framework.md)：
   端点 / 元数据 / 中间件 / router 设计。
 - [`dev-notes/2026-12-16-0634-client-server-policy.md`](dev-notes/2026-12-16-0634-client-server-policy.md)：
   客户端策略与服务端中间件扩展点方向。
-- [`dev-notes/auth-challenge-flow-20261215-1935.md`](dev-notes/auth-challenge-flow-20261215-1935.md)：
+- [`dev-notes/2026-12-15-1935-auth-challenge-flow.md`](dev-notes/2026-12-15-1935-auth-challenge-flow.md)：
   认证挑战与「认证不进 `#[rpc]` 宏」的方向。
 - [`dev-notes/archived/router-20261106-0112.md`](dev-notes/archived/router-20261106-0112.md)：
   分层 router 的早期提案（历史）。
