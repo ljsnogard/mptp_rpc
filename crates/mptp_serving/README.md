@@ -30,6 +30,10 @@ mptp_wire / abs_mptp / smux_v1
 - [`TrEndpointHandler`]：作者 trait，收 [`MptpContext`] 并返回普通 `Future`；
   对象安全的 [`TrEndpointHandlerBumpExt`] 由 blanket impl 自动完成请求级 bump 装箱；
 - [`MptpContext`]：请求上下文（方法 + 位置 + 零拷贝路由参数 + 会话）；
+- [`AppServices`] / [`ConnectionServices`] / [`RequestState`]：应用、连接、请求三种显式
+  作用域；状态按类型读取，不再作为 router / middleware / endpoint 的类型参数；
+- [`TrFromRequestParts`]：把认证身份、请求作用域事实与可克隆共享服务提取成业务方法参数，
+  另有 [`App`] / [`Conn`] 作用域句柄；
 - [`TrMiddleware`] + [`Pipeline`]：线性“前置”中间件链，按 [`EndpointMetadata`] 短路；
 - [`RequestCancel`]：对象安全的取消句柄（擦除 `abs_cancel::TrCancellationToken`）；
 - [`RouteParams`]：零拷贝路径参数（参数名借路由表、值借 `location`）；
@@ -41,8 +45,8 @@ mptp_wire / abs_mptp / smux_v1
 
 **尚未实施**（后续 round）：运行期增删（`remove_route`，需 no_std 读多写少锁）、
 `TrRouter` 注册契约与 `TrRouterExt` 扩展 trait、类型化路径参数（`TrRouteParams` + derive
-编译期校验）、连接状态 `S` 与请求级取消令牌（P3）、demo 迁移、`!Send`（compio）传输的
-非 `Send` handler 变体。
+编译期校验）、异步请求体提取器与宏参数绑定、demo 迁移、`!Send`（compio）传输的非
+`Send` handler 变体。
 
 ## 示例
 
@@ -72,3 +76,9 @@ mptp_wire / abs_mptp / smux_v1
 [`RouteParams`]: crate::RouteParams
 [`TrRouteMatcher`]: crate::TrRouteMatcher
 [`RadixRouter`]: crate::RadixRouter
+[`AppServices`]: crate::AppServices
+[`ConnectionServices`]: crate::ConnectionServices
+[`RequestState`]: crate::RequestState
+[`TrFromRequestParts`]: crate::TrFromRequestParts
+[`App`]: crate::App
+[`Conn`]: crate::Conn

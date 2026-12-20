@@ -46,8 +46,8 @@ pub type HandlerFuture<'f, B = DefaultBump> = BumpFuture<'f, Result<(), ServeErr
 
 /// 一个路由目标：只做业务，返回任意普通 `Future`。
 ///
-/// `R` 是请求级运行期状态（缺省 `()`），处理器经 [`MptpContext::request_state`] 只读
-/// 访问它；不关心请求级状态的处理器把 `R` 留空即可。
+/// 请求级事实经 [`MptpContext::request_state`] 的 [`RequestState`](crate::RequestState)
+/// 容器访问；处理器不需要声明状态类型参数。
 ///
 /// 该 trait 返回 `impl Future`，因此不是对象安全的；需要放进 `Arc<dyn ...>` 时使用
 /// [`TrEndpointHandlerBumpExt`]。后者由 blanket impl 自动实现，会把本方法返回的 future
@@ -55,7 +55,7 @@ pub type HandlerFuture<'f, B = DefaultBump> = BumpFuture<'f, Result<(), ServeErr
 ///
 /// 注意：trait 不要求作者返回的 future 实现 `Send`；对象安全扩展产生的 [`HandlerFuture`]
 /// 本身也不带 `Send`。`Send` 边界放在分派层，不在 handler / 中间件这一层。
-pub trait TrEndpointHandler<C, S = (), R = (), B = DefaultBump>: Send + Sync
+pub trait TrEndpointHandler<C, B = DefaultBump>: Send + Sync
 where
     C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -66,7 +66,7 @@ where
     /// 这样调用方可以在一次 `.await` 之后重新借用 `ctx`（中间件链的关键）。
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x;
@@ -83,7 +83,7 @@ where
 ///
 /// The object-safe bump extension. It is blanket-implemented for every
 /// [`TrEndpointHandler`] and performs the single bump allocation at the erasure boundary.
-pub trait TrEndpointHandlerBumpExt<C, S = (), R = (), B = DefaultBump>: Send + Sync
+pub trait TrEndpointHandlerBumpExt<C, B = DefaultBump>: Send + Sync
 where
     C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -94,21 +94,21 @@ where
     /// 本 trait。
     fn handle_bump<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
     ) -> HandlerFuture<'x, B>
     where
         'f: 'x;
 }
 
-impl<C, S, R, B, H> TrEndpointHandlerBumpExt<C, S, R, B> for H
+impl<C, B, H> TrEndpointHandlerBumpExt<C, B> for H
 where
     C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    H: TrEndpointHandler<C, S, R, B>,
+    H: TrEndpointHandler<C, B>,
 {
     fn handle_bump<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, C, S, R, B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
     ) -> HandlerFuture<'x, B>
     where
         'f: 'x,

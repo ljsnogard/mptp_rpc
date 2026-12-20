@@ -44,9 +44,10 @@ use mptp_client::{
     TrMptpPluginsManager,
 };
 use mptp_serving::{
-    AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware, DefaultBump,
-    Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn, RadixRouter, RequireAuth,
-    TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, bump_future_,
+    App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
+    AuthMiddleware, Conn, ConnectionServices, DefaultBump, Endpoint, MethodSet, MiddlewareFuture,
+    MptpContext, NextFn, RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler,
+    TrEndpointHandlerBumpExt, TrFromRequestParts, TrMiddleware, bump_future_,
     issue_auth_token_cookie_header,
     x_deps::bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
 };
@@ -123,7 +124,7 @@ type TestClientCfg = rpc_core_v1::ClientConfig<TestConn>;
 type TestServerCfg = rpc_core_v1::ServingConfig<TestConn>;
 
 /// 测试 router。
-type TestRouter = RadixRouter<TestServerCfg, TestState>;
+type TestRouter = RadixRouter<TestServerCfg>;
 
 /// 测试 servlet。
 type TestServlet = MptpServlet<TestServerCfg, TestRouter>;
@@ -215,10 +216,10 @@ impl TrAuthVerifier for TestVerifier {
 /// 未匹配路径的兜底 handler：回 404。
 struct FallbackHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for FallbackHandler_ {
+impl TrEndpointHandler<TestServerCfg> for FallbackHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
@@ -236,17 +237,26 @@ impl TrEndpointHandler<TestServerCfg, TestState> for FallbackHandler_ {
 /// `/public` handler：无需认证，回显请求体。
 struct PublicHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for PublicHandler_ {
+impl TrEndpointHandler<TestServerCfg> for PublicHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
         async move {
-            let _ = ctx.state().public_hits_.fetch_add(1usize, Ordering::SeqCst);
-            *ctx.state().last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
+            let state = <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(
+                ctx,
+            )
+            .expect("测试连接状态已装配")
+            .into_inner();
+            let app_marker = <App<u64> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                .expect("测试应用服务已装配")
+                .into_inner();
+            assert_eq!(app_marker, 42u64);
+            let _ = state.public_hits_.fetch_add(1usize, Ordering::SeqCst);
+            *state.last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let reply = std::format!("public:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
@@ -258,19 +268,28 @@ impl TrEndpointHandler<TestServerCfg, TestState> for PublicHandler_ {
 /// `/protected` handler：只在认证通过后执行，回显请求体。
 struct ProtectedHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
+impl TrEndpointHandler<TestServerCfg> for ProtectedHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
         async move {
-            let _ = ctx
-                .state()
+            let state = <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(
+                ctx,
+            )
+            .expect("测试连接状态已装配")
+            .into_inner();
+            let _ = state
                 .protected_hits_
                 .fetch_add(1usize, Ordering::SeqCst);
+            let caller = <AuthIdentity as TrFromRequestParts<TestServerCfg>>::from_request_parts(
+                ctx,
+            )
+            .expect("认证中间件应写入身份");
+            assert_eq!(caller.subject(), b"u");
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let reply = std::format!("protected:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
@@ -284,17 +303,20 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
 /// 用于验证 401 回复体未读时，旧会话释放后服务端仍能接受重试的新会话。
 struct ChallengeBodyHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
+impl TrEndpointHandler<TestServerCfg> for ChallengeBodyHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
         async move {
-            let _ = ctx
-                .state()
+            let state = ctx
+                .connection_services()
+                .get::<TestStateArc>()
+                .expect("测试状态已装配");
+            let _ = state
                 .challenge_hits_
                 .fetch_add(1usize, Ordering::SeqCst);
             let _name: String = decode_body_async(ctx.session_mut()).await?;
@@ -319,16 +341,20 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
 /// `/login` handler：公共资源，签发 `token-1`。
 struct LoginHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for LoginHandler_ {
+impl TrEndpointHandler<TestServerCfg> for LoginHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
         async move {
-            let _ = ctx.state().login_hits_.fetch_add(1usize, Ordering::SeqCst);
+            let state = ctx
+                .connection_services()
+                .get::<TestStateArc>()
+                .expect("测试状态已装配");
+            let _ = state.login_hits_.fetch_add(1usize, Ordering::SeqCst);
             let _name: String = decode_body_async(ctx.session_mut()).await?;
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"token-1", alloc.clone()).map_err(|err| {
@@ -356,10 +382,10 @@ impl TrEndpointHandler<TestServerCfg, TestState> for LoginHandler_ {
 /// `/rotate` handler：认证通过后签发 `token-2`，验证成功响应上的轮换。
 struct RotateHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for RotateHandler_ {
+impl TrEndpointHandler<TestServerCfg> for RotateHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
     ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
@@ -392,12 +418,12 @@ impl TrEndpointHandler<TestServerCfg, TestState> for RotateHandler_ {
 /// 在 `/protected` 请求上预先挂一条 pending `Set-Cookie`，验证短路响应也会合并 pending 头。
 struct ProbeMiddleware_;
 
-impl TrMiddleware<TestServerCfg, TestState> for ProbeMiddleware_ {
+impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
     fn call<'x, 'f>(
         &'x self,
-        _endpoint: &'x Endpoint<TestServerCfg, TestState>,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-        next: &'x mut NextFn<'x, 'f, TestServerCfg, TestState>,
+        _endpoint: &'x Endpoint<TestServerCfg>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+        next: &'x mut NextFn<'x, 'f, TestServerCfg>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
@@ -434,9 +460,15 @@ fn request_bump_() -> DefaultBump {
 /// 装配测试 router：探针中间件 → 认证中间件 → 端点。
 fn build_router_(state: TestStateArc) -> TestRouter {
     let bump = request_bump_();
-    let root: Arc<dyn TrEndpointHandlerBumpExt<TestServerCfg, TestState>, DefaultBump> =
+    let root: Arc<dyn TrEndpointHandlerBumpExt<TestServerCfg>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
-    let router = RadixRouter::<TestServerCfg, TestState>::new_with_state(root, Arc::clone(&state));
+    let mut app_services = AppServices::new_in(bump.clone());
+    app_services.insert(42u64);
+    let mut connection_services = ConnectionServices::new_in(bump.clone());
+    connection_services.insert(Arc::clone(&state));
+    let router = RadixRouter::<TestServerCfg>::new_in(root, bump.clone())
+        .with_app_services(Arc::new_in(app_services, bump.clone()))
+        .with_connection_services(Arc::new_in(connection_services, bump.clone()));
     let router = router
         .use_middleware(ProbeMiddleware_)
         .use_middleware(AuthMiddleware::new(TestVerifier { state_: state }));

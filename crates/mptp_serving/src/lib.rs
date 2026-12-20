@@ -30,9 +30,9 @@
 //! [`ReqHandlerTarget`]（旧 `TrReqHandler` 适配）、`RouteParams`、[`TrRouteMatcher`] 与
 //! 默认实现 [`RadixRouter`]（复用 `matchit_route`，同一路径可挂多个方法不同的端点），以及：
 //!
-//! - 连接作用域状态 `S`（经 [`MptpContext::state`] 注入）；
-//! - **请求级运行期状态** `R`（经 [`MptpContext::request_state`] /
-//!   [`MptpContext::request_state_mut`] 访问，每请求 `Default` 新建）；
+//! - 显式的应用 / 连接 / 请求作用域：共享服务放在 [`AppServices`] /
+//!   [`ConnectionServices`]，请求状态放在 [`RequestState`]，经 [`MptpContext`] 访问；
+//! - 请求组件提取器 [`TrFromRequestParts`]，把请求作用域事实转成 handler / service 参数；
 //! - 请求级取消句柄 [`RequestCancel`]（经 [`MptpContext::cancel`] 注入，复用 `cantok_rs`
 //!   的 `Copy` 令牌）；
 //! - 请求 / 回复一级 helper（[`MptpContext::headers_mut`]、
@@ -41,7 +41,7 @@
 //!   [`MptpContext::reply_written`]；
 //! - 收尾兜底：处理器 / 中间件出错或没写回复时补 `500`，错误经
 //!   [`RadixRouter::with_error_hook`] 上报，不泄漏到线上；
-//! - 元数据分配器参数化（`Endpoint<C, S, R, B>` 的 `B`）与组默认元数据继承
+//! - 元数据分配器参数化（`Endpoint<C, B>` 的 `B`）与组默认元数据继承
 //!   （[`RadixRouter::with_group_metadata`]，端点自己的标记优先）。
 
 #![no_std]
@@ -54,6 +54,7 @@ pub mod auth;
 mod bump_future_;
 mod context_;
 mod endpoint_;
+mod extract_;
 mod handler_;
 mod metadata_;
 mod middleware_;
@@ -61,6 +62,7 @@ mod req_handler_target_;
 mod route_param_;
 mod route_params_;
 mod router_;
+mod scope_;
 mod serve_handler_;
 
 pub use bump_future_::{BumpFuture, bump_future_};
@@ -84,6 +86,9 @@ pub use cantok_rs::CancellationToken as RequestCancel;
 pub use cantok_rs::{CancellationFuture, CancellationSource};
 pub use context_::MptpContext;
 pub use endpoint_::Endpoint;
+pub use extract_::{
+    App, Conn, ExtractionError, TrExtractionRejection, TrFromRequestParts,
+};
 pub use handler_::{HandlerFuture, TrEndpointHandler, TrEndpointHandlerBumpExt};
 pub use metadata_::EndpointMetadata;
 pub use middleware_::{MiddlewareFuture, NextFn, Pipeline, TrMiddleware};
@@ -93,6 +98,10 @@ pub use req_handler_target_::ReqHandlerTarget;
 pub use route_param_::{RouteParamError, TrFromRouteParam};
 pub use route_params_::RouteParams;
 pub use router_::{MatchOutcome, RadixRouter, TrRouteMatcher};
+pub use scope_::{
+    AppServices, ConnectionServices, RequestState, ScopeServices, TrRequestState,
+    TrSharedServices, TrSharedServicesExt,
+};
 
 /// 本 crate 依赖的外部 crate 转出，供下游不必逐条声明版本。
 ///

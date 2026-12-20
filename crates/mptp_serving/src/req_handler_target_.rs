@@ -43,17 +43,16 @@ impl<H> ReqHandlerTarget<H> {
     }
 }
 
-impl<C, H, S, B> TrEndpointHandler<C, S, (), B> for ReqHandlerTarget<H>
+impl<C, H, B> TrEndpointHandler<C, B> for ReqHandlerTarget<H>
 where
     C: TrConfig<B> + 'static,
-    S: 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     H: TrReqHandler<C, B> + Send + Sync + 'static,
     H::Err: 'static,
 {
     async fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, C, S, (), B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
     ) -> Result<(), ServeError>
     where
         'f: 'x,

@@ -1,20 +1,20 @@
-//! 请求上下文：把「方法 + 位置 + 路由参数 + 会话 + 连接状态」收拢到一个对象。
+//! 请求上下文：把「方法 + 位置 + 路由参数 + 会话 + 作用域状态」收拢到一个对象。
 //!
 //! [`MptpContext`] 对应 ASP.NET Core 的 `HttpContext`：处理器与中间件都通过它访问请求 /
 //! 回复，不直接操作两个 channel 半边。会话是**借用**的（`mptp_smux` 的 servlet 拥有它），
 //! 位置与路由参数借用调用方持有的 `location` 克隆，因此不会出现自引用。
 //!
-//! 连接状态 `S` 是**每连接一份**的共享状态（join 身份、订阅表、保活……），由连接对象持有，
-//! 处理器 / 中间件只拿 `&S`（共享借用）；需要可变性时 `S` 内部用 `RefCell` / 原子。
+//! 作用域通过具体容器而不是类型参数传入：应用/连接共享服务来自
+//! [`AppServices`] / [`ConnectionServices`]，请求事实来自每请求新建的 [`RequestState`]。
 //!
-//! 请求级取消令牌属 P3 的后续部分，届时在这里补 `cancel` 字段。
+//! 请求级取消令牌通过 `cancel_` 字段借用连接持有的取消源。
 //!
 //! # `context_`: the per-request context
 //!
 //! `MptpContext` is the analogue of ASP.NET Core's `HttpContext`. The session is borrowed
 //! (the servlet owns it); location and route params borrow the caller's `location` clone, so
-//! there is no self-reference. `S` is per-connection state owned by the connection object,
-//! handed to handlers/middleware as a shared `&S`.
+//! there is no self-reference. Application/connection services and request state are passed
+//! as concrete scoped containers, not as type parameters.
 
 use core::alloc::AllocatorClone;
 
@@ -31,17 +31,19 @@ use mptp_smux::{
 
 use crate::DefaultBump;
 
-use super::{RequestCancel, route_params_::RouteParams};
+use super::{
+    RequestCancel,
+    route_params_::RouteParams,
+    scope_::{AppServices, ConnectionServices, RequestState},
+};
 
 /// 一次请求的上下文。
 ///
-/// `'f` 是请求生命周期：会话借用、位置借用、路由参数、连接状态与请求级状态借用都活到
-/// `'f`。`S` 是连接作用域状态，`R` 是**请求级运行期状态**（中间件写、处理器读），两者
-/// 缺省都是 `()`。
+/// `'f` 是请求生命周期：会话借用、位置借用、路由参数、作用域状态借用都活到 `'f`。
 ///
-/// `R` 与端点元数据分工明确：元数据是**装配期声明**（鉴权策略、超时……），`R` 是**本请求
-/// 的运行期事实**（已通过鉴权、主体是谁、配额余量……）。它由装配者定义，框架不解释它。
-pub struct MptpContext<'f, C, S = (), R = (), B = DefaultBump>
+/// 请求状态与端点元数据分工明确：元数据是**装配期声明**（鉴权策略、超时……），
+/// [`RequestState`] 是**本请求的运行期事实**（已通过鉴权、主体是谁、配额余量……）。
+pub struct MptpContext<'f, C, B = DefaultBump>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -64,22 +66,25 @@ where
     /// 服务端会话（借用自 servlet）。
     session_: &'f mut ServingSession<C, B>,
 
-    /// 连接作用域状态（共享借用）。
-    state_: &'f S,
+    /// 应用作用域共享服务（共享借用）。
+    app_services_: &'f AppServices<B>,
 
-    /// 请求级运行期状态（可变借用）：中间件 stash、处理器读。
-    request_state_: &'f mut R,
+    /// 连接作用域共享服务（共享借用）。
+    connection_services_: &'f ConnectionServices<B>,
+
+    /// 请求级运行期状态（可变借用）：中间件写入、处理器/提取器读取。
+    request_state_: &'f mut RequestState<B>,
 
     /// 请求级取消句柄（`Copy` 令牌，借用连接持有的取消源）。
     cancel_: RequestCancel<'f>,
 }
 
-impl<'f, C, S, R, B> MptpContext<'f, C, S, R, B>
+impl<'f, C, B> MptpContext<'f, C, B>
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 由「方法 + 位置 + 路由参数 + 会话 + 连接状态 + 请求级状态 + 取消句柄」构造。
+    /// 由「方法 + 位置 + 路由参数 + 会话 + 作用域 + 取消句柄」构造。
     ///
     // 这是 crate 内唯一的装配点：全部输入就是一次请求的全部借用，拆成结构体只会把同一组
     // 借用再包一层，因此显式允许超参数。
@@ -90,8 +95,9 @@ where
         location: &'f str,
         route: RouteParams<'f>,
         session: &'f mut ServingSession<C, B>,
-        state: &'f S,
-        request_state: &'f mut R,
+        app_services: &'f AppServices<B>,
+        connection_services: &'f ConnectionServices<B>,
+        request_state: &'f mut RequestState<B>,
         cancel: RequestCancel<'f>,
     ) -> Self {
         MptpContext {
@@ -100,7 +106,8 @@ where
             location_: location,
             route_: route,
             session_: session,
-            state_: state,
+            app_services_: app_services,
+            connection_services_: connection_services,
             request_state_: request_state,
             cancel_: cancel,
         }
@@ -241,15 +248,20 @@ where
         self.session_.response(status)
     }
 
-    /// 连接作用域状态（共享借用）。
-    pub fn state(&self) -> &S {
-        self.state_
+    /// 应用作用域共享服务（跨连接存活）。
+    pub fn app_services(&self) -> &AppServices<B> {
+        self.app_services_
+    }
+
+    /// 连接作用域共享服务（随连接结束）。
+    pub fn connection_services(&self) -> &ConnectionServices<B> {
+        self.connection_services_
     }
 
     /// 请求级运行期状态（只读）。
     ///
-    /// 处理器用它读取中间件 stash 的请求事实（例如鉴权通过后的主体、配额余量）。
-    pub fn request_state(&self) -> &R {
+    /// 处理器/提取器用它读取中间件写入的请求事实（例如鉴权通过后的主体、配额余量）。
+    pub fn request_state(&self) -> &RequestState<B> {
         self.request_state_
     }
 
@@ -257,7 +269,7 @@ where
     ///
     /// 中间件用它写入本请求的运行期事实；处理器通常只读。状态随请求结束丢弃，不跨请求
     /// 共享，也不写回端点元数据。
-    pub fn request_state_mut(&mut self) -> &mut R {
+    pub fn request_state_mut(&mut self) -> &mut RequestState<B> {
         self.request_state_
     }
 

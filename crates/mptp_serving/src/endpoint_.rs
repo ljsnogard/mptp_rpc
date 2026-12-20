@@ -20,10 +20,10 @@ use crate::{DefaultBump, x_deps::abs_mptp::spec::access_method::AccessMethod};
 /// 一个路由目标：`pattern` + 方法集合 + 元数据 + 终端处理器。
 ///
 /// `C` 是服务端配置类型；它只出现在 handler 的类型约束里，端点上不存储 `C` 的值。
-/// `C: 'static` 是因为 handler 以 `Arc<dyn TrEndpointHandlerBumpExt<C>, B>`（默认 `'static`
+/// `C: 'static` 是因为 handler 以 `Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>`（默认 `'static`
 /// 对象）存储。`B` 是端点 handler、元数据集合与同路径端点集合共用的装配期 bump 分配器
 /// （缺省 [`DefaultBump`]），由 router 在绑定时传入。
-pub struct Endpoint<C, S = (), R = (), B = DefaultBump>
+pub struct Endpoint<C, B = DefaultBump>
 where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -38,10 +38,10 @@ where
     metadata_: EndpointMetadata<B>,
 
     /// 终端处理器；类型擦除只发生在装配边界。
-    handler_: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
+    handler_: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
 }
 
-impl<C, S, R, B> Endpoint<C, S, R, B>
+impl<C, B> Endpoint<C, B>
 where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -50,7 +50,7 @@ where
     pub fn new(
         pattern: &'static str,
         methods: MethodSet,
-        handler: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
+        handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
     ) -> Self {
         let bump = Arc::allocator(&handler);
         Endpoint {
@@ -77,7 +77,7 @@ where
     }
 
     /// 终端处理器。
-    pub fn handler(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B> {
+    pub fn handler(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> {
         &self.handler_
     }
 
@@ -115,16 +115,16 @@ where
 ///
 /// 装配约定：**同路径同方法**不做冲突检测，先插入的端点先命中；装配者应当让同一路径上的
 /// 方法集合互不相交。
-pub(crate) struct EndpointSet<C, S = (), R = (), B = DefaultBump>
+pub(crate) struct EndpointSet<C, B = DefaultBump>
 where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 按插入顺序保存的端点。
-    entries_: Vec<Endpoint<C, S, R, B>, B>,
+    entries_: Vec<Endpoint<C, B>, B>,
 }
 
-impl<C, S, R, B> EndpointSet<C, S, R, B>
+impl<C, B> EndpointSet<C, B>
 where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -137,12 +137,12 @@ where
     }
 
     /// 追加一个端点（同路径的新端点排在已有端点之后）。
-    pub(crate) fn push(&mut self, endpoint: Endpoint<C, S, R, B>) {
+    pub(crate) fn push(&mut self, endpoint: Endpoint<C, B>) {
         self.entries_.push(endpoint);
     }
 
     /// 取第一个接受 `method` 的端点；都不接受时返回 `None`。
-    pub(crate) fn select(&self, method: AccessMethod) -> Option<&Endpoint<C, S, R, B>> {
+    pub(crate) fn select(&self, method: AccessMethod) -> Option<&Endpoint<C, B>> {
         self.entries_
             .iter()
             .find(|endpoint| endpoint.accepts(method))

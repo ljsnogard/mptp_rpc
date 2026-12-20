@@ -5,8 +5,9 @@
 //! endpoint」。路径树复用 [`matchit_route`]（no_std + bumpalo）；方法维度由 [`MethodSet`]
 //! 表达。子 router 列表是**装配期构建、只读**的，用带分配器参数的 `Vec<T, B>` 存储。
 //!
-//! 连接作用域状态 `S`（每连接一份）由 router 以 `Arc<S>` 持有，匹配后经
-//! [`MptpContext::state`] 交给处理器 / 中间件（共享借用）。
+//! 作用域状态不由 router 的类型参数表达：应用/连接共享服务由装配者放入
+//! [`AppServices`] / [`ConnectionServices`]，随 router 传入并在请求上下文里按类型访问；
+//! 请求状态由每请求的 [`RequestState`] 承载。
 //!
 //! ## location 与路径规范化
 //!
@@ -25,8 +26,8 @@
 //!
 //! Each router owns a local table rooted at itself. Matching tries handler rules, then child
 //! routers (recursively), then the root endpoint. The trie is `matchit_route`; the child list
-//! is an allocator-parameterised `Vec` built at assembly time. `S` is per-connection state,
-//! held by the router as `Arc<S>` and handed to handlers/middleware as a shared `&S`.
+//! is an allocator-parameterised `Vec` built at assembly time. Application/connection
+//! services live in scoped containers, not in router type parameters.
 
 use alloc::{sync::Arc, vec::Vec};
 use core::{alloc::AllocatorClone, any::Any};
@@ -43,12 +44,13 @@ use super::{
     metadata_::EndpointMetadata,
     middleware_::{Pipeline, TrMiddleware},
     route_params_::RouteParams,
+    scope_::{AppServices, ConnectionServices},
 };
 use crate::{DefaultBump, x_deps::abs_mptp};
 
 /// 一次匹配的结果，泛型于端点值类型 `V`（便于纯逻辑单测）。
 ///
-/// 生产类型见 [`MatchOutcome`]（`V = Endpoint<C, S>`）。
+/// 生产类型见 [`MatchOutcome`]（`V = Endpoint<C, B>`）。
 #[doc(hidden)]
 pub enum Matched<'f, V> {
     /// 路径 + 方法都命中。
@@ -72,20 +74,20 @@ pub enum Matched<'f, V> {
 
 /// 错误观测回调：处理器 / 中间件出错时上报，错误文本不上线。
 ///
-/// 用 `Arc<dyn Fn>` 而不是泛型，是为了让 hook 与 router 的 `C` / `S` / `R` 无关，也不给
-/// 装配类型再添一个参数。
+/// 用 `Arc<dyn Fn>` 而不是泛型，是为了让 hook 与 router 的 `C` / `B` 无关，也不给装配
+/// 类型再添一个参数。
 pub(crate) type ErrorHook = Arc<dyn Fn(&ServeError) + Send + Sync>;
 
 /// 服务端路由的匹配结果。
 ///
 /// `B` 与 [`RadixRouter`] 的分配器一致：它同时用于端点集合与端点元数据集合。
-pub type MatchOutcome<'f, C, S = (), R = (), B = DefaultBump> = Matched<'f, Endpoint<C, S, R, B>>;
+pub type MatchOutcome<'f, C, B = DefaultBump> = Matched<'f, Endpoint<C, B>>;
 
 /// 一个 router 的匹配契约。
 ///
 /// 对象安全：返回类型是具体类型 [`MatchOutcome`]，因此子 router 可以用
 /// [`alloc::sync::Arc<dyn TrRouteMatcher>`](alloc::sync::Arc) 擦除。
-pub trait TrRouteMatcher<C, S = (), R = (), B = DefaultBump>: Send + Sync
+pub trait TrRouteMatcher<C, B = DefaultBump>: Send + Sync
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -100,31 +102,28 @@ where
         &'f self,
         method: AccessMethod,
         location: &'f str,
-    ) -> MatchOutcome<'f, C, S, R, B>;
+    ) -> MatchOutcome<'f, C, B>;
 }
 
 /// 默认实现：分层 router。
 ///
 /// `C` 是服务端配置类型，`B` 是子 router 列表、同路径端点集合、端点元数据与中间件列表的
-/// 装配期 bump 分配器（缺省 [`DefaultBump`]），`S` 是连接作用域状态（缺省 `()`），
-/// `R` 是请求级运行期状态（缺省 `()`）。当前是**装配期**构建（消费式 `bind` /
+/// 装配期 bump 分配器（缺省 [`DefaultBump`]）。当前是**装配期**构建（消费式 `bind` /
 /// `bind_router`，无运行期增删）；运行期增删需要 no_std 读多写少锁，属后续 round。
-pub struct RadixRouter<C, S = (), R = (), B = DefaultBump>
+pub struct RadixRouter<C, B = DefaultBump>
 where
     C: 'static + TrConfig<B>,
-    S: 'static + Send + Sync,
-    R: 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 本层根 endpoint：所有未命中的请求都由它兜底。
-    root_: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
+    root_: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
 
     /// handler 规则：精确路径模式 → 同路径端点集合（一个路径可挂多个方法）。
-    trie_: Trie<EndpointSet<C, S, R, B>>,
+    trie_: Trie<EndpointSet<C, B>>,
 
     /// 子 router 规则：静态前缀 → 子 router 匹配器（与父层共用同一个分配器类型）。
     #[allow(clippy::type_complexity)]
-    routers_: Vec<(&'static str, Arc<dyn TrRouteMatcher<C, S, R, B>, B>), B>,
+    routers_: Vec<(&'static str, Arc<dyn TrRouteMatcher<C, B>, B>), B>,
 
     /// 组默认元数据：绑定时继承给本 router 的每个端点（端点自己的标记优先）。
     ///
@@ -132,10 +131,13 @@ where
     group_metadata_: Option<EndpointMetadata<B>>,
 
     /// 请求路径上的中间件链（装配期构建、请求路径只读）。
-    pipeline_: Pipeline<C, S, R, B>,
+    pipeline_: Pipeline<C, B>,
 
-    /// 连接作用域状态（每连接一份，跨 session 共享只读）。
-    state_: Arc<S, B>,
+    /// 应用作用域共享服务（跨连接存活；允许调用者用同一个 `Arc` 在多个 router 间共享）。
+    app_services_: Arc<AppServices<B>, B>,
+
+    /// 连接作用域共享服务（每连接一份，跨请求共享只读）。
+    connection_services_: Arc<ConnectionServices<B>, B>,
 
     /// 连接级取消源：`MptpContext` 的请求级取消句柄从它派生。
     cancel_source_: Arc<CancellationSource, B>,
@@ -144,157 +146,73 @@ where
     error_hook_: Option<ErrorHook>,
 }
 
-impl<C, B> RadixRouter<C, (), (), B>
+impl<C, B> RadixRouter<C, B>
 where
     C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 用根 handler 构造一个空 router（无连接状态）；bump 取自根 handler 的 Arc。
-    pub fn new(root: Arc<dyn TrEndpointHandlerBumpExt<C, (), (), B>, B>) -> Self {
-        let bump = Arc::allocator(&root).clone();
-        RadixRouter {
-            root_: root,
-            trie_: Trie::new(),
-            routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump.clone()),
-            state_: Arc::new_in((), bump.clone()),
-            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
-            error_hook_: Option::None,
-            group_metadata_: Option::None,
-        }
-    }
-}
-
-impl<C, B> RadixRouter<C, (), (), B>
-where
-    C: TrConfig<B> + 'static,
-    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
-{
-    /// 用根 handler 与显式分配器构造（无连接状态）；显式 bump 用于内部集合。
-    pub fn new_in(root: Arc<dyn TrEndpointHandlerBumpExt<C, (), (), B>, B>, bump: B) -> Self {
-        RadixRouter {
-            root_: root,
-            trie_: Trie::new(),
-            routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump.clone()),
-            state_: Arc::new_in((), bump.clone()),
-            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
-            error_hook_: Option::None,
-            group_metadata_: Option::None,
-        }
-    }
-}
-
-impl<C, S, B> RadixRouter<C, S, (), B>
-where
-    C: TrConfig<B> + 'static,
-    S: Send + Sync + 'static,
-    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
-{
-    /// 用根 handler 与连接状态构造；bump 取自根 handler 的 Arc。
-    pub fn new_with_state(
-        root: Arc<dyn TrEndpointHandlerBumpExt<C, S, (), B>, B>,
-        state: Arc<S, B>,
-    ) -> Self {
-        let bump = Arc::allocator(&root).clone();
-        RadixRouter {
-            root_: root,
-            trie_: Trie::new(),
-            routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump.clone()),
-            state_: state,
-            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
-            error_hook_: Option::None,
-            group_metadata_: Option::None,
-        }
-    }
-}
-
-impl<C, R, B> RadixRouter<C, (), R, B>
-where
-    C: TrConfig<B> + 'static,
-    R: Default + 'static,
-    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
-{
-    /// 用根 handler 构造一个带请求级状态类型的 router（无连接状态、全局分配器）。
+    /// 用根 handler 构造一个空 router；bump 取自根 handler 的 Arc。
     ///
-    /// 与 [`new`](Self::new) 的区别只有 `R`：本构造函数把请求级状态类型交给类型参数决定，
-    /// 每请求由框架 [`Default::default`] 新建一份。
-    pub fn new_with_request_state(root: Arc<dyn TrEndpointHandlerBumpExt<C, (), R, B>, B>) -> Self {
+    /// 应用/连接作用域默认为空容器；需要共享服务时用
+    /// [`with_app_services`](Self::with_app_services) /
+    /// [`with_connection_services`](Self::with_connection_services) 换上装配好的容器。
+    pub fn new(root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>) -> Self {
         let bump = Arc::allocator(&root).clone();
-        RadixRouter::new_in_with_state_and_request(root, Arc::new_in((), bump.clone()), bump)
+        Self::new_in(root, bump)
     }
-}
 
-impl<C, S, R, B> RadixRouter<C, S, R, B>
-where
-    C: TrConfig<B> + 'static,
-    S: Send + Sync + 'static,
-    R: Default + 'static,
-    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
-{
-    /// 用根 handler、连接状态、请求级状态类型与显式分配器构造。
-    ///
-    /// 请求级状态 `R` 每请求 `Default::default()` 新建；需要按连接状态初始化时，在中间件里
-    /// 写入即可。
-    pub fn new_in_with_state_and_request(
-        root: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B>,
-        state: Arc<S, B>,
-        bump: B,
-    ) -> Self {
+    /// 用根 handler 与显式分配器构造空 router；显式 bump 也用于内部作用域容器。
+    pub fn new_in(root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>, bump: B) -> Self {
+        let app_services_ = Arc::new_in(AppServices::new_in(bump.clone()), bump.clone());
+        let connection_services_ =
+            Arc::new_in(ConnectionServices::new_in(bump.clone()), bump.clone());
         RadixRouter {
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
             pipeline_: Pipeline::new_in(bump.clone()),
-            state_: state,
+            app_services_,
+            connection_services_,
             cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
     }
+
+    /// 换用一份应用作用域共享服务。
+    ///
+    /// 多个连接/ router 可以传入同一个 `Arc<AppServices<B>, B>` 来共享应用单例；应用装配
+    /// 方负责保留根 `Arc` 并把同一份交给每个连接。
+    pub fn with_app_services(mut self, services: Arc<AppServices<B>, B>) -> Self {
+        self.app_services_ = services;
+        self
+    }
+
+    /// 换用一份连接作用域共享服务。
+    pub fn with_connection_services(mut self, services: Arc<ConnectionServices<B>, B>) -> Self {
+        self.connection_services_ = services;
+        self
+    }
 }
 
-impl<C, S, B> RadixRouter<C, S, (), B>
+impl<C, B> RadixRouter<C, B>
 where
     C: 'static + TrConfig<B>,
-    S: 'static + Send + Sync,
-    B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
-{
-    /// 用根 handler、连接状态与显式分配器构造（请求级状态为 `()`）。
-    pub fn new_in_with_state(
-        root: Arc<dyn TrEndpointHandlerBumpExt<C, S, (), B>, B>,
-        state: Arc<S, B>,
-        bump: B,
-    ) -> Self {
-        RadixRouter {
-            root_: root,
-            trie_: Trie::new(),
-            routers_: Vec::new_in(bump.clone()),
-            pipeline_: Pipeline::new_in(bump.clone()),
-            state_: state,
-            cancel_source_: Arc::new_in(CancellationSource::new(), bump),
-            error_hook_: Option::None,
-            group_metadata_: Option::None,
-        }
-    }
-}
-
-impl<C, S, R, B> RadixRouter<C, S, R, B>
-where
-    C: 'static + TrConfig<B>,
-    S: 'static + Send + Sync,
-    R: 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 本层根 handler。
-    pub fn root(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B> {
+    pub fn root(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> {
         &self.root_
     }
 
-    /// 连接作用域状态（共享借用）。
-    pub fn state(&self) -> &S {
-        &self.state_
+    /// 应用作用域共享服务。
+    pub fn app_services(&self) -> &AppServices<B> {
+        &self.app_services_
+    }
+
+    /// 连接作用域共享服务。
+    pub fn connection_services(&self) -> &ConnectionServices<B> {
+        &self.connection_services_
     }
 
     /// 连接级取消源（只读）。
@@ -314,7 +232,7 @@ where
     pub fn bind_router(
         mut self,
         prefix: &'static str,
-        child: Arc<dyn TrRouteMatcher<C, S, R, B>, B>,
+        child: Arc<dyn TrRouteMatcher<C, B>, B>,
     ) -> Self {
         self.routers_.push((prefix, child));
         self
@@ -336,22 +254,20 @@ where
     }
 
     /// 追加一个中间件（装配顺序即执行顺序）。
-    pub fn use_middleware(mut self, middleware: impl TrMiddleware<C, S, R, B> + 'static) -> Self {
+    pub fn use_middleware(mut self, middleware: impl TrMiddleware<C, B> + 'static) -> Self {
         self.pipeline_ = self.pipeline_.use_middleware(middleware);
         self
     }
 
     /// 本 router 的中间件链。
-    pub fn pipeline(&self) -> &Pipeline<C, S, R, B> {
+    pub fn pipeline(&self) -> &Pipeline<C, B> {
         &self.pipeline_
     }
 }
 
-impl<C, S, R, B> RadixRouter<C, S, R, B>
+impl<C, B> RadixRouter<C, B>
 where
     C: 'static + TrConfig<B>,
-    S: 'static + Send + Sync,
-    R: 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 设置一条组默认元数据：之后绑定到本 router 的每个端点都会继承它。
@@ -392,10 +308,10 @@ where
         self,
         pattern: &'static str,
         methods: MethodSet,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         let alloc = self.routers_.allocator().clone();
-        let handler: Arc<dyn TrEndpointHandlerBumpExt<C, S, R, B>, B> = Arc::new_in(handler, alloc);
+        let handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> = Arc::new_in(handler, alloc);
         let endpoint = Endpoint::new(pattern, methods, handler);
         self.bind_endpoint(endpoint)
     }
@@ -411,7 +327,7 @@ where
     /// 约定），因此一条路径可以同时挂多个不同方法集合的端点。
     pub fn bind_endpoint(
         mut self,
-        mut endpoint: Endpoint<C, S, R, B>,
+        mut endpoint: Endpoint<C, B>,
     ) -> Result<Self, matchit_route::InsertError> {
         // 组默认元数据只补端点没有的类型（端点自己的声明优先）。
         if let Option::Some(group) = &self.group_metadata_ {
@@ -435,7 +351,7 @@ where
         self,
         pattern: &'static str,
         methods: MethodSet,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, methods, handler)
     }
@@ -444,7 +360,7 @@ where
     pub fn head(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::HEAD, handler)
     }
@@ -453,7 +369,7 @@ where
     pub fn view(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::VIEW, handler)
     }
@@ -462,7 +378,7 @@ where
     pub fn post(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::POST, handler)
     }
@@ -471,7 +387,7 @@ where
     pub fn drop(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::DROP, handler)
     }
@@ -480,7 +396,7 @@ where
     pub fn push(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::PUSH, handler)
     }
@@ -489,7 +405,7 @@ where
     pub fn pull(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::PULL, handler)
     }
@@ -498,24 +414,22 @@ where
     pub fn call(
         self,
         pattern: &'static str,
-        handler: impl TrEndpointHandler<C, S, R, B> + 'static,
+        handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         self.bind(pattern, MethodSet::CALL, handler)
     }
 }
 
-impl<C, S, R, B> TrRouteMatcher<C, S, R, B> for RadixRouter<C, S, R, B>
+impl<C, B> TrRouteMatcher<C, B> for RadixRouter<C, B>
 where
     C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
-    S: Send + Sync + 'static,
-    R: 'static,
 {
     fn match_route<'f>(
         &'f self,
         method: AccessMethod,
         location: &'f str,
-    ) -> MatchOutcome<'f, C, S, R, B> {
+    ) -> MatchOutcome<'f, C, B> {
         // 1. 本层 handler 规则：路径 + 方法精确命中（同路径多端点按方法选一个）。
         match match_method_(
             &self.trie_,
@@ -541,8 +455,8 @@ where
 
 /// 纯匹配：路径 + 方法 → 值。
 ///
-/// 与 `C` / `S` 无关，因此可以在单测里用简单值类型（如 `&'static str`）验证；生产路径由
-/// [`RadixRouter::match_route`] 以 `V = Endpoint<C, S>` 调用。
+/// 与 `C` / `B` 无关，因此可以在单测里用简单值类型（如 `&'static str`）验证；生产路径由
+/// [`RadixRouter::match_route`] 以 `V = Endpoint<C, B>` 调用。
 fn match_method_<'f, V, E>(
     trie: &'f Trie<V>,
     location: &'f str,
