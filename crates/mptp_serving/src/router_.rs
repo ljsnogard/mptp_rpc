@@ -5,9 +5,9 @@
 //! endpoint」。路径树复用 [`matchit_route`]（no_std + bumpalo）；方法维度由 [`MethodSet`]
 //! 表达。子 router 列表是**装配期构建、只读**的，用带分配器参数的 `Vec<T, B>` 存储。
 //!
-//! 作用域状态不由 router 的类型参数表达：应用/连接共享服务由装配者放入
-//! [`AppServices`] / [`ConnectionServices`]，随 router 传入并在请求上下文里按类型访问；
-//! 请求状态由每请求的 [`RequestState`] 承载。
+//! 作用域状态不由 router 的类型参数表达：[`ConnectionServices`] 在创建时绑定它的
+//! [`AppServices`]，router 在构造时按值消费一份连接作用域，并在请求上下文里按类型访问
+//! 应用/连接服务；请求状态由每请求的 [`RequestState`] 承载。
 //!
 //! ## location 与路径规范化
 //!
@@ -133,11 +133,8 @@ where
     /// 请求路径上的中间件链（装配期构建、请求路径只读）。
     pipeline_: Pipeline<C, B>,
 
-    /// 应用作用域共享服务（跨连接存活；允许调用者用同一个 `Arc` 在多个 router 间共享）。
-    app_services_: Arc<AppServices<B>, B>,
-
-    /// 连接作用域共享服务（每连接一份，跨请求共享只读）。
-    connection_services_: Arc<ConnectionServices<B>, B>,
+    /// 连接作用域共享服务（每连接一份，跨请求共享只读）；它同时持有创建它的应用作用域。
+    connection_services_: ConnectionServices<B>,
 
     /// 连接级取消源：`MptpContext` 的请求级取消句柄从它派生。
     cancel_source_: Arc<CancellationSource, B>,
@@ -151,47 +148,38 @@ where
     C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 用根 handler 构造一个空 router；bump 取自根 handler 的 Arc。
+    /// 用根 handler 与连接作用域构造 router；bump 取自根 handler 的 Arc。
     ///
-    /// 应用/连接作用域默认为空容器；需要共享服务时用
-    /// [`with_app_services`](Self::with_app_services) /
-    /// [`with_connection_services`](Self::with_connection_services) 换上装配好的容器。
-    pub fn new(root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>) -> Self {
+    /// 应用作用域从连接作用域内部取得（由
+    /// [`AppServices::new_connection_in`](crate::AppServices::new_connection_in) 建立关联），
+    /// 因此 router 装配 API 不存在把另一份应用服务单独配上来的入口。
+    pub fn new(
+        root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
+        connection_services: ConnectionServices<B>,
+    ) -> Self {
         let bump = Arc::allocator(&root).clone();
-        Self::new_in(root, bump)
+        Self::new_in(root, connection_services, bump)
     }
 
-    /// 用根 handler 与显式分配器构造空 router；显式 bump 也用于内部作用域容器。
-    pub fn new_in(root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>, bump: B) -> Self {
-        let app_services_ = Arc::new_in(AppServices::new_in(bump.clone()), bump.clone());
-        let connection_services_ =
-            Arc::new_in(ConnectionServices::new_in(bump.clone()), bump.clone());
+    /// 用根 handler、连接作用域与显式分配器构造 router；显式 bump 也用于内部集合。
+    ///
+    /// `connection_services` 按值交给 router；一份连接作用域不能通过 router 的构造 API
+    /// 被复制到第二个 router，新的连接应通过应用作用域创建新的连接作用域。
+    pub fn new_in(
+        root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
+        connection_services: ConnectionServices<B>,
+        bump: B,
+    ) -> Self {
         RadixRouter {
             root_: root,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
             pipeline_: Pipeline::new_in(bump.clone()),
-            app_services_,
-            connection_services_,
+            connection_services_: connection_services,
             cancel_source_: Arc::new_in(CancellationSource::new(), bump),
             error_hook_: Option::None,
             group_metadata_: Option::None,
         }
-    }
-
-    /// 换用一份应用作用域共享服务。
-    ///
-    /// 多个连接/ router 可以传入同一个 `Arc<AppServices<B>, B>` 来共享应用单例；应用装配
-    /// 方负责保留根 `Arc` 并把同一份交给每个连接。
-    pub fn with_app_services(mut self, services: Arc<AppServices<B>, B>) -> Self {
-        self.app_services_ = services;
-        self
-    }
-
-    /// 换用一份连接作用域共享服务。
-    pub fn with_connection_services(mut self, services: Arc<ConnectionServices<B>, B>) -> Self {
-        self.connection_services_ = services;
-        self
     }
 }
 
@@ -207,7 +195,7 @@ where
 
     /// 应用作用域共享服务。
     pub fn app_services(&self) -> &AppServices<B> {
-        &self.app_services_
+        self.connection_services_.app_services()
     }
 
     /// 连接作用域共享服务。

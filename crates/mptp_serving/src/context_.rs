@@ -66,9 +66,6 @@ where
     /// 服务端会话（借用自 servlet）。
     session_: &'f mut ServingSession<C, B>,
 
-    /// 应用作用域共享服务（共享借用）。
-    app_services_: &'f AppServices<B>,
-
     /// 连接作用域共享服务（共享借用）。
     connection_services_: &'f ConnectionServices<B>,
 
@@ -95,7 +92,6 @@ where
         location: &'f str,
         route: RouteParams<'f>,
         session: &'f mut ServingSession<C, B>,
-        app_services: &'f AppServices<B>,
         connection_services: &'f ConnectionServices<B>,
         request_state: &'f mut RequestState<B>,
         cancel: RequestCancel<'f>,
@@ -106,7 +102,6 @@ where
             location_: location,
             route_: route,
             session_: session,
-            app_services_: app_services,
             connection_services_: connection_services,
             request_state_: request_state,
             cancel_: cancel,
@@ -250,7 +245,7 @@ where
 
     /// 应用作用域共享服务（跨连接存活）。
     pub fn app_services(&self) -> &AppServices<B> {
-        self.app_services_
+        self.connection_services_.app_services()
     }
 
     /// 连接作用域共享服务（随连接结束）。

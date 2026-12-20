@@ -45,8 +45,9 @@ use abs_buff::{TrBuffRead, TrBuffWrite, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use mptp_serving::{
-    DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture, MptpContext, NextFn,
-    RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, bump_future_,
+    AppServices, DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture,
+    MptpContext, NextFn, RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware,
+    bump_future_,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -294,9 +295,11 @@ where
     ChannelTx<C>: TrBuffWrite<u8>,
 {
     let bump = request_bump_();
+    let app_services = Arc::new_in(AppServices::new_in(bump.clone()), bump.clone());
+    let connection_services = AppServices::new_connection_in(&app_services, bump.clone());
     let root: Arc<dyn TrEndpointHandlerBumpExt<C>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
-    let router = RadixRouter::<C>::new(root);
+    let router = RadixRouter::<C>::new(root, connection_services);
     let router = router.use_middleware(TypeCheckMiddleware_);
     let router = router
         .bind_endpoint(

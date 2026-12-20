@@ -31,7 +31,8 @@ mptp_wire / abs_mptp / smux_v1
   对象安全的 [`TrEndpointHandlerBumpExt`] 由 blanket impl 自动完成请求级 bump 装箱；
 - [`MptpContext`]：请求上下文（方法 + 位置 + 零拷贝路由参数 + 会话）；
 - [`AppServices`] / [`ConnectionServices`] / [`RequestState`]：应用、连接、请求三种显式
-  作用域；状态按类型读取，不再作为 router / middleware / endpoint 的类型参数；
+  作用域；`ConnectionServices` 只能由 `AppServices` 创建并持有其引用，router 按值接收
+  连接作用域；状态按类型读取，不再作为 router / middleware / endpoint 的类型参数；
 - [`TrFromRequestParts`]：把认证身份、请求作用域事实与可克隆共享服务提取成业务方法参数，
   另有 [`App`] / [`Conn`] 作用域句柄；
 - [`TrMiddleware`] + [`Pipeline`]：线性“前置”中间件链，按 [`EndpointMetadata`] 短路；

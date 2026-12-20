@@ -99,8 +99,8 @@ pub use route_param_::{RouteParamError, TrFromRouteParam};
 pub use route_params_::RouteParams;
 pub use router_::{MatchOutcome, RadixRouter, TrRouteMatcher};
 pub use scope_::{
-    AppServices, ConnectionServices, RequestState, ScopeServices, TrRequestState,
-    TrSharedServices, TrSharedServicesExt,
+    AppServices, ConnectionServices, RequestState, TrRequestState, TrSharedServices,
+    TrSharedServicesExt,
 };
 
 /// 本 crate 依赖的外部 crate 转出，供下游不必逐条声明版本。

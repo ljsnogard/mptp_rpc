@@ -45,10 +45,9 @@ use mptp_client::{
 };
 use mptp_serving::{
     App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
-    AuthMiddleware, Conn, ConnectionServices, DefaultBump, Endpoint, MethodSet, MiddlewareFuture,
-    MptpContext, NextFn, RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler,
-    TrEndpointHandlerBumpExt, TrFromRequestParts, TrMiddleware, bump_future_,
-    issue_auth_token_cookie_header,
+    AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn,
+    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt,
+    TrFromRequestParts, TrMiddleware, bump_future_, issue_auth_token_cookie_header,
     x_deps::bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
 };
 use mptp_smux::{
@@ -462,13 +461,13 @@ fn build_router_(state: TestStateArc) -> TestRouter {
     let bump = request_bump_();
     let root: Arc<dyn TrEndpointHandlerBumpExt<TestServerCfg>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
-    let mut app_services = AppServices::new_in(bump.clone());
-    app_services.insert(42u64);
-    let mut connection_services = ConnectionServices::new_in(bump.clone());
+    let mut app_store = AppServices::new_in(bump.clone());
+    app_store.insert(42u64);
+    let app_services = Arc::new_in(app_store, bump.clone());
+    let mut connection_services = AppServices::new_connection_in(&app_services, bump.clone());
     connection_services.insert(Arc::clone(&state));
-    let router = RadixRouter::<TestServerCfg>::new_in(root, bump.clone())
-        .with_app_services(Arc::new_in(app_services, bump.clone()))
-        .with_connection_services(Arc::new_in(connection_services, bump.clone()));
+    let router =
+        RadixRouter::<TestServerCfg>::new_in(root, connection_services, bump.clone());
     let router = router
         .use_middleware(ProbeMiddleware_)
         .use_middleware(AuthMiddleware::new(TestVerifier { state_: state }));
