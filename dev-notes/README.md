@@ -89,6 +89,14 @@
   `MptpClient` 旧低层 `RequestBuilder` / `.dock()` / `Response<C>` 与 `rpc_core_v1`
   保持兼容；真实连接测试覆盖通用方法糖、定长/分块请求体、后缀与 close；设计记录与
   实现状态见 issue。
+- [#15 重构 mptp_serving 状态作用域与请求提取器（去除 S/R 泛型扩散）](https://github.com/ljsnogard/mptp_rpc/issues/15)：
+  已实现待验收（2026-12-20，分支 `refactor/serving-scoped-state`，合并目标
+  `feat/asp.netcore-demo`）。移除 serving 接口链的 `S`/`R` 状态泛型，改为
+  `AppServices` / `ConnectionServices` / `RequestState` 显式作用域与
+  `TrFromRequestParts` 提取器；`AuthMiddleware` 写入 `AuthIdentity`，
+  `App<T>` / `Conn<T>` / `AuthIdentity` 提取由端到端测试覆盖。
+  后续 `rpc_core_v1` / `rpc_svc_macro` 的使用约束与 O-10 待决策见 issue；`rpc_svc_macro`
+  因需要重写，不在本次迁移范围。
 
 ---
 
