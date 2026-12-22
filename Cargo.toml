@@ -9,7 +9,7 @@ members = [
     "crates/mptp_smux",
     "crates/mptp_wire",
     "crates/rpc_core_v1",
-    # "rpc_svc_macro",
+    "crates/rpc_svc_macro",
 ]
 
 [workspace.package]

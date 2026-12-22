@@ -1,6 +1,6 @@
 //! 客户端极简代理与通用 unary 调用。
 //!
-//! 客户端侧**只保留一个**代理：[`ClientProxy`] 在运行期只持有 `&MptpClient<C>`，
+//! 客户端侧**只保留一个**代理：[`ClientProxy`] 在运行期只持有 `&PluggableMptpClient<C, P>`，
 //! interface 信息由零大小的类型参数 `I` 携带。它没有 `Client` 包装层，也没有
 //! `base_path` 字段；一个代理可以实现协议端里的**所有** service trait。
 //!
@@ -10,7 +10,7 @@
 //!
 //! # `proxy_`: the minimal client proxy and unary calls
 //!
-//! The client keeps exactly one proxy: [`ClientProxy`] holds only `&MptpClient<C>` at
+//! The client keeps exactly one proxy: [`ClientProxy`] holds only `&PluggableMptpClient<C, P>` at
 //! runtime, while the interface is a zero-sized type parameter. [`call_unary_async`]
 //! performs one unary exchange; macro-generated methods only build the body enum variant.
 
@@ -19,7 +19,7 @@ use alloc::{
     format,
     string::{String, ToString},
 };
-use core::{marker::PhantomData, mem::MaybeUninit};
+use core::{borrow::Borrow, marker::PhantomData, mem::MaybeUninit};
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
@@ -27,7 +27,8 @@ use abs_mptp::{
     spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
 };
 use gen_mcf2::gen_may_cancel_future;
-use mptp_smux::client::MptpClient;
+use mptp_client::{PluggableMptpClient, TrMptpPluginsManager};
+use mptp_smux::DefaultBump;
 use mptp_wire::{Headers, RequestPrefix};
 
 use crate::{
@@ -51,13 +52,14 @@ use crate::{
 /// let proxy = client.call::<ApiV1>();
 /// let goods = proxy.find("name").await?;
 /// ```
-pub struct ClientProxy<'a, C, I>
+pub struct ClientProxy<'a, C, P, I>
 where
     C: rpc_client::TrRpcClientConfig,
+    P: TrMptpPluginsManager,
     I: TrRpcInterface,
 {
-    /// 底层 MPTP 客户端。
-    client_: &'a MptpClient<C>,
+    /// 底层插件客户端。
+    client_: &'a PluggableMptpClient<C, P>,
 
     /// 附加到本代理 unary 调用的请求头（缺省无）。
     ///
@@ -69,16 +71,16 @@ where
     _iface_: PhantomData<I>,
 }
 
-impl<'a, C, I> ClientProxy<'a, C, I>
+impl<'a, C, P, I> ClientProxy<'a, C, P, I>
 where
     C: rpc_client::TrRpcClientConfig,
+    P: TrMptpPluginsManager,
     I: TrRpcInterface,
 {
     /// 由底层客户端构造代理。
     ///
-    /// 通常不需要直接调用：使用 [`TrRpcClientExt::call`] 或
-    /// [`ServiceSelector::select`] 即可。
-    pub const fn new(client: &'a MptpClient<C>) -> Self {
+    /// 通常不需要直接调用：使用 [`TrRpcClientExt::call`] 即可。
+    pub const fn new(client: &'a PluggableMptpClient<C, P>) -> Self {
         ClientProxy {
             client_: client,
             headers_: Option::None,
@@ -87,7 +89,7 @@ where
     }
 
     /// 取底层客户端。
-    pub const fn client(&self) -> &'a MptpClient<C> {
+    pub const fn client(&self) -> &'a PluggableMptpClient<C, P> {
         self.client_
     }
 
@@ -119,16 +121,15 @@ where
     }
 }
 
-/// 让 `MptpClient` 直接获得 `call::<I>()`。
+/// 让 `PluggableMptpClient` 直接获得 `call::<I>()`。
 ///
 /// # Examples
 ///
 /// ```
-/// use rpc_core_v1::{
-///     client::TrRpcClientExt,
-///     messaging::TrRpcInterface,
-///     x_deps::mptp_smux::client::MptpClient,
+/// use rpc_core_v1::client::{
+///     PluggableMptpClient, TrMptpPluginsManager, TrRpcClientConfig, TrRpcClientExt,
 /// };
+/// use rpc_core_v1::messaging::TrRpcInterface;
 ///
 /// struct ApiV1;
 ///
@@ -136,46 +137,36 @@ where
 ///     const PREFIX: &'static str = "api/v1";
 /// }
 ///
-/// fn select<C>(client: &MptpClient<C>)
+/// fn select<C, P>(client: &PluggableMptpClient<C, P>)
 /// where
-///     C: rpc_core_v1::client::TrRpcClientConfig,
+///     C: TrRpcClientConfig,
+///     P: TrMptpPluginsManager,
 /// {
 ///     let _proxy = client.call::<ApiV1>();
 /// }
 /// ```
-pub trait TrRpcClientExt<C>
-where
-    C: rpc_client::TrRpcClientConfig,
-{
+pub trait TrRpcClientExt {
+    /// 客户端配置类型。
+    type Config: rpc_client::TrRpcClientConfig;
+
+    /// 插件管理器类型。
+    type Plugins: TrMptpPluginsManager;
+
     /// 以 `I` 为 interface 选择一份客户端视图。
-    fn call<I: TrRpcInterface>(&self) -> ClientProxy<'_, C, I>;
+    fn call<I: TrRpcInterface>(&self) -> ClientProxy<'_, Self::Config, Self::Plugins, I>;
 }
 
-impl<C> TrRpcClientExt<C> for MptpClient<C>
+impl<C, P> TrRpcClientExt for PluggableMptpClient<C, P>
 where
     C: rpc_client::TrRpcClientConfig,
+    P: TrMptpPluginsManager,
 {
-    fn call<I: TrRpcInterface>(&self) -> ClientProxy<'_, C, I> {
+    type Config = C;
+    type Plugins = P;
+
+    fn call<I: TrRpcInterface>(&self) -> ClientProxy<'_, Self::Config, Self::Plugins, I> {
         ClientProxy::new(self)
     }
-}
-
-/// interface 到客户端视图的选择器。
-///
-/// 使用者为每个 interface 类型实现它；`select` 的返回值就是 `ClientProxy<'a, C, I>`。
-/// 它让调用点不必显式写 `call::<I>()`。
-pub trait ServiceSelector<C>
-where
-    C: rpc_client::TrRpcClientConfig,
-{
-    /// 本 interface 的客户端视图。
-    type View<'a>
-    where
-        Self: 'a,
-        C: 'a;
-
-    /// 从底层客户端选出本 interface 的视图。
-    fn select<'a>(client: &'a MptpClient<C>) -> Self::View<'a>;
 }
 
 /// 一次 unary 调用的 step 函数。
@@ -184,8 +175,8 @@ where
 /// 两者拼成 `/{interface}/{service}`。方法名只出现在 body enum 里，不参与路由。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(UnaryCall, pub(crate), new(pub(crate)))]
-async fn unary_call_async_<'a, 'f, C, I, Req, Rep, TyTok>(
-    proxy: &'f ClientProxy<'a, C, I>,
+async fn unary_call_async_<'a, 'f, C, P, I, Req, Rep, TyTok>(
+    proxy: &'f ClientProxy<'a, C, P, I>,
     service: &'static str,
     request: Req,
     cancel: TyTok,
@@ -193,6 +184,7 @@ async fn unary_call_async_<'a, 'f, C, I, Req, Rep, TyTok>(
 where
     'a: 'f,
     C: rpc_client::TrRpcClientConfig,
+    P: TrMptpPluginsManager,
     I: TrRpcInterface,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
@@ -203,7 +195,7 @@ where
 
     // 业务体不预编码：请求头只声明「分块」，编码器与 `send_req_body_async` 通过
     // 一对 SPSC ring 并发推进——编码写满时等待，发送搬走多少就再编多少。
-    let alloc = client.bump().clone();
+    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     headers.set_num(
         StdHeaderKey::Body_Transfer,
@@ -275,14 +267,15 @@ where
 ///
 /// 传输 / 编码失败；非成功状态返回 [`RpcError::Remote`]。
 #[allow(clippy::needless_lifetimes)]
-pub fn call_endpoint_no_body_async<'f, C, Req>(
-    client: &'f MptpClient<C>,
+pub fn call_endpoint_no_body_async<'f, C, P, Req>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     path: &'static str,
     request: Req,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<()>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
 {
     EndpointCallNoBodyAsync::new(client, method, path.to_string(), request)
@@ -291,8 +284,8 @@ where
 /// [`call_endpoint_no_body_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(EndpointCallNoBody, pub(crate), new(pub(crate)))]
-async fn endpoint_call_no_body_async_<'f, C, Req, K>(
-    client: &'f MptpClient<C>,
+async fn endpoint_call_no_body_async_<'f, C, P, Req, K>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     location: String,
     request: Req,
@@ -300,10 +293,11 @@ async fn endpoint_call_no_body_async_<'f, C, Req, K>(
 ) -> RpcResult<()>
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
     K: TrCancellationToken,
 {
-    let alloc = client.bump().clone();
+    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     headers.set_num(
         StdHeaderKey::Body_Transfer,
@@ -374,8 +368,8 @@ where
 /// 同 [`call_endpoint_async`]；另外响应类型头不匹配时返回
 /// [`RpcError::Remote`]（`status` = 406，`body` = 拒绝原因）。
 #[allow(clippy::needless_lifetimes)]
-pub fn call_endpoint_typed_async<'f, C, Req, Rep>(
-    client: &'f MptpClient<C>,
+pub fn call_endpoint_typed_async<'f, C, P, Req, Rep>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     path: &'static str,
     info: &'static RpcDataTypeInfo,
@@ -383,10 +377,11 @@ pub fn call_endpoint_typed_async<'f, C, Req, Rep>(
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
 {
-    call_endpoint_typed_with_headers_async::<C, Req, Rep>(
+    call_endpoint_typed_with_headers_async::<C, P, Req, Rep>(
         client,
         method,
         path,
@@ -409,8 +404,8 @@ where
 ///
 /// 同 [`call_endpoint_typed_async`]。
 #[allow(clippy::needless_lifetimes)]
-pub fn call_endpoint_typed_with_headers_async<'f, C, Req, Rep>(
-    client: &'f MptpClient<C>,
+pub fn call_endpoint_typed_with_headers_async<'f, C, P, Req, Rep>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     path: &'static str,
     info: &'static RpcDataTypeInfo,
@@ -419,10 +414,11 @@ pub fn call_endpoint_typed_with_headers_async<'f, C, Req, Rep>(
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
 {
-    EndpointCallTypedAsync::<'f, 'f, C, Req, Rep>::new(
+    EndpointCallTypedAsync::<'f, 'f, C, P, Req, Rep>::new(
         client,
         method,
         path.to_string(),
@@ -435,8 +431,8 @@ where
 /// [`call_endpoint_typed_with_headers_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(EndpointCallTyped, pub(crate), new(pub(crate)))]
-async fn endpoint_call_typed_async_<'f, C, Req, Rep, K>(
-    client: &'f MptpClient<C>,
+async fn endpoint_call_typed_async_<'f, C, P, Req, Rep, K>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     location: String,
     info: &'static RpcDataTypeInfo,
@@ -446,11 +442,12 @@ async fn endpoint_call_typed_async_<'f, C, Req, Rep, K>(
 ) -> RpcResult<Rep>
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
     K: TrCancellationToken,
 {
-    let alloc = client.bump().clone();
+    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     if let Option::Some(extra) = extra_headers {
         for (key, val) in extra.iter() {
@@ -535,19 +532,20 @@ where
 /// - [`RpcError::Encode`] / [`RpcError::Decode`]：业务体编解码失败；
 /// - [`RpcError::Remote`]：对端返回非 `200` 状态，`body` 保留原始错误体。
 #[allow(clippy::needless_lifetimes)]
-pub fn call_unary_async<'a, 'f, C, I, Req, Rep>(
-    proxy: &'f ClientProxy<'a, C, I>,
+pub fn call_unary_async<'a, 'f, C, P, I, Req, Rep>(
+    proxy: &'f ClientProxy<'a, C, P, I>,
     service: &'static str,
     request: Req,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     'a: 'f,
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     I: TrRpcInterface + 'f,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
 {
-    UnaryCallAsync::<'a, 'f, 'f, C, I, Req, Rep>::new(proxy, service, request)
+    UnaryCallAsync::<'a, 'f, 'f, C, P, I, Req, Rep>::new(proxy, service, request)
 }
 
 /// 发起一次按指定访问方法 + 完整路径的 unary 调用。
@@ -561,14 +559,15 @@ where
 /// 同 [`call_unary_async`]：传输 / 编解码 / 远端非 `200` 状态分别映射成对应的
 /// [`RpcError`]。
 #[allow(clippy::needless_lifetimes)]
-pub fn call_endpoint_async<'f, C, Req, Rep>(
-    client: &'f MptpClient<C>,
+pub fn call_endpoint_async<'f, C, P, Req, Rep>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     path: &'static str,
     request: Req,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
 {
@@ -578,8 +577,8 @@ where
 /// [`call_endpoint_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(EndpointCall, pub(crate), new(pub(crate)))]
-async fn endpoint_call_async_<'f, C, Req, Rep, K>(
-    client: &'f MptpClient<C>,
+async fn endpoint_call_async_<'f, C, P, Req, Rep, K>(
+    client: &'f PluggableMptpClient<C, P>,
     method: AccessMethod,
     location: String,
     request: Req,
@@ -587,11 +586,12 @@ async fn endpoint_call_async_<'f, C, Req, Rep, K>(
 ) -> RpcResult<Rep>
 where
     C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
     Rep: TrBodyCodec + 'f,
     K: TrCancellationToken,
 {
-    let alloc = client.bump().clone();
+    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     headers.set_num(
         StdHeaderKey::Body_Transfer,

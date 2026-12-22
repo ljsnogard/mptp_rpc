@@ -188,6 +188,9 @@ use zyn::syn::{self, spanned::Spanned};
 ///
 /// ```
 /// #![feature(impl_trait_in_assoc_type)]
+/// #![feature(allocator_ext)]
+///
+/// extern crate alloc;
 ///
 /// use rpc_svc_macro::rpc;
 ///
@@ -207,7 +210,7 @@ use zyn::syn::{self, spanned::Spanned};
 ///
 /// Call service trait / `impl_of` 的完整形状见 crate 文档的「方式 6」。它们要求协议 crate
 /// 打开 `#![feature(associated_type_defaults)]`，因此这里不放可运行示例（本 crate 的
-/// 集成测试 `tests/service_macro.rs` 覆盖该形状）。
+/// 集成测试 `tests/phase1_macro.rs` 覆盖该形状）。
 ///
 /// # Panics
 ///

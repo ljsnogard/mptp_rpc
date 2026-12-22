@@ -60,7 +60,7 @@ fn free_fn_module_(model: &FreeFnModel_) -> syn::Result<::zyn::TokenStream> {
     let step = endpoint_step_fn_(&names, Option::None, method)?;
     let handler_struct = handler_struct_(&names, Option::None, method);
     let handler_impl = handler_impl_(&names, Option::None, method)?;
-    let install = free_install_into_(&names, method);
+    let install = free_install_into_(&names, method)?;
     let module_ident = format_ident!("__rpc_handler_{}", method.ident_);
 
     Result::Ok(quote! {
@@ -68,12 +68,16 @@ fn free_fn_module_(model: &FreeFnModel_) -> syn::Result<::zyn::TokenStream> {
         #[allow(non_snake_case, non_camel_case_types, unused_imports)]
         pub mod #module_ident {
             use super::*;
-            use ::mptp_serving::{Endpoint, HandlerFuture, MethodSet, MptpContext, RadixRouter, TrEndpointHandler, box_future_};
+            use ::alloc::sync::Arc;
+            use ::core::{alloc::AllocatorClone, future::Future};
+            use ::mptp_serving::{Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler};
+            use ::mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc;
+            use ::mptp_serving::x_deps::mm_ptr::Shared;
             use ::mptp_serving::x_deps::mptp_smux::{ServeError, serving::config::TrConfig};
-            use ::rpc_core_v1::serving::{TrReplyError, decode_body_async, write_ok_async, write_status_async, write_stream_item_async};
+            use ::rpc_core_v1::serving::{TrReplyError, decode_body_async, typed_response, write_ok_async, write_status_async, write_stream_item_async};
             use ::rpc_core_v1::x_deps::abs_async_iter::TrAsyncIterator;
             use ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel;
-            use ::rpc_core_v1::x_deps::abs_mptp::spec::Status;
+            use ::rpc_core_v1::x_deps::abs_mptp::spec::{Status, access_method::AccessMethod};
 
             #step
             #handler_struct
@@ -84,31 +88,41 @@ fn free_fn_module_(model: &FreeFnModel_) -> syn::Result<::zyn::TokenStream> {
 }
 
 /// 生成自由函数 handler 的 `install_into`（无 `Arc<Self>` 参数）。
-fn free_install_into_(names: &HandlerNames_, method: &EndpointMethodModel_) -> ::zyn::TokenStream {
+fn free_install_into_(
+    names: &HandlerNames_,
+    method: &EndpointMethodModel_,
+) -> syn::Result<::zyn::TokenStream> {
     let handler_ident = &names.handler_ident;
     let path = syn::LitStr::new(&method.endpoint_.path_, proc_macro2::Span::call_site());
     let method_set = method_set_expr_(method.endpoint_.method_);
-    quote! {
+    let metadata = if matches!(method.endpoint_.method_, MethodKind_::Pull) {
+        let item_ty = stream_item_ty_(method)?;
+        let info = pull_info_expr_(&item_ty);
+        quote!(.with_metadata(#info))
+    } else {
+        quote!()
+    };
+    Result::Ok(quote! {
         #[doc(hidden)]
-        pub fn install_into<C, S, R>(
-            router: RadixRouter<C, S, R, ::std::alloc::Global>,
+        pub fn install_into<C, B>(
+            router: RadixRouter<C, B>,
         ) -> Result<
-            RadixRouter<C, S, R, ::std::alloc::Global>,
+            RadixRouter<C, B>,
             ::mptp_serving::x_deps::matchit_route::InsertError,
         >
         where
-            C: TrConfig + 'static,
-            S: Send + Sync + 'static,
-            R: 'static,
+            C: TrConfig<B> + 'static,
+            B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
         {
+            let alloc = Arc::allocator(router.root()).clone();
             let router = router.bind_endpoint(Endpoint::new(
                 #path,
                 #method_set,
-                ::std::sync::Arc::new(#handler_ident),
-            ))?;
+                Arc::new_in(#handler_ident, alloc),
+            ) #metadata)?;
             Result::Ok(router)
         }
-    }
+    })
 }
 
 /// 生成 controller 的隐藏模块：step 函数 + 端点处理器 + `install_into`。
@@ -143,7 +157,7 @@ fn controller_module_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStrea
             })
         })
         .collect::<syn::Result<Vec<_>>>()?;
-    let install = install_into_(&self_ident, model);
+    let install = install_into_(&self_ident, model)?;
     let client = client_proxy_(&self_ident, model)?;
 
     Result::Ok(quote! {
@@ -151,12 +165,16 @@ fn controller_module_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStrea
         #[allow(non_snake_case, non_camel_case_types, unused_imports)]
         pub mod #module_ident {
             use super::*;
-            use ::mptp_serving::{Endpoint, HandlerFuture, MethodSet, MptpContext, RadixRouter, TrEndpointHandler, box_future_};
+            use ::alloc::sync::Arc;
+            use ::core::{alloc::AllocatorClone, future::Future};
+            use ::mptp_serving::{Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler};
+            use ::mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc;
+            use ::mptp_serving::x_deps::mm_ptr::Shared;
             use ::mptp_serving::x_deps::mptp_smux::{ServeError, serving::config::TrConfig};
-            use ::rpc_core_v1::serving::{TrReplyError, decode_body_async, write_ok_async, write_status_async, write_stream_item_async};
+            use ::rpc_core_v1::serving::{TrReplyError, decode_body_async, typed_response, write_ok_async, write_status_async, write_stream_item_async};
             use ::rpc_core_v1::x_deps::abs_async_iter::TrAsyncIterator;
             use ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel;
-            use ::rpc_core_v1::x_deps::abs_mptp::spec::Status;
+            use ::rpc_core_v1::x_deps::abs_mptp::spec::{Status, access_method::AccessMethod};
 
             #(#steps)*
             #(#handlers)*
@@ -359,8 +377,11 @@ fn handler_struct_(
     match self_ty {
         Option::Some(self_ty) => quote! {
             #[doc(hidden)]
-            pub struct #handler_ident {
-                pub svc_: ::std::sync::Arc<#self_ty>,
+            pub struct #handler_ident<A>
+            where
+                A: AllocatorClone,
+            {
+                pub svc_: Shared<#self_ty, A>,
             }
         },
         Option::None => quote! {
@@ -423,21 +444,33 @@ fn handler_impl_(
         quote!(write_status_async(ctx.session_mut(), status, message).await?;)
     };
 
+    let (impl_generics, handler_ty, extra_bounds) = match self_ty {
+        Option::Some(self_ty) => (
+            quote!(<C, B, A>),
+            quote!(#handler_ident<A>),
+            quote!(
+                A: AllocatorClone + Send + Sync + 'static,
+                #self_ty: Send + Sync + 'static,
+            ),
+        ),
+        Option::None => (quote!(<C, B>), quote!(#handler_ident), quote!()),
+    };
     Result::Ok(quote! {
         #[doc(hidden)]
-        impl<C, S, R> TrEndpointHandler<C, S, R> for #handler_ident
+        impl #impl_generics TrEndpointHandler<C, B> for #handler_ty
         where
-            C: TrConfig,
+            C: TrConfig<B>,
+            B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+            #extra_bounds
         {
             fn handle<'f, 'x>(
                 &'x self,
-                ctx: &'x mut MptpContext<'f, C, S, R>,
-            ) -> HandlerFuture<'x>
+                ctx: &'x mut MptpContext<'f, C, B>,
+            ) -> impl Future<Output = Result<(), ServeError>> + 'x
             where
                 'f: 'x,
             {
-                let arena = ctx.arena();
-                box_future_(arena, async move {
+                async move {
                     #(#decode_stmts)*
                     let result = #step_async_ident::new(#(#call_args),*)
                         .may_cancel_with(ctx.cancel().child_token())
@@ -454,47 +487,66 @@ fn handler_impl_(
                         }
                     }
                     Result::Ok(())
-                })
+                }
             }
         }
     })
 }
 
 /// 生成 `install_into`：把每个端点处理器注册进 [`RadixRouter`]。
-fn install_into_(self_ident: &syn::Ident, model: &ControllerModel_) -> ::zyn::TokenStream {
+fn install_into_(
+    self_ident: &syn::Ident,
+    model: &ControllerModel_,
+) -> syn::Result<::zyn::TokenStream> {
     let self_ty = &model.self_ty_;
     let interface = &model.path_;
-    let bindings = model.methods_.iter().map(|method| {
-        let handler_ident = handler_ident_(self_ident, &method.ident_);
-        let path = full_path_lit_(interface, &method.endpoint_.path_);
-        let method_set = method_set_expr_(method.endpoint_.method_);
-        quote! {
-            .bind_endpoint(Endpoint::new(
-                #path,
-                #method_set,
-                ::std::sync::Arc::new(#handler_ident { svc_: svc.clone() }),
-            ))?
-        }
-    });
+    let bindings = model
+        .methods_
+        .iter()
+        .map(|method| {
+            let handler_ident = handler_ident_(self_ident, &method.ident_);
+            let path = full_path_lit_(interface, &method.endpoint_.path_);
+            let method_set = method_set_expr_(method.endpoint_.method_);
+            let metadata = if matches!(method.endpoint_.method_, MethodKind_::Pull) {
+                let item_ty = stream_item_ty_(method)?;
+                let info = pull_info_expr_(&item_ty);
+                quote!(.with_metadata(#info))
+            } else {
+                quote!()
+            };
+            Result::Ok(quote! {
+                .bind_endpoint(Endpoint::new(
+                    #path,
+                    #method_set,
+                    Arc::new_in(
+                        #handler_ident { svc_: svc.clone() },
+                        alloc.clone(),
+                    ),
+                ) #metadata)?
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
 
-    quote! {
+    Result::Ok(quote! {
         #[doc(hidden)]
-        pub fn install_into<C, S, R>(
-            router: RadixRouter<C, S, R, ::std::alloc::Global>,
-            svc: ::std::sync::Arc<#self_ty>,
+        pub fn install_into<C, B, A>(
+            router: RadixRouter<C, B>,
+            svc: Shared<#self_ty, A>,
         ) -> Result<
-            RadixRouter<C, S, R, ::std::alloc::Global>,
+            RadixRouter<C, B>,
             ::mptp_serving::x_deps::matchit_route::InsertError,
         >
         where
-            C: TrConfig + 'static,
-            S: Send + Sync + 'static,
-            R: 'static,
+            C: TrConfig<B> + 'static,
+            B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
+            A: AllocatorClone + Send + Sync + 'static,
+            #self_ty: Send + Sync + 'static,
         {
+            let alloc = Arc::allocator(router.root()).clone();
             let router = router #(#bindings)*;
             Result::Ok(router)
         }
-    }
+    })
 }
 
 /// 生成一个 `Pull` 端点的流处理器：解码路径参数 → 调方法取迭代器 → 逐项写后缀流。
@@ -512,6 +564,8 @@ fn pull_handler_impl_(
         Option::Some(_) => quote!(self.svc_.),
         Option::None => quote!(),
     };
+    let item_ty = stream_item_ty_(method)?;
+    let info_expr = pull_info_expr_(&item_ty);
 
     let mut decode_stmts = Vec::new();
     let mut call_args = Vec::new();
@@ -529,27 +583,46 @@ fn pull_handler_impl_(
         call_args.push(ident.clone());
     }
 
+    let (impl_generics, handler_ty, extra_bounds) = match self_ty {
+        Option::Some(self_ty) => (
+            quote!(<C, B, A>),
+            quote!(#handler_ident<A>),
+            quote!(
+                A: AllocatorClone + Send + Sync + 'static,
+                #self_ty: Send + Sync + 'static,
+            ),
+        ),
+        Option::None => (quote!(<C, B>), quote!(#handler_ident), quote!()),
+    };
     Result::Ok(quote! {
         #[doc(hidden)]
-        impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for #handler_ident {
+        impl #impl_generics TrEndpointHandler<C, B> for #handler_ty
+        where
+            C: TrConfig<B>,
+            B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+            #extra_bounds
+        {
             fn handle<'f, 'x>(
                 &'x self,
-                ctx: &'x mut MptpContext<'f, C, S, R>,
-            ) -> HandlerFuture<'x>
+                ctx: &'x mut MptpContext<'f, C, B>,
+            ) -> impl Future<Output = Result<(), ServeError>> + 'x
             where
                 'f: 'x,
             {
-                let arena = ctx.arena();
-                box_future_(arena, async move {
+                async move {
                     let cancel = ctx.cancel().child_token();
                     #(#decode_stmts)*
                     let mut iter: _ = #receiver #method_ident(#(#call_args),*);
-                    let mut stream = ctx
-                        .session_mut()
-                        .response(Status::Ok)
-                        .suffix_stream_async()
-                        .may_cancel_with(cancel.child_token())
-                        .await?;
+                    let info = #info_expr;
+                    let mut stream = typed_response(
+                        ctx.session_mut(),
+                        Status::Ok,
+                        AccessMethod::Pull,
+                        &info,
+                    )
+                    .suffix_stream_async()
+                    .may_cancel_with(cancel.child_token())
+                    .await?;
                     loop {
                         match iter.next_async().may_cancel_with(cancel.child_token()).await {
                             Result::Ok(item) => {
@@ -560,10 +633,30 @@ fn pull_handler_impl_(
                     }
                     let _ = stream.finish_async().await;
                     Result::Ok(())
-                })
+                }
             }
         }
     })
+}
+
+/// `Pull` 端点的类型头元信息：响应 suffix item 类型 + 期望的 `Accept`。
+fn pull_info_expr_(item_ty: &Type) -> ::zyn::TokenStream {
+    quote! {
+        ::rpc_core_v1::stream::RpcDataTypeInfo::new(
+            ::rpc_core_v1::stream::BodyCodec::MsgPack,
+        )
+        .with_response_suffix(
+            <#item_ty as ::rpc_core_v1::stream::TrDataTypeId>::DATA_TYPE_ID,
+        )
+        .with_accept(
+            ::rpc_core_v1::stream::AcceptType::new(
+                ::rpc_core_v1::stream::BodyCodec::MsgPack,
+                ::core::option::Option::Some(
+                    <#item_ty as ::rpc_core_v1::stream::TrDataTypeId>::DATA_TYPE_ID,
+                ),
+            ),
+        )
+    }
 }
 
 /// 从 `impl TrAsyncIterator<Item = T, Err = E>` 返回类型里取 item 类型 `T`。
@@ -647,27 +740,30 @@ fn client_proxy_(
 
     Result::Ok(quote! {
         #[doc(hidden)]
-        pub struct #proxy_ident<'a, C>
+        pub struct #proxy_ident<'a, C, P>
         where
             C: ::rpc_core_v1::client::TrRpcClientConfig,
+            P: ::rpc_core_v1::client::TrMptpPluginsManager,
         {
-            client_: &'a ::rpc_core_v1::x_deps::mptp_smux::client::MptpClient<C>,
+            client_: &'a ::rpc_core_v1::client::PluggableMptpClient<C, P>,
         }
 
         #[doc(hidden)]
-        pub fn rpc<'a, C>(
-            client: &'a ::rpc_core_v1::x_deps::mptp_smux::client::MptpClient<C>,
-        ) -> #proxy_ident<'a, C>
+        pub fn rpc<'a, C, P>(
+            client: &'a ::rpc_core_v1::client::PluggableMptpClient<C, P>,
+        ) -> #proxy_ident<'a, C, P>
         where
             C: ::rpc_core_v1::client::TrRpcClientConfig,
+            P: ::rpc_core_v1::client::TrMptpPluginsManager,
         {
             #proxy_ident { client_: client }
         }
 
         #[doc(hidden)]
-        impl<'a, C> #proxy_ident<'a, C>
+        impl<'a, C, P> #proxy_ident<'a, C, P>
         where
             C: ::rpc_core_v1::client::TrRpcClientConfig,
+            P: ::rpc_core_v1::client::TrMptpPluginsManager,
         {
             #(#methods)*
         }
@@ -922,13 +1018,15 @@ fn payload_struct_(method: &CallMethodModel_) -> ::zyn::TokenStream {
         #[allow(non_camel_case_types)]
         #(#cfg)*
         #[derive(
-            ::rpc_core_v1::x_deps::denco_macro::TrDecodable,
-            ::rpc_core_v1::x_deps::denco_macro::TrEncodable,
+            ::rpc_core_v1::x_deps::denco_macro::Decode,
+            ::rpc_core_v1::x_deps::denco_macro::Encode,
             ::rpc_core_v1::x_deps::denco_macro::TrHasTypeId,
         )]
         pub struct #ident {
             #(#fields)*
         }
+
+        ::rpc_core_v1::impl_body_codec!(#ident);
     }
 }
 
@@ -961,12 +1059,14 @@ fn service_call_enum_(model: &ServiceModel_) -> ::zyn::TokenStream {
         /// Call service 的请求枚举；变体线上名 = trait 方法名。
         #[doc(hidden)]
         #[derive(
-            ::rpc_core_v1::x_deps::denco_macro::TrEncodable,
-            ::rpc_core_v1::x_deps::denco_macro::TrDecodable,
+            ::rpc_core_v1::x_deps::denco_macro::Encode,
+            ::rpc_core_v1::x_deps::denco_macro::Decode,
         )]
         #vis enum #enum_ident {
             #(#variants)*
         }
+
+        ::rpc_core_v1::impl_body_codec!(#enum_ident);
     }
 }
 
@@ -1075,10 +1175,11 @@ fn service_client_impl_(model: &ServiceModel_) -> syn::Result<::zyn::TokenStream
         .map(|method| service_client_method_(model, method))
         .collect::<Vec<_>>();
     Result::Ok(quote! {
-        impl<'__rpc_a, __rpc_c> #trait_ident
-            for ::rpc_core_v1::client::ClientProxy<'__rpc_a, __rpc_c, #api>
+        impl<'__rpc_a, __rpc_c, __rpc_p> #trait_ident
+            for ::rpc_core_v1::client::ClientProxy<'__rpc_a, __rpc_c, __rpc_p, #api>
         where
             __rpc_c: ::rpc_core_v1::client::TrRpcClientConfig,
+            __rpc_p: ::rpc_core_v1::client::TrMptpPluginsManager,
         {
             #(#methods)*
         }
@@ -1116,7 +1217,7 @@ fn service_client_method_(model: &ServiceModel_, method: &CallMethodModel_) -> :
     quote! {
         #(#attrs)*
         #sig {
-            ::rpc_core_v1::client::call_endpoint_typed_with_headers_async::<__rpc_c, _, #response_ty>(
+            ::rpc_core_v1::client::call_endpoint_typed_with_headers_async::<__rpc_c, __rpc_p, _, #response_ty>(
                 self.client(),
                 ::rpc_core_v1::x_deps::abs_mptp::spec::access_method::AccessMethod::Call,
                 <#api as ::rpc_core_v1::messaging::TrRpcInterface>::PREFIX,
@@ -1183,10 +1284,11 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
         #[allow(non_snake_case, non_camel_case_types, unused_imports)]
         pub mod #module_ident {
             use super::*;
-            use ::mptp_serving::{
-                Endpoint, HandlerFuture, MethodSet, MptpContext, RadixRouter, TrEndpointHandler,
-                box_future_,
-            };
+            use ::alloc::sync::Arc;
+            use ::core::{alloc::AllocatorClone, future::Future};
+            use ::mptp_serving::{Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler};
+            use ::mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc;
+            use ::mptp_serving::x_deps::mm_ptr::Shared;
             use ::mptp_serving::x_deps::mptp_smux::{
                 ServeError,
                 serving::{ServingSession, config::TrConfig},
@@ -1198,21 +1300,21 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
             };
             use ::rpc_core_v1::stream::RpcDataTypeInfo;
             use ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel;
-            use ::rpc_core_v1::x_deps::abs_denco::ser::TrEncodable;
             use ::rpc_core_v1::x_deps::abs_mptp::spec::{Status, access_method::AccessMethod};
 
             /// 请求枚举的本地别名：模式里不能用限定路径，别名让 `XxxCall::Variant` 可用。
             type CallTy_ = #call_ty;
 
             /// 一个业务结果写成 typed 200 或错误状态。
-            async fn write_result_<'f, C, T>(
-                session: &'f mut ServingSession<C>,
+            async fn write_result_<'f, C, B, T>(
+                session: &'f mut ServingSession<C, B>,
                 info: &RpcDataTypeInfo,
                 result: RpcResult<T>,
             ) -> Result<(), ServeError>
             where
-                C: TrConfig,
-                T: TrEncodable,
+                C: TrConfig<B>,
+                B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+                T: ::rpc_core_v1::TrBodyCodec,
             {
                 match result {
                     Result::Ok(value) => {
@@ -1237,24 +1339,29 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
             #service_info
 
             /// 一个 Call service 的 dispatcher：解请求枚举 → 方法级校验 → 调 impl。
-            pub struct ServiceDispatcher {
-                /// 业务实现；所有方法共享同一个 `Arc`。
-                svc_: ::std::sync::Arc<#self_ty>,
+            pub struct ServiceDispatcher<A>
+            where
+                A: AllocatorClone,
+            {
+                /// 业务实现；所有方法共享同一个 [`Shared`] 句柄。
+                svc_: Shared<#self_ty, A>,
             }
 
-            impl<C, S, R> TrEndpointHandler<C, S, R> for ServiceDispatcher
+            impl<C, B, A> TrEndpointHandler<C, B> for ServiceDispatcher<A>
             where
-                C: TrConfig + 'static,
+                C: TrConfig<B> + 'static,
+                B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+                A: AllocatorClone + Send + Sync + 'static,
+                #self_ty: Send + Sync + 'static,
             {
                 fn handle<'f, 'x>(
                     &'x self,
-                    ctx: &'x mut MptpContext<'f, C, S, R>,
-                ) -> HandlerFuture<'x>
+                    ctx: &'x mut MptpContext<'f, C, B>,
+                ) -> impl Future<Output = Result<(), ServeError>> + 'x
                 where
                     'f: 'x,
                 {
-                    let arena = ctx.arena();
-                    box_future_(arena, async move {
+                    async move {
                         let call: CallTy_ = match decode_body_async(ctx.session_mut()).await {
                             Result::Ok(call) => call,
                             Result::Err(err) => {
@@ -1286,28 +1393,30 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
                             #(#dispatch_arms)*
                         }
                         Result::Ok(())
-                    })
+                    }
                 }
             }
 
             /// 安装这个 service：`CALL /<prefix>` + 方法表。
             #[doc(hidden)]
-            pub fn install_into<C, S, R>(
-                router: RadixRouter<C, S, R, ::std::alloc::Global>,
-                svc: ::std::sync::Arc<#self_ty>,
+            pub fn install_into<C, B, A>(
+                router: RadixRouter<C, B>,
+                svc: Shared<#self_ty, A>,
             ) -> Result<
-                RadixRouter<C, S, R, ::std::alloc::Global>,
+                RadixRouter<C, B>,
                 ::mptp_serving::x_deps::matchit_route::InsertError,
             >
             where
-                C: TrConfig + 'static,
-                S: Send + Sync + 'static,
-                R: 'static,
+                C: TrConfig<B> + 'static,
+                B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
+                A: AllocatorClone + Send + Sync + 'static,
+                #self_ty: Send + Sync + 'static,
             {
+                let alloc = Arc::allocator(router.root()).clone();
                 let endpoint = Endpoint::new(
                     <#api as ::rpc_core_v1::messaging::TrRpcInterface>::PREFIX,
                     MethodSet::CALL,
-                    ::std::sync::Arc::new(ServiceDispatcher { svc_: svc }),
+                    Arc::new_in(ServiceDispatcher { svc_: svc }, alloc),
                 )
                 .with_metadata(SERVICE_INFO_);
                 router.bind_endpoint(endpoint)

@@ -1,25 +1,30 @@
 //! 类型化 Pull / Push 的客户端入口。
 //!
 //! 这两个 helper 把「方法 + 路径 + 端点类型元信息」落到线上头表，再返回
-//! [`TypedJustFlux`] / [`TypedSlotFlux`]。它们只依赖 `mptp_smux` 的公开会话 API，
+//! [`TypedJustFlux`] / [`TypedSlotFlux`]。它们通过标准插件客户端的请求生命周期驱动，
 //! 不把 denco / 业务类型压进传输层。
 //!
 //! # `typed_`: typed Pull / Push client entries
 //!
 //! The helpers write the endpoint type metadata onto the request prefix and hand back a
-//! typed flux. They only use the public `mptp_smux` session API; the transport stays
-//! byte-only.
+//! typed flux. They run through the standard pluggable client request lifecycle; the
+//! transport stays byte-only.
 
 use alloc::format;
+use core::borrow::Borrow;
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
-    client::TrMptpClient,
+    client::{TrMptpClient, TrRoundtripSession},
     spec::{Status, access_method::AccessMethod},
 };
 use gen_mcf2::gen_may_cancel_future;
-use mptp_smux::client::{MptpClient, RequestSuffixStream, Response, config::ChannelRx};
+use mptp_client::{PluggableMptpClient, TrMptpPluginsManager};
+use mptp_smux::{
+    DefaultBump,
+    client::{RequestSuffixStream, config::ChannelRx},
+};
 use mptp_wire::{Headers, RequestPrefix};
 
 use crate::{
@@ -37,7 +42,8 @@ use crate::{
 ///
 /// 请求头写 `Body_Type`（suffix codec）与 `Accept`（期望的 item codec + 类型 ID）；
 /// 回复为 `200` 时交出拥有接收半边的 [`TypedJustFlux`]，否则把错误体读成
-/// [`RpcError::Remote`]。
+/// [`RpcError::Remote`]。流式请求不自动重放：插件客户端在收到回复前缀前负责
+/// cookie / 凭据观察与必要的 401 恢复，`200` 之后由本 helper 交出 owned reader。
 ///
 /// # Errors
 ///
@@ -46,13 +52,14 @@ use crate::{
 /// 一致。响应前缀的 `Body_Type` / `Data_Type_Id` 与请求的 `Accept` 不一致时返回
 /// [`RpcError::Decode`]（对端违反类型契约），不会把错误类型的 suffix 交给 flux。
 #[allow(clippy::needless_lifetimes)]
-pub fn open_pull_async<'f, C, T>(
-    client: &'f MptpClient<C>,
+pub fn open_pull_async<'f, C, P, T>(
+    client: &'f PluggableMptpClient<C, P>,
     path: &'static str,
     info: RpcDataTypeInfo,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedJustFlux<'static, ChannelRx<C>, T>>> + 'f
 where
     C: TrRpcClientConfig + 'static,
+    P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
     T: TrBodyCodec + 'static,
 {
@@ -62,14 +69,15 @@ where
 /// [`open_pull_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(OpenPull, new(pub(crate)))]
-async fn open_pull_async_<'f, C, T, K>(
-    client: &'f MptpClient<C>,
+async fn open_pull_async_<'f, C, P, T, K>(
+    client: &'f PluggableMptpClient<C, P>,
     path: &'static str,
     info: RpcDataTypeInfo,
     cancel: K,
 ) -> RpcResult<TypedJustFlux<'static, ChannelRx<C>, T>>
 where
     C: TrRpcClientConfig + 'static,
+    P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
     T: TrBodyCodec + 'static,
     K: TrCancellationToken,
@@ -77,30 +85,49 @@ where
     let accept = info
         .accept()
         .unwrap_or_else(|| AcceptType::new(info.body_codec(), info.response_suffix()));
-    let alloc = client.bump().clone();
+    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     apply_request_type_headers(&mut headers, AccessMethod::Pull, &info);
     write_accept(&mut headers, accept);
-    let prefix =
-        RequestPrefix::with_headers_in(AccessMethod::Pull, path, Option::Some(headers), alloc);
-    let mut response = client
-        .request_prefix(prefix)
-        .send_async()
+    let prefix = RequestPrefix::with_headers_in(
+        AccessMethod::Pull,
+        path,
+        Option::Some(headers),
+        alloc.clone(),
+    );
+
+    let mut session = client
+        .request_roundtrip_async(prefix)
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 Pull {path} 失败：{err}")))?;
-    ensure_ok_async_(&mut response, path, cancel.child_token()).await?;
+    let response = session
+        .recv_resp_prefix_async()
+        .may_cancel_with(cancel.child_token())
+        .await
+        .map_err(|err| RpcError::Transport(format!("接收 Pull {path} 回复前缀失败：{err}")))?;
+
+    if response.status() != Status::Ok {
+        let status = response.status();
+        let size = response
+            .headers()
+            .and_then(|headers| headers.body_size())
+            .unwrap_or(0usize);
+        let mut body = session
+            .recv_resp_body_async()
+            .may_cancel_with(cancel.child_token())
+            .await
+            .map_err(|err| RpcError::Transport(format!("取 {path} 错误体视图失败：{err}")))?;
+        let body = read_body_async_(&mut body, size, cancel.child_token()).await?;
+        return Result::Err(RpcError::Remote { status, body });
+    }
 
     // 从响应前缀核对 suffix codec 与 item 类型：对端返回 200 不代表类型契约成立。
     {
-        let alloc = client.bump().clone();
-        let resp_headers = response
-            .prefix()
-            .headers()
-            .map(|headers| headers.realloc_in(alloc.clone()))
-            .unwrap_or_else(|| Headers::new_in(alloc));
+        let empty_headers = Headers::new_in(alloc.clone());
+        let resp_headers = response.headers().unwrap_or(&empty_headers);
         if let Result::Err(rejection) =
-            validate_response_types(AccessMethod::Pull, &resp_headers, &info)
+            validate_response_types(AccessMethod::Pull, resp_headers, &info)
         {
             return Result::Err(RpcError::Decode(format!(
                 "Pull {path} 响应类型与请求的 Accept 不一致：{rejection}"
@@ -108,7 +135,7 @@ where
         }
     }
 
-    let reader = response
+    let reader = session
         .into_resp_suffix_async()
         .may_cancel_with(cancel.child_token())
         .await
@@ -122,19 +149,21 @@ where
 /// 请求**没有 body**，调用者通过 `TypedSlotFlux::pull_async` 逐槽
 /// [`Slot::set_async`](crate::stream::Slot::set_async) 写入，最后
 /// [`SlotIter::finish_async`](crate::stream::SlotIter::finish_async) 半关闭请求并取回复。
+/// 一次 Push 流建立后不再进入自动重放路径。
 ///
 /// # Errors
 ///
 /// 元信息没有声明请求 suffix 类型时返回 [`RpcError::Unsupported`]；建流 / 发前缀失败
 /// 返回 [`RpcError::Transport`]。
 #[allow(clippy::needless_lifetimes)]
-pub fn open_push_async<'f, C, T>(
-    client: &'f MptpClient<C>,
+pub fn open_push_async<'f, C, P, T>(
+    client: &'f PluggableMptpClient<C, P>,
     path: &'static str,
     info: RpcDataTypeInfo,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedSlotFlux<'f, RequestSuffixStream<C>, T>>> + 'f
 where
     C: TrRpcClientConfig + 'static,
+    P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
     T: TrBodyCodec + 'static,
 {
@@ -144,14 +173,15 @@ where
 /// [`open_push_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(OpenPush, new(pub(crate)))]
-async fn open_push_async_<'f, C, T, K>(
-    client: &'f MptpClient<C>,
+async fn open_push_async_<'f, C, P, T, K>(
+    client: &'f PluggableMptpClient<C, P>,
     path: &'static str,
     info: RpcDataTypeInfo,
     cancel: K,
 ) -> RpcResult<TypedSlotFlux<'f, RequestSuffixStream<C>, T>>
 where
     C: TrRpcClientConfig + 'static,
+    P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
     T: TrBodyCodec + 'static,
     K: TrCancellationToken,
@@ -161,7 +191,7 @@ where
             "Push {path} 的端点元信息没有声明 request_suffix 类型 ID"
         )));
     };
-    let alloc = client.bump().clone();
+    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     apply_request_type_headers(&mut headers, AccessMethod::Push, &info);
     let prefix =
@@ -172,36 +202,8 @@ where
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("发起 Push {path} 失败：{err}")))?;
-    let stream = RequestSuffixStream::new(session)
+    let stream = session
+        .into_request_suffix_stream()
         .map_err(|err| RpcError::Transport(format!("打开 {path} 请求后缀写端失败：{err}")))?;
     Result::Ok(TypedSlotFlux::new(stream))
-}
-
-/// 非 `200` 时读出错误体并转成 [`RpcError::Remote`]。
-async fn ensure_ok_async_<'f, 'a, C, K>(
-    response: &'f mut Response<C>,
-    path: &'static str,
-    cancel: K,
-) -> RpcResult<()>
-where
-    C: TrRpcClientConfig,
-    'a: 'f,
-    ChannelRx<C>: TrBuffRead<u8> + TrConsumerState,
-    K: TrCancellationToken,
-{
-    if response.status() == Status::Ok {
-        return Result::Ok(());
-    }
-    let status = response.status();
-    let size = response
-        .headers()
-        .and_then(|headers| headers.body_size())
-        .unwrap_or(0usize);
-    let mut body = response
-        .body_async()
-        .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(|err| RpcError::Transport(format!("取 {path} 错误体视图失败：{err}")))?;
-    let body = read_body_async_(&mut body, size, cancel.child_token()).await?;
-    Result::Err(RpcError::Remote { status, body })
 }

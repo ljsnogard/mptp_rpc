@@ -1,20 +1,16 @@
 //! 客户端操作策略与服务端认证 / Cookie 的真实连接端到端集成测试。
 //!
 //! 测试在真实 tokio TCP socket 上装配 `smux_core` 连接、服务端 `MptpServlet` +
-//! `RadixRouter` + `AuthMiddleware` 与客户端 `MptpClient` + `ClientPolicy`，覆盖公共 /
-//! 受保护资源、401/403 挑战、pending response headers、cookie 自动携带与更新、认证重试、
-//! 预算、取消与 singleflight；同时覆盖 `mptp_client::PluggableMptpClient` 新插件客户端的
+//! `RadixRouter` + `AuthMiddleware` 与 `mptp_client::PluggableMptpClient` 新插件客户端的
 //! 标准路径（401 重试与旧会话释放、cookie 轮换/过期、suffix/流式、取消、预算与
 //! singleflight）。
 //!
 //! # `policy_e2e`: real-connection integration tests for client policy and server auth
 //!
 //! These tests wire a real tokio TCP + `smux_core` connection into a server `MptpServlet`
-//! (router + auth middleware) and a client `MptpClient` + `ClientPolicy`, covering public
-//! and protected resources, 401/403 challenges, pending headers, cookie attach/update,
-//! auth retry, budgets, cancellation and singleflight. They also cover the standard
-//! `mptp_client::PluggableMptpClient` plugin path (401 retry and old-session release, cookie
-//! rotation/expiry, suffix/streaming, cancellation, budget and singleflight).
+//! (router + auth middleware) and the standard `mptp_client::PluggableMptpClient` plugin
+//! path (401 retry and old-session release, cookie rotation/expiry, suffix/streaming,
+//! cancellation, budget and singleflight).
 
 #![feature(allocator_ext)]
 #![feature(impl_trait_in_assoc_type)]
@@ -63,23 +59,16 @@ use mptp_wire::{
     },
 };
 use rpc_core_v1::{
-    client::{
-        AuthManager, ClientPolicy, CredentialError, CredentialRequest, NoCredentialManager,
-        OperationCapabilities, PolicyCallOutcome, TrCredentialManager, TrCredentialProvider,
-        call_endpoint_typed_with_policy_async,
-    },
-    messaging::RpcError,
     serving::{decode_body_async, write_ok_async},
-    stream::{BodyCodec, RpcDataTypeInfo},
     x_deps::{
         abs_art_facade,
         abs_buff::SliceBuffRead,
-        abs_cancel::{CancelledToken, NonCancellableToken, TrCancellationToken, TrMayCancel},
+        abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel},
         abs_mm::CoreAlloc,
         abs_mptp::{
             auth::{AuthChallengeError, TrAuthChallenge},
             client::{TrMptpClient, TrRoundtripSession},
-            cookies::{Expiration, TrCookiesJar},
+            cookies::Expiration,
             messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix},
             spec::{Status, StdHeaderKey, access_method::AccessMethod},
         },
@@ -96,9 +85,6 @@ use smux_core::{
     metrics::NoMetrics,
 };
 use tokio::net::{TcpListener, TcpStream};
-
-/// 请求 / 回复的类型元信息：只要求 MessagePack，不固定 Data_Type_Id。
-const K_TEST_INFO: RpcDataTypeInfo = RpcDataTypeInfo::new(BodyCodec::MsgPack);
 
 /// 测试连接的 ring 容量。
 const K_TEST_RING_CAP: usize = 64usize * 1024usize;
@@ -245,14 +231,14 @@ impl TrEndpointHandler<TestServerCfg> for PublicHandler_ {
         'f: 'x,
     {
         async move {
-            let state = <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(
-                ctx,
-            )
-            .expect("测试连接状态已装配")
-            .into_inner();
-            let app_marker = <App<u64> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
-                .expect("测试应用服务已装配")
-                .into_inner();
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let app_marker =
+                <App<u64> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试应用服务已装配")
+                    .into_inner();
             assert_eq!(app_marker, 42u64);
             let _ = state.public_hits_.fetch_add(1usize, Ordering::SeqCst);
             *state.last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
@@ -276,18 +262,14 @@ impl TrEndpointHandler<TestServerCfg> for ProtectedHandler_ {
         'f: 'x,
     {
         async move {
-            let state = <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(
-                ctx,
-            )
-            .expect("测试连接状态已装配")
-            .into_inner();
-            let _ = state
-                .protected_hits_
-                .fetch_add(1usize, Ordering::SeqCst);
-            let caller = <AuthIdentity as TrFromRequestParts<TestServerCfg>>::from_request_parts(
-                ctx,
-            )
-            .expect("认证中间件应写入身份");
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let _ = state.protected_hits_.fetch_add(1usize, Ordering::SeqCst);
+            let caller =
+                <AuthIdentity as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("认证中间件应写入身份");
             assert_eq!(caller.subject(), b"u");
             let name: String = decode_body_async(ctx.session_mut()).await?;
             let reply = std::format!("protected:{name}");
@@ -315,9 +297,7 @@ impl TrEndpointHandler<TestServerCfg> for ChallengeBodyHandler_ {
                 .connection_services()
                 .get::<TestStateArc>()
                 .expect("测试状态已装配");
-            let _ = state
-                .challenge_hits_
-                .fetch_add(1usize, Ordering::SeqCst);
+            let _ = state.challenge_hits_.fetch_add(1usize, Ordering::SeqCst);
             let _name: String = decode_body_async(ctx.session_mut()).await?;
             let alloc = ctx.session().allocator();
             let challenge = AuthChallenge::new(AuthChallengeError::MissingToken, alloc.clone());
@@ -466,8 +446,7 @@ fn build_router_(state: TestStateArc) -> TestRouter {
     let app_services = Arc::new_in(app_store, bump.clone());
     let mut connection_services = AppServices::new_connection_in(&app_services, bump.clone());
     connection_services.insert(Arc::clone(&state));
-    let router =
-        RadixRouter::<TestServerCfg>::new_in(root, connection_services, bump.clone());
+    let router = RadixRouter::<TestServerCfg>::new_in(root, connection_services, bump.clone());
     let router = router
         .use_middleware(ProbeMiddleware_)
         .use_middleware(AuthMiddleware::new(TestVerifier { state_: state }));
@@ -532,77 +511,6 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             .with_metadata(require_read()),
         )
         .expect("绑定 stream-push")
-}
-
-/// 一次带策略的 typed unary 调用辅助。
-async fn call_generic_<M>(
-    client: &MptpClient<TestClientCfg>,
-    policy: &ClientPolicy<M>,
-    location: &'static str,
-    body: &str,
-    capabilities: OperationCapabilities,
-    extra_headers: Option<&Headers<Global>>,
-) -> PolicyCallOutcome<String>
-where
-    M: TrCredentialManager,
-{
-    call_endpoint_typed_with_policy_async(
-        client,
-        AccessMethod::Call,
-        location,
-        &K_TEST_INFO,
-        body.to_string(),
-        extra_headers,
-        policy,
-        capabilities,
-        Duration::ZERO,
-    )
-    .may_cancel_with(NonCancellableToken::new())
-    .await
-}
-
-/// 结构化登录提供者：通过同一连接的另一个 `MptpClient` 调 `/login`。
-struct LoginProvider {
-    /// 登录用的客户端（与主客户端共享同一 smux 连接）。
-    client_: MptpClient<TestClientCfg>,
-
-    /// 登录用的策略：共享 cookie jar，但没有凭据管理器，避免递归。
-    policy_: ClientPolicy<NoCredentialManager>,
-}
-
-impl TrCredentialProvider for LoginProvider {
-    fn login_async<'f>(
-        &'f self,
-        _request: &'f CredentialRequest,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), CredentialError>> {
-        LoginFutureAsync::new(self)
-    }
-}
-
-#[allow(clippy::needless_lifetimes)]
-#[gen_may_cancel_future(LoginFuture, pub(crate), new(pub(crate)))]
-async fn login_future_<'f, K>(provider: &'f LoginProvider, cancel: K) -> Result<(), CredentialError>
-where
-    K: TrCancellationToken,
-{
-    let outcome: PolicyCallOutcome<String> = call_endpoint_typed_with_policy_async(
-        &provider.client_,
-        AccessMethod::Call,
-        "/login",
-        &K_TEST_INFO,
-        "login".to_string(),
-        Option::None,
-        &provider.policy_,
-        OperationCapabilities::unary_login(),
-        Duration::ZERO,
-    )
-    .may_cancel_with(cancel.child_token())
-    .await;
-    if outcome.result().is_ok() {
-        Result::Ok(())
-    } else {
-        Result::Err(CredentialError::Failed(String::from("登录失败")))
-    }
 }
 
 /// 在真实连接上执行一段客户端动作；服务端监听循环与之并发运行。
@@ -720,346 +628,6 @@ where
     })
     .join()
     .expect("测试线程不应 panic")
-}
-
-/// 构造共享 jar 的客户端策略与登录提供者。
-fn build_policy_(
-    jar: &Arc<InMemCookiesJar<Global>>,
-    login_client: MptpClient<TestClientCfg>,
-) -> ClientPolicy<AuthManager<LoginProvider>> {
-    let login_policy = ClientPolicy::new()
-        .with_cookie_jar(Arc::clone(jar))
-        .with_cookie_default_host("test.local")
-        .with_cookie_secure(true);
-    let provider = LoginProvider {
-        client_: login_client,
-        policy_: login_policy,
-    };
-    ClientPolicy::new()
-        .with_cookie_jar(Arc::clone(jar))
-        .with_cookie_default_host("test.local")
-        .with_cookie_secure(true)
-        .with_auth(AuthManager::new(provider))
-}
-
-async fn auth_retry_and_rotation_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    let jar_for_client = Arc::clone(&jar);
-    with_connection_(state, move |client, login_client, state| {
-        let policy = build_policy_(&jar_for_client, login_client);
-        async move {
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/public",
-                "p",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(
-                outcome.result().as_ref().ok().map(String::as_str),
-                Some("public:p")
-            );
-            assert_eq!(outcome.attempts(), 1u32);
-            assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
-
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "x",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(
-                outcome.result().as_ref().ok().map(String::as_str),
-                Some("protected:x")
-            );
-            assert_eq!(outcome.attempts(), 2u32);
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(
-                *state.last_source_.lock().expect("测试锁未中毒"),
-                Some(AuthCredentialSource::AuthTokenCookie)
-            );
-
-            let mut extra = Headers::new_in(Global);
-            extra.set_text(StdHeaderKey::Authorization, "noscope");
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "x",
-                OperationCapabilities::unary_idempotent(),
-                Some(&extra),
-            )
-            .await;
-            assert_eq!(outcome.attempts(), 1u32);
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(
-                outcome.challenge().map(|challenge| challenge.error()),
-                Some(AuthChallengeError::InsufficientScope)
-            );
-            assert!(matches!(
-                outcome.result(),
-                Result::Err(RpcError::Remote { status, .. }) if *status == Status::Forbidden
-            ));
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
-
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/rotate",
-                "r",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert!(outcome.result().is_ok());
-            assert_eq!(outcome.attempts(), 1u32);
-            assert_eq!(*state.last_token_.lock().expect("测试锁未中毒"), b"token-1");
-
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "y",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(
-                outcome.result().as_ref().ok().map(String::as_str),
-                Some("protected:y")
-            );
-            assert_eq!(*state.last_token_.lock().expect("测试锁未中毒"), b"token-2");
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 2usize);
-
-            let cancelled: PolicyCallOutcome<String> = call_endpoint_typed_with_policy_async(
-                &client,
-                AccessMethod::Call,
-                "/public",
-                &K_TEST_INFO,
-                "z".to_string(),
-                Option::None,
-                &policy,
-                OperationCapabilities::unary_idempotent(),
-                Duration::ZERO,
-            )
-            .may_cancel_with(CancelledToken::new())
-            .await;
-            assert!(matches!(
-                cancelled.result(),
-                Result::Err(RpcError::Cancelled)
-            ));
-            assert_eq!(cancelled.attempts(), 0u32);
-            assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
-        }
-    })
-    .await;
-}
-
-async fn challenges_and_pending_headers_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    with_connection_(state, move |client, _login_client, state| async move {
-        let policy = ClientPolicy::new()
-            .with_cookie_jar(Arc::clone(&jar))
-            .with_cookie_default_host("test.local")
-            .with_cookie_secure(true);
-
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/protected",
-            "x",
-            OperationCapabilities::unary_idempotent(),
-            Option::None,
-        )
-        .await;
-        assert_eq!(outcome.attempts(), 1u32);
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
-        let challenge = outcome.challenge().expect("401 应带挑战");
-        assert_eq!(challenge.error(), AuthChallengeError::MissingToken);
-        assert_eq!(challenge.realm(), Some("test-realm"));
-        assert_eq!(challenge.scopes().collect::<Vec<_>>(), vec!["read"]);
-        assert_eq!(challenge.scheme(), Some("session"));
-        assert_eq!(challenge.login_location(), Some("/login"));
-        assert!(matches!(
-            outcome.result(),
-            Result::Err(RpcError::Remote { status, .. }) if *status == Status::Unauthorized
-        ));
-
-        let target =
-            CookieRequestTarget::from_parts(Option::Some("test.local"), "/protected", true, Global)
-                .expect("构造 cookie 目标");
-        let cookies = policy
-            .cookie_jar()
-            .get_cookies_async(&target, Duration::ZERO)
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("读取 jar")
-            .collect::<Vec<_>>();
-        assert!(
-            cookies
-                .iter()
-                .any(|cookie| cookie.key().as_text() == Some("mptp.probe")),
-            "401 短路响应也应合并 pending Set-Cookie 并写入 jar"
-        );
-
-        let mut invalid = Headers::new_in(Global);
-        invalid.set_text(StdHeaderKey::Authorization, "invalid");
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/protected",
-            "x",
-            OperationCapabilities::unary_idempotent(),
-            Some(&invalid),
-        )
-        .await;
-        assert_eq!(outcome.attempts(), 1u32);
-        assert_eq!(
-            outcome.challenge().map(|challenge| challenge.error()),
-            Some(AuthChallengeError::InvalidToken)
-        );
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
-
-        let mut good = Headers::new_in(Global);
-        good.set_text(StdHeaderKey::Authorization, "token-1");
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/protected",
-            "ok",
-            OperationCapabilities::unary_idempotent(),
-            Some(&good),
-        )
-        .await;
-        assert_eq!(
-            outcome.result().as_ref().ok().map(String::as_str),
-            Some("protected:ok")
-        );
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
-        assert_eq!(
-            *state.last_source_.lock().expect("测试锁未中毒"),
-            Some(AuthCredentialSource::Authorization)
-        );
-    })
-    .await;
-}
-
-async fn singleflight_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    let jar_for_client = Arc::clone(&jar);
-    with_connection_(state, move |client, login_client, state| {
-        let policy = build_policy_(&jar_for_client, login_client);
-        async move {
-            let (first, second, third) = tokio::join!(
-                call_generic_(
-                    &client,
-                    &policy,
-                    "/protected",
-                    "a",
-                    OperationCapabilities::unary_idempotent(),
-                    Option::None,
-                ),
-                call_generic_(
-                    &client,
-                    &policy,
-                    "/protected",
-                    "b",
-                    OperationCapabilities::unary_idempotent(),
-                    Option::None,
-                ),
-                call_generic_(
-                    &client,
-                    &policy,
-                    "/protected",
-                    "c",
-                    OperationCapabilities::unary_idempotent(),
-                    Option::None,
-                ),
-            );
-            for outcome in [first, second, third] {
-                assert!(outcome.result().is_ok(), "并发请求最终都应成功");
-            }
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 3usize);
-        }
-    })
-    .await;
-}
-
-async fn budget_scenario_() {
-    let state = TestState::new_(true);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    let jar_for_client = Arc::clone(&jar);
-    with_connection_(state, move |client, login_client, state| {
-        let policy = build_policy_(&jar_for_client, login_client);
-        async move {
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "x",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(outcome.attempts(), 2u32);
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
-            assert_eq!(
-                outcome.challenge().map(|challenge| challenge.error()),
-                Some(AuthChallengeError::InvalidToken)
-            );
-            assert!(matches!(
-                outcome.result(),
-                Result::Err(RpcError::Remote { status, .. }) if *status == Status::Unauthorized
-            ));
-        }
-    })
-    .await;
-}
-
-async fn canonical_path_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    with_connection_(state, move |client, _login_client, state| async move {
-        let policy = ClientPolicy::new()
-            .with_cookie_jar(Arc::clone(&jar))
-            .with_cookie_default_host("test.local")
-            .with_cookie_secure(true);
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/a/../public//",
-            "canon",
-            OperationCapabilities::unary_idempotent(),
-            Option::None,
-        )
-        .await;
-        assert_eq!(
-            outcome.result().as_ref().ok().map(String::as_str),
-            Some("public:canon")
-        );
-        assert_eq!(outcome.attempts(), 1u32);
-        assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
-        assert_eq!(
-            state.last_location_.lock().expect("测试锁未中毒").as_str(),
-            "/public/"
-        );
-        let target = policy
-            .cookie_request_target("/a/../public//")
-            .expect("有默认 host 应能构造目标");
-        assert_eq!(target.path_str(), "/public/");
-    })
-    .await;
 }
 
 /// 仅挂 cookie 插件的客户端插件组合：共享 cookie jar，无凭据、无自动重试。
@@ -1845,102 +1413,4 @@ fn policy_e2e_raw_pluggable_cancel_acquire_() {
 #[test]
 fn policy_e2e_generic_request_builder_() {
     run_isolated_(generic_request_builder_scenario_);
-}
-
-/// 测试真实连接下的公共/受保护资源、可重放 unary 认证重试一次、cookie 自动携带、
-/// 成功响应轮换、403 不重试与取消后不再发请求。
-/// Test public/protected resources, one auth retry for a replayable unary, automatic cookie
-/// attach, rotation on a successful response, no retry on 403, and no request after cancel
-/// over a real connection.
-///
-/// - 手段：在真实 TCP + smux 连接上装配服务端 router + auth middleware 与客户端
-///   `ClientPolicy`；依次调用公共资源、受保护资源、带显式 `Authorization` 的 403、
-///   `/rotate` 与预取消的调用。
-/// - 判断：首次受保护调用 401 后登录一次并重试成功（attempts=2、handler 只执行一次）；
-///   403 不触发登录且 attempts=1；轮换后后续请求携带 token-2；取消调用 attempts=0 且
-///   handler 命中数不变。
-///
-/// - Means: wire a server router + auth middleware and a client `ClientPolicy` over a
-///   real TCP + smux connection; call the public resource, the protected resource, a 403
-///   with explicit `Authorization`, `/rotate` and a pre-cancelled call.
-/// - Verdict: the first protected call gets 401, logs in once and retries successfully
-///   (attempts = 2, handler runs once); 403 does not trigger login and uses attempts = 1;
-///   after rotation the next request carries token-2; the cancelled call has attempts = 0
-///   and does not change the handler hit count.
-#[test]
-fn policy_e2e_auth_retry_and_rotation_() {
-    run_isolated_(auth_retry_and_rotation_scenario_);
-}
-
-/// 测试真实连接下的 401/403 挑战短路、pending `Set-Cookie` 合并与显式 Authorization 优先级。
-/// Test 401/403 challenge short-circuiting, pending `Set-Cookie` merging and explicit
-/// Authorization precedence over a real connection.
-///
-/// - 手段：使用不带凭据管理器的 `ClientPolicy` 调用受保护资源：无凭据、非法
-///   `Authorization`、有效 `Authorization` 各一次，并检查 jar。
-/// - 判断：无凭据返回 401 MissingToken 且挑战字段与元数据一致、handler 未执行；401 响应
-///   的 pending `Set-Cookie` 写入 jar；非法凭据返回 InvalidToken；有效 `Authorization`
-///   放行且凭据来源为 `Authorization`。
-///
-/// - Means: call the protected resource with a credential-manager-free `ClientPolicy`
-///   three times (no credential, invalid `Authorization`, valid `Authorization`) and
-///   inspect the jar.
-/// - Verdict: missing credentials yield 401 MissingToken with metadata fields and no
-///   handler run; the pending `Set-Cookie` on the 401 response reaches the jar; invalid
-///   credentials yield InvalidToken; valid `Authorization` passes with source
-///   `Authorization`.
-#[test]
-fn policy_e2e_challenges_and_pending_headers_() {
-    run_isolated_(challenges_and_pending_headers_scenario_);
-}
-
-/// 测试真实连接下同一认证域的并发请求只触发一次登录（singleflight）。
-/// Test that concurrent requests in the same auth domain trigger only one login
-/// (singleflight) over a real connection.
-///
-/// - 手段：同一 `ClientPolicy` 并发发起三个无凭据的受保护 unary 调用。
-/// - 判断：三个调用最终都成功；登录 handler 只命中一次；受保护 handler 命中三次。
-///
-/// - Means: run three credential-free protected unary calls concurrently on one
-///   `ClientPolicy`.
-/// - Verdict: all three succeed; the login handler runs once; the protected handler runs
-///   three times.
-#[test]
-fn policy_e2e_singleflight_() {
-    run_isolated_(singleflight_scenario_);
-}
-
-/// 测试真实连接下认证重试预算耗尽后返回最后一次 401，而不是无限循环。
-/// Test that exhausting the auth retry budget returns the last 401 instead of looping
-/// over a real connection.
-///
-/// - 手段：使用对所有凭据都返回 `Invalid` 的验证器，发送一次无凭据的可重放受保护
-///   unary 调用。
-/// - 判断：登录只发生一次；共尝试两次；handler 从未执行；最终挑战为 InvalidToken 且
-///   结果是 401。
-///
-/// - Means: use a verifier that rejects every credential and send one credential-free
-///   replayable protected unary call.
-/// - Verdict: login happens once; there are two attempts; the handler never runs; the
-///   final challenge is InvalidToken and the result is 401.
-#[test]
-fn policy_e2e_budget_() {
-    run_isolated_(budget_scenario_);
-}
-
-/// 测试真实连接下服务端请求入口与客户端 cookie 目标使用同一份 canonical path。
-/// Test that the server request entry and the client cookie target use the same canonical
-/// path over a real connection.
-///
-/// - 手段：用包含 dot-segment、重复斜杠与尾斜杠的 `/a/../public//` 发起公共调用，并同时
-///   构造客户端 cookie 目标。
-/// - 判断：调用成功；handler 看到的 location 与 cookie target 的 path 都是 `/public/`。
-///
-/// - Means: call the public endpoint with `/a/../public//` (dot segment, repeated slash and
-///   trailing slash) and also build a client cookie target for the same input.
-/// - Verdict: the call succeeds; the handler sees `/public/` and the cookie target path is
-///   also `/public/`.
-#[test]
-fn policy_e2e_canonical_path_() {
-    run_isolated_(canonical_path_scenario_);
 }

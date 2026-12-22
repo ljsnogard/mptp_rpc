@@ -32,7 +32,6 @@ mod client_error_;
 mod clock_;
 mod pluggable_;
 pub mod plugins;
-pub mod policy;
 
 pub use client_error_::MptpClientError;
 pub use clock_::{MptpElapsedClock, TrMptpElapsedClock};

@@ -36,8 +36,11 @@ use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_msging::TrMptpClientBumpExt;
 use mptp_smux::{
-    ClientError, DefaultBump,
-    client::{MptpClient, MptpSession, RespBodyRead, RespSuffixRead, config::TrConfig},
+    ClientError, DefaultBump, StateError,
+    client::{
+        MptpClient, MptpSession, RequestSuffixStream, RespBodyRead, RespSuffixRead,
+        config::{ChannelRx, TrConfig},
+    },
 };
 use mptp_wire::{Headers, RequestPrefix, ResponsePrefix, cookies::CookieRequestTarget};
 
@@ -134,12 +137,14 @@ where
 
     type Err = MptpClientError<B>;
 
-    type Roundtrip<'f, R> = PluggableRoundtrip<'f, C, P, B>
+    type Roundtrip<'f, R>
+        = PluggableRoundtrip<'f, C, P, B>
     where
         R: 'f + TrRequestPrefix,
         Self: 'f;
 
-    type RequestAsync<'f, R> = PluggableRequestAsync<'f, 'f, C, P, B>
+    type RequestAsync<'f, R>
+        = PluggableRequestAsync<'f, 'f, C, P, B>
     where
         R: 'f + TrRequestPrefix,
         Self: 'f;
@@ -348,13 +353,89 @@ where
     B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
     P: 'a + TrMptpPluginsManager,
 {
-    type CloseReqAsync<'f> = PluggableCloseReqAsync<'a, 'f, 'f, C, P, B>
+    type CloseReqAsync<'f>
+        = PluggableCloseReqAsync<'a, 'f, 'f, C, P, B>
     where
         Self: 'f;
 
     fn close_req_async<'f>(&'f mut self) -> Self::CloseReqAsync<'f> {
         PluggableCloseReqAsync::<'a, 'f, 'f, C, P, B>::new(self)
     }
+}
+
+impl<'a, C, P, B> PluggableRoundtrip<'a, C, P, B>
+where
+    C: 'a + TrConfig<B>,
+    B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'a + TrMptpPluginsManager,
+{
+    /// 在收到 `200` 回复前缀后，交出拥有所有权的回复后缀读端。
+    ///
+    /// 这是 RPC typed Pull 所需的持有型适配：插件会话在等待回复前缀期间已经完成
+    /// cookie / 凭据观察与必要的 401 重试；拿到成功前缀后，后缀流不再允许自动重放，
+    /// 因此可以把底层 `MptpSession` 的接收半边交给上层直接读取。调用者必须已经通过
+    /// [`TrRoundtripSession::recv_resp_prefix_async`] 收到并检查回复前缀。
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // 在 typed Pull 的 RPC 层中：先由插件会话收到 200 前缀，再拥有 suffix reader。
+    /// let reader = session.into_resp_suffix_async().await?;
+    /// ```
+    pub fn into_resp_suffix_async(
+        self,
+    ) -> impl TrMayCancel<'a, MayCancelOutput = Result<ChannelRx<C>, ClientError>> + 'a
+    where
+        C: 'a,
+    {
+        PluggableIntoRespSuffixAsync::new(self)
+    }
+
+    /// 在请求前缀已发出、尚未开始后缀时，交出拥有所有权的请求后缀写端。
+    ///
+    /// 这是 RPC typed Push 所需的持有型适配。调用后插件会话的所有权被移交，后续不再
+    /// 经过插件重试路径；对 Push 来说后缀一经开始本来就不允许重放。
+    ///
+    /// # Errors
+    ///
+    /// 当前没有活动的底层会话，或底层会话不在可开始后缀的状态时返回 [`ClientError`]。
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // 在 typed Push 的 RPC 层中：请求前缀发出后拥有 suffix 写端。
+    /// let stream = session.into_request_suffix_stream()?;
+    /// ```
+    pub fn into_request_suffix_stream(
+        self,
+    ) -> Result<RequestSuffixStream<C, RequestPrefix<B>, B>, ClientError> {
+        let inner = self
+            .inner_
+            .ok_or(ClientError::State(StateError::ChannelTaken))?;
+        RequestSuffixStream::new(inner)
+    }
+}
+
+/// 插件会话交出回复后缀读端的 step 函数（持有型，支持取消）。
+#[allow(clippy::needless_lifetimes)]
+#[gen_may_cancel_future(PluggableIntoRespSuffix, pub, new(pub(crate)))]
+async fn pluggable_into_resp_suffix_async_<'a, C, P, B, K>(
+    session: PluggableRoundtrip<'a, C, P, B>,
+    cancel: K,
+) -> Result<ChannelRx<C>, ClientError>
+where
+    C: 'a + TrConfig<B>,
+    B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
+    P: 'a + TrMptpPluginsManager,
+    K: TrCancellationToken,
+{
+    let inner = session
+        .inner_
+        .ok_or(ClientError::State(StateError::ChannelTaken))?;
+    inner
+        .into_resp_suffix_async()
+        .may_cancel_with(cancel.child_token())
+        .await
 }
 
 /// 一次请求的不可变快照。
@@ -951,10 +1032,7 @@ where
     if cancel.is_cancelled() {
         return Result::Err(MptpClientError::Cancelled);
     }
-    let inner = session
-        .inner_
-        .as_mut()
-        .ok_or(MptpClientError::Cancelled)?;
+    let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
     inner
         .close_req_async()
         .may_cancel_with(cancel.child_token())
@@ -1170,8 +1248,8 @@ mod tests_ {
     use crate::{
         plugins::{
             MptpAuthAttemptPolicy, MptpCookieTargetSpec, MptpOutcomeClass, MptpPluginError,
-            MptpPlugins, MptpTokenCredentialsPlugin, TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin,
-            TrMptpCredentialProvider, TrMptpCredentialsPlugin,
+            MptpPlugins, MptpTokenCredentialsPlugin, TrMptpAttemptPolicyPlugin,
+            TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpCredentialsPlugin,
         },
         x_deps::{abs_mm, mm_ptr},
     };

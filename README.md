@@ -129,7 +129,7 @@ RPC 层的 `Body_Type`、`Data_Type_Id` 与 `Accept` 是建立在上述线格式
   - `PluggableMptpClient` 实现标准 `TrMptpClient`；
   - `TrMptpPluginsManager` 通过 GAT 组合 cookie、credential、attempt policy；
   - 自动 `Cookie` / `Set-Cookie` 处理、401 挑战观察、有限认证重试与 singleflight；
-  - 当前仍保留 `policy.rs` 中的旧策略核心供 #12 迁移 `ClientPolicy`。
+  - 旧 `policy.rs` 策略核心已在 #12 移除，RPC typed 入口直接复用插件客户端生命周期。
 - `mptp_serving`：会话之上的服务端框架：
   - `Endpoint`、`EndpointMetadata`、`TrEndpointHandler`、`TrEndpointHandlerBumpExt`、`MptpContext`；
   - `TrMiddleware` / `Pipeline`、`RequestCancel`、`RouteParams`；
@@ -162,11 +162,11 @@ MPTP 定义了 7 种资源访问方法（定义在 `abs_mptp/src/spec/access_met
   - `open_pull_async` / `open_push_async` 与类型头 `Body_Type` / `Data_Type_Id` / `Accept`；
   - `TypedJustFlux` / `TypedSlotFlux`、`Just` / `Slot` 一次性守卫；
   - denco MessagePack body 编码与类型 ID 校验；
-  - `ClientProxy` 目前仍持有低层 `MptpClient`，`ClientPolicy` 策略层也仍在；#12 负责将
-    RPC typed 入口迁移到 `mptp_client` 插件客户端并移除旧策略面。
+  - `ClientProxy<'a, C, P, I>` 持有 `&PluggableMptpClient<C, P>`；typed Pull / Push 通过
+    `PluggableRoundtrip` 的流式出口复用插件生命周期，旧 `ClientPolicy` 已移除。
 - `abs_rpc_serv`：RPC 服务端侧的抽象配置契约，供宏生成代码与核心实现共同依赖，不绑运行时。
-- `rpc_svc_macro`：`#[rpc]` 属性宏，把服务端点展开为 `mptp_serving` 的 endpoint/router 登记；
-  当前源码在 `crates/rpc_svc_macro/`，但尚未列入 workspace members。
+- `rpc_svc_macro`：`#[rpc]` 属性宏，把 Call service / controller / 自由函数展开为
+  `mptp_serving` 的 endpoint/router 登记与客户端代理；已列入 workspace members。
 
 流式语义的关键是：传输层的 suffix 只是裸字节；`rpc_core_v1::stream` 在其上补充对象边界、
 denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-only。
@@ -183,11 +183,11 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 | `mptp_wire` | 具体线上格式：前缀/头表编解码、限长体/分块体、Cookie/Auth wire、canonical path、`InMemCookiesJar` | 不依赖 smux/dock/ring；供 `mptp_smux` 与未来 transport 复用 |
 | `mptp_msging` | 传输无关的公共请求层：方法糖、`RequestBuilder`、通用 `Response`、请求体/后缀发送适配 | 当前 `MptpClient` / `PluggableMptpClient` 实现 `TrMptpClientBumpExt`；依赖 `abs_mptp` + `mptp_wire` + bump/cancel，不依赖 `mptp_smux` |
 | `mptp_smux` | smux_v1 传输绑定与会话驱动：`MptpClient` / `MptpSession`、`MptpServlet` / `ServingSession`、共享 `SessionCore`、低层 `RequestBuilder` / `Response` | 实现标准客户端/会话与 close 子 trait；保留 `.dock()` / prepare / ring 路径 |
-| `mptp_client` | 插件化高层客户端：`PluggableMptpClient`、cookie / credential / attempt-policy 插件、认证恢复、捕获重放 | 实现 `TrMptpClient` + `TrMptpClientBumpExt`；`policy.rs` 旧策略核心保留给 #12 |
+| `mptp_client` | 插件化高层客户端：`PluggableMptpClient`、cookie / credential / attempt-policy 插件、认证恢复、捕获重放 | 实现 `TrMptpClient` + `TrMptpClientBumpExt`；旧 `policy.rs` 已移除 |
 | `mptp_serving` | 服务端端点、元数据、中间件、分层 router、认证中间件与 `MptpContext` | `RadixRouter` 实现 `TrServeHandler` 并交给 `MptpServlet`；不重做会话驱动 |
 | `abs_rpc_serv` | RPC 服务端抽象配置契约（`TrServingConfig` / `TrServingAllocConfig`） | 不反向依赖 `rpc_core_v1` 或运行时 |
-| `rpc_core_v1` | RPC 类型层：`RpcError`、typed unary、`ClientProxy`、typed Pull/Push、codec、stream、类型头 | 目前仍有 `ClientPolicy` 旧路径；#12 负责迁移 |
-| `rpc_svc_macro` | `#[rpc]` 属性宏（controller / 自由函数 / 流式端点等展开） | 源码存在，当前未列入 workspace members |
+| `rpc_core_v1` | RPC 类型层：`RpcError`、typed unary、`ClientProxy`、typed Pull/Push、codec、stream、类型头 | `ClientProxy` 与 typed 流走 `PluggableMptpClient`；旧 `ClientPolicy` 已移除 |
+| `rpc_svc_macro` | `#[rpc]` 属性宏（Call service / controller / 自由函数 / Pull 流式端点等展开） | 已列入 workspace members；生成当前 `RadixRouter<C,B>` / `Shared` / 插件客户端代理形状 |
 | `abs_smux`（外部） | 多流 connection/channel、dock、ring、半关闭等传输抽象 | 由 `smux_v1` 仓库提供；不在本仓库实现 |
 
 ### 4.2 关键概念到代码
@@ -209,11 +209,11 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 | 插件客户端会话/错误 | `crates/mptp_client/src/{pluggable_,capture_,client_error_,clock_}.rs` | `PluggableMptpClient` / `PluggableRoundtrip`、捕获重放、错误边界、elapsed clock |
 | 服务端会话 / servlet | `crates/mptp_smux/src/serving/{servlet_,handler_,session_}.rs`、`config.rs` | `MptpServlet`、`TrServeHandler`、`ServingSession`、`ResponseBuilder`、`SuffixStream` |
 | 服务端路由/中间件/认证 | `crates/mptp_serving/src/{endpoint_,metadata_,middleware_,router_,context_,route_params_,auth}.rs` | `Endpoint`、`Pipeline`、`RadixRouter`、`MptpContext`、`RequireAuth` |
-| RPC typed unary / ClientProxy | `crates/rpc_core_v1/src/client/{proxy_,typed_,policy}.rs`、`messaging/` | `ClientProxy`、`TrRpcClientExt`、`open_pull_async` / `open_push_async`、`ClientPolicy` 旧路径 |
+| RPC typed unary / ClientProxy | `crates/rpc_core_v1/src/client/{proxy_,typed_}.rs`、`messaging/` | `ClientProxy`、`TrRpcClientExt`、`open_pull_async` / `open_push_async`（插件客户端生命周期） |
 | RPC body codec / 类型头 / stream | `crates/rpc_core_v1/src/codec_.rs`、`serving/`、`stream/` | denco body 编解码、`Body_Type` / `Data_Type_Id` / `Accept`、`TypedJustFlux` / `TypedSlotFlux` |
 | RPC 服务端配置契约 | `crates/abs_rpc_serv/src/config.rs` | `TrServingConfig` / `TrServingAllocConfig` |
-| `#[rpc]` 宏 | `crates/rpc_svc_macro/src/{lib,analyze_,expand_,model_}.rs` | 生成 `mptp_serving` handler/登记代码；当前未在 workspace members 中 |
-| 真实连接端到端测试 | `crates/rpc_core_v1/tests/policy_e2e.rs` | tokio TCP + smux 夹具：ClientPolicy、原始插件客户端、通用方法糖 |
+| `#[rpc]` 宏 | `crates/rpc_svc_macro/src/{lib,analyze_,expand_,model_}.rs` | 生成 `mptp_serving` controller / service / 自由函数 handler 与客户端代理 |
+| 真实连接端到端测试 | `crates/rpc_core_v1/tests/policy_e2e.rs` | tokio TCP + smux 夹具：插件客户端标准路径与通用方法糖；`mptp_im_demo` E2E 覆盖宏 Call + Macro Pull + PEBB |
 | 类型化流与 prelude 测试 | `crates/rpc_core_v1/tests/typed_flux.rs`、`preludes.rs` | typed Pull/Push 与 prelude 导出 |
 | 服务端示例 | `crates/mptp_serving/examples/im_session.rs`、`crates/rpc_core_v1/examples/im_session.rs` | 端点/中间件/typed 流与 RPC 示例 |
 
@@ -228,10 +228,11 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
     `.dock()` / prepare / ring 入口；
   - 高层 `mptp_client::PluggableMptpClient` 走标准 `TrMptpClient` 与插件系统，接入
     `TrMptpClientBumpExt` 的通用方法糖。
-- **`rpc_core_v1::ClientPolicy` 尚未迁移**：当前 RPC typed 调用仍有策略层路径；#12 负责
-  将其迁移到 `mptp_client` 的插件客户端，并移除旧策略面。
-- **`rpc_svc_macro` 当前未纳入 workspace**：`Cargo.toml` 的 members 中该行仍被注释；
-  `cargo test --workspace` 不覆盖它。需要启用或拆分宏/核心依赖后再纳入默认验证。
+- **#12 已落地**：`rpc_core_v1::ClientPolicy` 与 `mptp_client::policy_` 旧策略面已移除；
+  `ClientProxy<'a, C, P, I>` 与 typed Pull / Push 直接使用 `PluggableMptpClient<C, P>`。
+- **`rpc_svc_macro` 已纳入 workspace**：`cargo test --workspace` 现在覆盖宏的生成形状与
+  doctest；`rpc_svc_macro/tests/phase1_macro.rs` 覆盖 Call service / impl_of、controller
+  Call / Pull、自由函数与插件客户端代理的编译形状。
 - **没有独立 transport 实现**：当前仓库只提供 `mptp_smux` 绑定；真实连接测试在 tokio TCP
   上装配 `smux_core`，不声称实现了 TCP / QUIC / iroh 传输。
 
