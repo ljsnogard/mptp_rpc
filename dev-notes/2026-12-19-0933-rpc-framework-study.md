@@ -1,8 +1,9 @@
 # RPC 框架可行性研究计划总纲（DESIGN_BLUEPRINT + ASP.NET Core 对照）
 
-> 状态：**草案 v0.7（2026-12-19，步骤 1 收口、步骤 2 产出完成待评审、步骤 3 未开始，未定稿）**。本文用于共同讨论、修正和跨会话执行，
-> 不构成最终设计结论。**本研究本身不创建 GitHub issue**；只有形成与 `mptp_rpc`
-> 直接相关的设计决定时，才发布到 GitHub issue。dev-notes 保留计划、草稿讨论与结论摘要
+> 状态：**草案 v0.8（2026-12-22，步骤 2 完成、步骤 3 基线校准完成、T3.1 未开始，未定稿）**。本文用于共同讨论、修正和跨会话执行，
+> 不构成最终设计结论。**步骤 3 的路线/对比结论按用户 2026-12-22 决定先登记到跟踪
+> issue [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)**；本阶段不擅自创建实现
+> issue。dev-notes 保留计划、草稿讨论与结论摘要
 > （规则见 [`README.md`](README.md)）。
 >
 > v0.2 修订：明确“同步/异步交流”是 MPTP 协议交互模型的术语（与 `async`/`await` 无关）；
@@ -38,9 +39,18 @@
 > [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；
 > 步骤 3 未开始。
 >
+> v0.8 修订（2026-12-22）：完成 #15 后基线校准
+> （[`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)）；
+> 用户确认先以通用框架完整性为主，先跑通 RPC 功能，再规划 RPC + 中间件；允许 spike；
+> 步骤 3 对比结论先登记到跟踪 issue
+> [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)。此前“研究不创建 issue”的
+> 表述对步骤 3 由 #16 取代；实现 issue 仍需用户确认。
+>
 > 基线：`mptp_rpc` 当前 HEAD 与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
 > 相关开放 issue：[#12](https://github.com/ljsnogard/mptp_rpc/issues/12)、
-> [#14](https://github.com/ljsnogard/mptp_rpc/issues/14)。执行前需重新核对 HEAD 与 issue 状态。
+> [#14](https://github.com/ljsnogard/mptp_rpc/issues/14)、
+> [#15](https://github.com/ljsnogard/mptp_rpc/issues/15)；步骤 3 跟踪：
+> [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)。执行前需重新核对 HEAD 与 issue 状态。
 
 ## 0. 一句话目标
 
@@ -214,7 +224,7 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 | 步骤 | 子计划文档 | 核心问题 | 主要产出 | 完成门槛 |
 | --- | --- | --- | --- | --- |
-| 1 | [`2026-12-19-0934-rpc-framework-requirements-plan.md`](2026-12-19-0934-rpc-framework-requirements-plan.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)，T1.3 `R-*` 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，T1.4 能力清单见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md) | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
+| 1 | [`2026-12-19-0934-rpc-framework-requirements-plan.md`](archived/2026-12-19-0934-rpc-framework-requirements-plan.md) | 从 `DESIGN_BLUEPRINT` 和目标应用推导框架必须面对哪些需求？ | 需求总结文档（`R-*` 清单、MPTP 语义映射、框架能力清单、开放问题）；T1.1/T1.2 见 [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)，T1.3 `R-*` 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，T1.4 能力清单见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](archived/2026-12-19-1516-rpc-framework-open-questions.md) | 每条需求可追溯；同步与异步交流均覆盖；七种方法均有落点；供步骤 2/3 直接使用 |
 | 2 | [`rpc-framework-aspnetcore-plan-20261219-0935.md`](archived/rpc-framework-aspnetcore-plan-20261219-0935.md) | ASP.NET Core 如何实现这些需求？用了哪些组件、如何协作？ | 可运行的 C# ASP.NET Core 聊天室参考应用（SignalR 与 SSE 两套实时通道）+ 浏览器验证页面/测试 + 组件协作说明 + 源码原理抽象 | 关键场景可运行/可验证；需求 ID 到组件与代码的映射完整；关键源码原理已抽象 |
 | 3 | [`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md) | MPTP 当前基础设施缺什么？是否足以支撑框架？ | 需求/组件/能力对比矩阵、缺口清单 `G-*`、分层结论与工作包建议 | 对“是否足以”给出明确结论；每个缺口有代码/文档证据；不包含未经确认的实现 |
 
@@ -234,9 +244,9 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 - `rpc_svc_macro` 留到完整的参考结论出来之后再处理；研究阶段不修改它，也不以它当前的
   实现作为设计或评估基线（它几乎要重写，除与 `DESIGN_BLUEPRINT` 的部分形状联系外，
   现有实现参考价值有限）。
-- 本研究不创建 GitHub issue；只有形成与 `mptp_rpc` 直接相关的设计决定时，才发布到
-  issue。步骤 3 得到的缺口若要实施，先经用户确认是否需要 issue 以及是否进入实现；
-  本轮研究不以“已经实现缺口”为完成条件。
+- 步骤 3 的路线/对比结论先登记到跟踪 issue #16（本阶段不擅自创建实现 issue）；缺口若要
+  实施，先经用户确认是否需要 issue 以及是否进入实现；本轮研究不以“已经实现缺口”为
+  完成条件。
 
 ## 4. 跨会话执行约定
 
@@ -245,7 +255,8 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 1. 阅读 [`dev-notes/README.md`](README.md) 的 issue 索引、本总纲、当前要执行的子计划；
    同时阅读当前步骤的 `R-*`/`C-*` 主产物、评审与交接记录；
 2. 核对 `git status` 与当前 HEAD，确认没有未提交变更（或先由用户决定如何处理）；
-3. 检查与当前工作相关的既有 issue（至少 #12、#14）；本研究本身不新建 issue；
+3. 检查与当前工作相关的既有 issue（至少 #12、#14、#15；步骤 3 跟踪 #16）；本阶段不
+   擅自新建实现 issue；
 4. 在子计划的“执行记录”中写下基线 commit、日期、本次目标；不要在其他会话的产出上做
    未经协调的重写。
 
@@ -265,8 +276,8 @@ Rust / C# 代码是否使用 `async`/`await` 无关，也不指客户端采用�
 
 ### 4.3 文档与决策的边界
 
-- **计划与讨论**写入 dev-notes；**本研究不创建 GitHub issue**；只有形成与 `mptp_rpc`
-  直接相关的设计决定时，才在 GitHub issue 发布并在 dev-notes 回填链接与摘要；
+- **计划与讨论**写入 dev-notes；步骤 3 的路线/对比结论按用户决定先登记到跟踪 issue
+  #16；实现 issue 须用户确认后发布，并在 dev-notes 回填链接与摘要；
 - 涉及 Rust 公开 API、接口或约定的增删改，实施前必须获得明确同意（遵循工作区
   `AGENTS.md`）；本轮研究阶段原则上不改 Rust 框架实现；
 - ASP.NET Core 参考应用只是**参考实现**，不要求复制其框架结构，也不应把 ASP.NET Core
@@ -349,7 +360,7 @@ issue、不设时间盒）不再重复提问：
   Cookie 与 AuthToken 的协议草案。
 - [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)：
   前序独立评审（已归档）；
-- [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)、
+- [`2026-12-19-1654-rpc-framework-study-review.md`](archived/2026-12-19-1654-rpc-framework-study-review.md)、
   [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)：
   最新再评审与设计愿景/价值评估；
 
@@ -357,10 +368,10 @@ issue、不设时间盒）不再重复提问：
 
 | 项目 | 状态 |
 | --- | --- |
-| 总纲 | 草案 v0.7，步骤 2 产出完成待评审 |
-| 步骤 1 需求总结 | T1.1–T1.5 已完成并收口。R-* 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，C-* 见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)，可选附录见 [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) |
+| 总纲 | 草案 v0.8，步骤 2 完成、步骤 3 基线校准完成待 T3.1 |
+| 步骤 1 需求总结 | T1.1–T1.5 已完成并收口。R-* 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，C-* 见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](archived/2026-12-19-1516-rpc-framework-open-questions.md)，可选附录见 [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) |
 | 步骤 2 ASP.NET Core 参考应用 | T2.1–T2.8 产出完成，待用户评审：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、2026-12-19 按用户反馈重写的面向 Rust 代码拆解 [`2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md`](2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md)；历史组件协作/代码解析 [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、历史源码原理 [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；29/29 真实端口测试与一次浏览器冒烟 |
-| 步骤 3 对比与缺口结论 | 未开始；子计划已建 |
+| 步骤 3 对比与缺口结论 | 2026-12-22 完成 #15 后基线校准；T3.1 未开始；跟踪 issue #16 |
 
 ### 8.1 本轮收口修订记录
 
@@ -372,3 +383,4 @@ issue、不设时间盒）不再重复提问：
 | 2026-12-19 | `2f55630` | 引入再评审报告与设计愿景/价值评估 | 再评审判定步骤 1 达到收口标准 |
 | 2026-12-19 | `2f55630` | 修复轻量同步；T1.5 增补 O-10–O-13、实施条件与愿景用例判断 | 本次收口修订 |
 | 2026-12-19 | `1d63402` | 步骤 2 T2.1–T2.8：参考应用、29 测试、浏览器冒烟、组件协作/源码原理/R-C 覆盖文档 | 步骤 2 产出完成，待评审 |
+| 2026-12-22 | `222addd` | #15 后基线校准；纳入 PEBB 广播候选；登记步骤 3 优先级/跟踪 issue #16 | 校准完成，T3.1 未开始 |

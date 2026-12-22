@@ -97,6 +97,10 @@
   `App<T>` / `Conn<T>` / `AuthIdentity` 提取由端到端测试覆盖。
   后续 `rpc_core_v1` / `rpc_svc_macro` 的使用约束与 O-10 待决策见 issue；`rpc_svc_macro`
   因需要重写，不在本次迁移范围。
+- [#16 步骤 3 路线：优先跑通 RPC 功能，再跑通 RPC + 中间件（基线校准与 PEBB 考虑）](https://github.com/ljsnogard/mptp_rpc/issues/16)：
+  OPEN（2026-12-22，步骤 3 跟踪 issue）。用户确认先以通用框架完整性为主、先跑通 RPC，
+  再跑通 RPC + 中间件；允许 spike；对比结论先回填本 issue。基线校准见
+  [`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)。
 
 ---
 
@@ -105,16 +109,19 @@
 - **RPC 框架可行性研究计划（草案，2026-12-19）**：
   [`2026-12-19-0933-rpc-framework-study.md`](2026-12-19-0933-rpc-framework-study.md)
   为总纲；子计划分别为
-  [`2026-12-19-0934-rpc-framework-requirements-plan.md`](2026-12-19-0934-rpc-framework-requirements-plan.md)（需求总结）、
+  [`2026-12-19-0934-rpc-framework-requirements-plan.md`](archived/2026-12-19-0934-rpc-framework-requirements-plan.md)（需求总结）、
   [`rpc-framework-aspnetcore-plan-20261219-0935.md`](archived/rpc-framework-aspnetcore-plan-20261219-0935.md)（ASP.NET Core 参考应用）、
   [`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md)（对比与缺口结论）。
   目标是评估现有 `mptp_msging` / `mptp_serving` 基础设施是否足以支撑基于 Rust 的 MPTP RPC
   框架；当前均为未定稿计划，待讨论修正后按步骤执行。已明确：参考应用采用浏览器客户端
   与 ASP.NET Core 服务端，实时部分同时实现 SignalR 与 SSE，认证只用 Cookie，参考应用
-  入库到 `external/`，研究不创建 issue、不设时间盒，每一步按评审意见迭代并小批量提交。
+  入库到 `external/`，步骤 3 的路线/对比结论按用户 2026-12-22 决定先登记到跟踪 issue
+  （当前 #16），实现 issue 仍需用户确认；不设时间盒，每一步按评审意见迭代并小批量提交。
   **当前状态：步骤 1 已按再评审收口；步骤 2 的参考应用与 T2.1–T2.8 产出已完成，
   2026-12-19 按用户反馈重写了直接面向 Rust 实现的代码拆解文档（旧组件/源码文档保留为
-  历史参考），步骤 3 未开始。**
+  历史参考）；2026-12-22 完成 #15 后基线校准并建立步骤 3 跟踪 issue #16，T3.1 尚未开始。**
+  2026-12-22 的 #15 后基线校准（含 PEBB 广播候选与步骤 3 优先级）见
+  [`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)。
   步骤 1 产出：
   [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)
   （T1.1/T1.2 需求与场景）、
@@ -122,7 +129,7 @@
   （T1.3 `R-*`）、
   [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)
   （T1.4 `C-*`）、
-  [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)
+  [`2026-12-19-1516-rpc-framework-open-questions.md`](archived/2026-12-19-1516-rpc-framework-open-questions.md)
   （T1.5 已确认的步骤 2 工作默认）。
   需求重复模式与组件组合的独立建模报告见
   [`2026-12-19-1215-rpc-framework-pattern-model.md`](2026-12-19-1215-rpc-framework-pattern-model.md)；
@@ -131,7 +138,7 @@
   不进入核心/P0。前序独立评审（已归档）见
   [`archived/rpc-framework-study-review-20261219-1431.md`](archived/rpc-framework-study-review-20261219-1431.md)；
   最新再评审见
-  [`2026-12-19-1654-rpc-framework-study-review.md`](2026-12-19-1654-rpc-framework-study-review.md)，
+  [`2026-12-19-1654-rpc-framework-study-review.md`](archived/2026-12-19-1654-rpc-framework-study-review.md)，
   配套愿景与价值评估见
   [`2026-12-19-1654-rpc-framework-vision-and-value.md`](2026-12-19-1654-rpc-framework-vision-and-value.md)；
   步骤 1 交接提示词（已归档）见
@@ -146,7 +153,7 @@
   历史源码阅读与原理抽象
   [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)、
   开工阅读摘要与探针清单
-  [`2026-12-19-1815-rpc-framework-aspnetcore-startup.md`](2026-12-19-1815-rpc-framework-aspnetcore-startup.md)。
+  [`2026-12-19-1815-rpc-framework-aspnetcore-startup.md`](archived/2026-12-19-1815-rpc-framework-aspnetcore-startup.md)。
   下一会话评审/后续交接见
   [`2026-12-19-1900-rpc-framework-next-session.md`](2026-12-19-1900-rpc-framework-next-session.md)。
 - [`docs/mptp-request-to-cookie.md`](../docs/mptp-request-to-cookie.md)：
