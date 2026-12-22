@@ -1,5 +1,9 @@
 # 下一会话交接提示词：重写面向 Rust 实现的 ASP.NET Core 代码拆解文档
 
+> 状态补充（2026-12-23）：本提示词已由
+> [`2026-12-23-0115-rpc-framework-next-session.md`](2026-12-23-0115-rpc-framework-next-session.md)
+> 取代，保留作历史参考。
+>
 > 状态：**步骤 2 文档重写交接（2026-12-19）**。本提示词取代同名文件的旧内容
 > （旧内容是步骤 2 产出评审清单，已不再适用）。
 >
@@ -39,7 +43,7 @@ ASP.NET Core 自身实现细节、组件百科、API 用法或本轮工作过程
    语义分层与阶段边界；
 3. [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)（`R-*`）、
    [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)（`C-*`）、
-   [`2026-12-19-1516-rpc-framework-open-questions.md`](2026-12-19-1516-rpc-framework-open-questions.md)（T1.5，
+   [`2026-12-19-1516-rpc-framework-open-questions.md`](archived/2026-12-19-1516-rpc-framework-open-questions.md)（T1.5，
    重点 Q-01–Q-08 工作默认与 O-10–O-13）；
 4. [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)：协议端/服务端/客户端三方分工、`Call`/controller/
    手写 handler 的目标形状、router 与元数据契约、能力边界；
