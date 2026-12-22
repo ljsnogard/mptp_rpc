@@ -213,7 +213,7 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 | RPC body codec / 类型头 / stream | `crates/rpc_core_v1/src/codec_.rs`、`serving/`、`stream/` | denco body 编解码、`Body_Type` / `Data_Type_Id` / `Accept`、`TypedJustFlux` / `TypedSlotFlux` |
 | RPC 服务端配置契约 | `crates/abs_rpc_serv/src/config.rs` | `TrServingConfig` / `TrServingAllocConfig` |
 | `#[rpc]` 宏 | `crates/rpc_svc_macro/src/{lib,analyze_,expand_,model_}.rs` | 生成 `mptp_serving` controller / service / 自由函数 handler 与客户端代理 |
-| 真实连接端到端测试 | `crates/rpc_core_v1/tests/policy_e2e.rs` | tokio TCP + smux 夹具：插件客户端标准路径与通用方法糖；`mptp_im_demo` E2E 覆盖宏 Call + Macro Pull + PEBB |
+| 真实连接端到端测试 | `crates/rpc_core_v1/tests/policy_e2e.rs` | tokio TCP + smux 夹具：插件客户端标准路径、typed Push 与通用方法糖；`mptp_im_demo` E2E 覆盖宏 Call + 宏 Pull + PEBB |
 | 类型化流与 prelude 测试 | `crates/rpc_core_v1/tests/typed_flux.rs`、`preludes.rs` | typed Pull/Push 与 prelude 导出 |
 | 服务端示例 | `crates/mptp_serving/examples/im_session.rs`、`crates/rpc_core_v1/examples/im_session.rs` | 端点/中间件/typed 流与 RPC 示例 |
 

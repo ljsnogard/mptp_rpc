@@ -45,8 +45,9 @@
   `Pull /im/v1/rooms/general/events` controller（typed response + `RoomEvent`）、PEBB
   广播、两个客户端与优雅关闭。`rpc_svc_macro/tests/phase1_macro.rs` 额外覆盖
   Call service / `impl_of`、controller Call/View/Post/Head/Drop/Pull、自由函数与插件客户端
-  代理的编译形状。`rpc_core_v1/tests/policy_e2e.rs` 覆盖插件客户端标准路径与取消/预算。
-  当前 demo 主路径不使用 typed Push；服务端保留手写低层 Push 端点。
+  代理的编译形状。`rpc_core_v1/tests/policy_e2e.rs` 覆盖插件客户端标准路径、取消/预算，
+  以及 `open_push_async` + 服务端 suffix 读取的真实连接 typed Push（`policy_e2e_typed_push_stream_`）。
+  demo 主路径使用 Call；服务端保留手写低层 Push 端点。
 - **验证命令**：`mptp_rpc` 侧 `cargo test -p mptp_client -p rpc_core_v1 -p rpc_svc_macro`
   通过（含 doctest）；`mptp_im_demo` 侧 `cargo test --workspace`（默认包含真实 E2E）
   通过；`cargo clippy --workspace --all-targets` 无代码告警；`client_app` 的

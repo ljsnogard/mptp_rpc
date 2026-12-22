@@ -32,6 +32,7 @@ use abs_art_facade::TrLocalScope;
 use abs_art_mock_clock::{ManualClock, ManualClockApi};
 use buffex_tokio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use cantok_rs::CancellationSource;
+use denco_macro::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
     MptpAuthAttemptPolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
@@ -59,9 +60,12 @@ use mptp_wire::{
     },
 };
 use rpc_core_v1::{
+    client::open_push_async,
     serving::{decode_body_async, write_ok_async},
+    stream::{BodyCodec, RpcDataTypeInfo, StreamError, TrDataTypeId, TypedJustFlux},
     x_deps::{
         abs_art_facade,
+        abs_async_iter::{TrAsyncIterator, TrFlux},
         abs_buff::SliceBuffRead,
         abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel},
         abs_mm::CoreAlloc,
@@ -114,6 +118,15 @@ type TestRouter = RadixRouter<TestServerCfg>;
 /// 测试 servlet。
 type TestServlet = MptpServlet<TestServerCfg, TestRouter>;
 
+/// typed Push 的流元素。
+#[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
+struct PushItem {
+    /// 文本。
+    text: String,
+}
+
+rpc_core_v1::impl_body_codec!(PushItem);
+
 /// 服务端共享的测试状态：命中次数与最近一次验证到的凭据。
 struct TestState {
     /// `/public` handler 命中次数。
@@ -137,6 +150,9 @@ struct TestState {
     /// 最近一次 `/public` handler 看到的规范路径。
     last_location_: Mutex<String>,
 
+    /// typed Push handler 收到的文本。
+    push_texts_: Mutex<Vec<String>>,
+
     /// 为真时验证器对所有凭据都返回 `Invalid`。
     reject_all_: bool,
 }
@@ -153,6 +169,7 @@ impl TestState {
                 last_token_: Mutex::new(Vec::new()),
                 last_source_: Mutex::new(Option::None),
                 last_location_: Mutex::new(String::new()),
+                push_texts_: Mutex::new(Vec::new()),
                 reject_all_: reject_all,
             },
             request_bump_(),
@@ -212,6 +229,50 @@ impl TrEndpointHandler<TestServerCfg> for FallbackHandler_ {
         async move {
             ctx.session_mut()
                 .response(Status::NotFound)
+                .no_body_async()
+                .await?;
+            Result::Ok(())
+        }
+    }
+}
+
+/// `/typed-push` handler：读取请求 suffix 中的 `PushItem`，回 200 无体。
+struct TypedPushHandler_;
+
+impl TrEndpointHandler<TestServerCfg> for TypedPushHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let texts = {
+                let view = ctx.req_suffix_async().await?;
+                let mut flux = TypedJustFlux::<_, PushItem>::new(view);
+                let mut items = flux.pull_async().await;
+                let mut texts = Vec::new();
+                loop {
+                    match items.next_async().await {
+                        Ok(just) => texts.push(just.take().text),
+                        Err(StreamError::Decode(_)) => break,
+                        Err(err) => {
+                            return Err(ServeError::Target {
+                                detail: err.to_string(),
+                            });
+                        }
+                    }
+                }
+                texts
+            };
+            *state.push_texts_.lock().expect("测试锁未中毒") = texts;
+            ctx.session_mut()
+                .response(Status::Ok)
                 .no_body_async()
                 .await?;
             Result::Ok(())
@@ -511,6 +572,12 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             .with_metadata(require_read()),
         )
         .expect("绑定 stream-push")
+        .bind_endpoint(Endpoint::new(
+            "typed-push",
+            MethodSet::PUSH,
+            Arc::new_in(TypedPushHandler_, bump.clone()),
+        ))
+        .expect("绑定 typed-push")
 }
 
 /// 在真实连接上执行一段客户端动作；服务端监听循环与之并发运行。
@@ -1198,6 +1265,43 @@ async fn raw_pluggable_cancel_acquire_scenario_() {
     .await;
 }
 
+/// typed Push：客户端通过 `open_push_async` 写两个 `PushItem`，服务端逐项读出。
+async fn typed_push_scenario_() {
+    let state = TestState::new_(false);
+    with_connection_(state, move |client, _login_client, state| async move {
+        let client = PluggableMptpClient::new(client, MptpPlugins::empty());
+        let info = RpcDataTypeInfo::new(BodyCodec::MsgPack)
+            .with_request_suffix(<PushItem as TrDataTypeId>::DATA_TYPE_ID);
+        let mut flux =
+            open_push_async::<TestClientCfg, MptpPlugins, PushItem>(&client, "/typed-push", info)
+                .may_cancel_with(NonCancellableToken::new())
+                .await
+                .expect("打开 typed Push 流");
+        let mut slots = flux.pull_async().await;
+        let first = slots.next_async().await.expect("取第一个 Push 槽");
+        first
+            .set_async(PushItem {
+                text: String::from("one"),
+            })
+            .await
+            .expect("写第一个 Push 元素");
+        let second = slots.next_async().await.expect("取第二个 Push 槽");
+        second
+            .set_async(PushItem {
+                text: String::from("two"),
+            })
+            .await
+            .expect("写第二个 Push 元素");
+        let response = slots.finish_async().await.expect("结束 Push 写流");
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(
+            state.push_texts_.lock().expect("测试锁未中毒").as_slice(),
+            ["one".to_string(), "two".to_string()]
+        );
+    })
+    .await;
+}
+
 /// 通过通用 `TrMptpClientBumpExt` 方法糖在真实连接上发送带请求体与后缀的 `Call`。
 async fn generic_request_builder_scenario_() {
     let state = TestState::new_(false);
@@ -1413,4 +1517,20 @@ fn policy_e2e_raw_pluggable_cancel_acquire_() {
 #[test]
 fn policy_e2e_generic_request_builder_() {
     run_isolated_(generic_request_builder_scenario_);
+}
+
+/// 测试真实连接下 typed Push 流：`open_push_async` 写入的两个元素被服务端完整读出。
+/// Test the typed Push stream over a real connection: two elements written through
+/// `open_push_async` are fully read by the server.
+///
+/// - 手段：在真实 TCP + smux 连接上，用 `PluggableMptpClient` 打开 `/typed-push` 的
+///   `open_push_async` 流，写入两个 `PushItem` 并 `finish_async`。
+/// - 判断：回复状态为 200；服务端 handler 记录的文本依次为 `one`、`two`。
+///
+/// - Means: over a real TCP + smux connection, open a `/typed-push` stream via
+///   `open_push_async`, write two `PushItem`s and `finish_async`.
+/// - Verdict: the response status is 200 and the server handler recorded `one`, `two`.
+#[test]
+fn policy_e2e_typed_push_stream_() {
+    run_isolated_(typed_push_scenario_);
 }
