@@ -19,6 +19,12 @@
 > 旧版步骤 2 主文档与源码文档保留作历史参考；方向与本文不同：
 > [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、
 > [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)。
+>
+> **2026-12-22 基线校准**：当前 `mptp_rpc` HEAD `222addd` 已合入 `#15`（OPEN，待验收）。
+> 正文 §2.3、§2.6、§2.7、§3.3、§3.4、§4 中关于 `S`/`R` 泛型、身份未写入等“现状”是
+> `a8f7fb3` 的历史快照；当前事实、PEBB 广播候选与步骤 3 优先级见
+> [基线校准](2026-12-22-1308-rpc-framework-baseline-calibration.md)；路线跟踪 issue
+> [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)。
 
 ## 0. 结论与阅读方式
 
@@ -64,7 +70,7 @@
 - 需求、能力与开放问题的编号沿用：
   [`R-*`](2026-12-19-1248-rpc-framework-requirements-r.md)、
   [`C-*`](2026-12-19-1315-rpc-framework-capabilities.md)、
-  [`T1.5 Q-*/O-*`](2026-12-19-1516-rpc-framework-open-questions.md)。
+  [`T1.5 Q-*/O-*`](archived/2026-12-19-1516-rpc-framework-open-questions.md)。
 
 ## 1. 参考应用实际调用了哪些 ASP.NET Core 能力和源码入口
 
