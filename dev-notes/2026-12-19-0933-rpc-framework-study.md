@@ -1,6 +1,6 @@
 # RPC 框架可行性研究计划总纲（DESIGN_BLUEPRINT + ASP.NET Core 对照）
 
-> 状态：**草案 v0.8（2026-12-22，步骤 2 完成、步骤 3 基线校准完成、T3.1 未开始，未定稿）**。本文用于共同讨论、修正和跨会话执行，
+> 状态：**草案 v0.9（2026-12-23，步骤 2 完成、步骤 3 T3.1–T3.4 草稿完成，待用户评审，未定稿）**。本文用于共同讨论、修正和跨会话执行，
 > 不构成最终设计结论。**步骤 3 的路线/对比结论按用户 2026-12-22 决定先登记到跟踪
 > issue [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)**；本阶段不擅自创建实现
 > issue。dev-notes 保留计划、草稿讨论与结论摘要
@@ -45,6 +45,12 @@
 > 步骤 3 对比结论先登记到跟踪 issue
 > [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)。此前“研究不创建 issue”的
 > 表述对步骤 3 由 #16 取代；实现 issue 仍需用户确认。
+>
+> v0.9 修订（2026-12-23）：完成步骤 3 T3.1–T3.4 草稿并回填 #16。`R-*` 全量矩阵与证据、
+> Tier 1（RPC 基本功能）G-T1-01–04、Tier 2（RPC + 中间件）G-T2-01–11、功能分层与依赖
+> 见 [`2026-12-23-0132-rpc-framework-gap.md`](2026-12-23-0132-rpc-framework-gap.md)
+> （草稿，结论以 #16 为准）；PEBB 维持应用/可选扩展候选，本轮未执行 spike。
+> 未修改 Rust 代码、宏或公共 API。
 >
 > 基线：`mptp_rpc` 当前 HEAD 与 [`../DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)；
 > 相关开放 issue：[#12](https://github.com/ljsnogard/mptp_rpc/issues/12)、
@@ -368,10 +374,10 @@ issue、不设时间盒）不再重复提问：
 
 | 项目 | 状态 |
 | --- | --- |
-| 总纲 | 草案 v0.8，步骤 2 完成、步骤 3 基线校准完成待 T3.1 |
+| 总纲 | 草案 v0.9，步骤 2 完成、步骤 3 T3.1–T3.4 草稿完成待用户评审 |
 | 步骤 1 需求总结 | T1.1–T1.5 已完成并收口。R-* 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，C-* 见 [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)，T1.5 见 [`2026-12-19-1516-rpc-framework-open-questions.md`](archived/2026-12-19-1516-rpc-framework-open-questions.md)，可选附录见 [`2026-12-19-1516-rpc-framework-absmq-appendix.md`](2026-12-19-1516-rpc-framework-absmq-appendix.md) |
 | 步骤 2 ASP.NET Core 参考应用 | T2.1–T2.8 产出完成，待用户评审：参考应用 [`../external/aspnetcore-chat/`](../external/aspnetcore-chat/)、2026-12-19 按用户反馈重写的面向 Rust 代码拆解 [`2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md`](2026-12-19-2153-rpc-framework-aspnetcore-code-decomposition.md)；历史组件协作/代码解析 [`2026-12-19-1830-rpc-framework-aspnetcore.md`](2026-12-19-1830-rpc-framework-aspnetcore.md)、历史源码原理 [`2026-12-19-1830-rpc-framework-aspnetcore-source.md`](2026-12-19-1830-rpc-framework-aspnetcore-source.md)；29/29 真实端口测试与一次浏览器冒烟 |
-| 步骤 3 对比与缺口结论 | 2026-12-22 完成 #15 后基线校准；T3.1 未开始；跟踪 issue #16 |
+| 步骤 3 对比与缺口结论 | 2026-12-23 完成 T3.1–T3.4 草稿并回填 #16（`R-*` 矩阵、Tier 1/Tier 2 `G-*`、分层与依赖见 [`2026-12-23-0132-rpc-framework-gap.md`](2026-12-23-0132-rpc-framework-gap.md)）；待用户评审/验收 |
 
 ### 8.1 本轮收口修订记录
 
@@ -384,3 +390,4 @@ issue、不设时间盒）不再重复提问：
 | 2026-12-19 | `2f55630` | 修复轻量同步；T1.5 增补 O-10–O-13、实施条件与愿景用例判断 | 本次收口修订 |
 | 2026-12-19 | `1d63402` | 步骤 2 T2.1–T2.8：参考应用、29 测试、浏览器冒烟、组件协作/源码原理/R-C 覆盖文档 | 步骤 2 产出完成，待评审 |
 | 2026-12-22 | `222addd` | #15 后基线校准；纳入 PEBB 广播候选；登记步骤 3 优先级/跟踪 issue #16 | 校准完成，T3.1 未开始 |
+| 2026-12-23 | `e8c1c2e`（代码基线 `222addd`） | 步骤 3 T3.1–T3.4：R-* 全量矩阵、Tier 1/Tier 2 `G-*`、功能分层与依赖、PEBB 候选记录；结论回填 #16 | 草稿完成，待用户评审 |

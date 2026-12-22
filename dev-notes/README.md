@@ -98,9 +98,16 @@
   后续 `rpc_core_v1` / `rpc_svc_macro` 的使用约束与 O-10 待决策见 issue；`rpc_svc_macro`
   因需要重写，不在本次迁移范围。
 - [#16 步骤 3 路线：优先跑通 RPC 功能，再跑通 RPC + 中间件（基线校准与 PEBB 考虑）](https://github.com/ljsnogard/mptp_rpc/issues/16)：
-  OPEN（2026-12-22，步骤 3 跟踪 issue）。用户确认先以通用框架完整性为主、先跑通 RPC，
-  再跑通 RPC + 中间件；允许 spike；对比结论先回填本 issue。基线校准见
-  [`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)。
+  OPEN（2026-12-22，步骤 3 跟踪 issue；2026-12-23 完成 T3.1–T3.4 草稿，待用户评审/验收）。
+  用户确认先以通用框架完整性为主、先跑通 RPC，再跑通 RPC + 中间件；允许 spike；对比
+  结论先回填本 issue。Tier 1（RPC 基本功能）待补：重写 `rpc_svc_macro`、完成 `#12`
+  typed 客户端接缝、最小装配/运行入口、真实连接验收（G-T1-01–04）；Tier 2（RPC +
+  中间件）计划为 G-T2-01–11（资源授权、声明式绑定、元数据/管线、自省/默认 Head、流撤销、
+  观测、流错误语义、O-10 等）。PEBB 维持应用/可选扩展的数据平面候选，本轮未 spike。
+  基线校准见
+  [`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)；
+  步骤 3 对比草稿（含 `R-*` 矩阵、分层与依赖）见
+  [`2026-12-23-0132-rpc-framework-gap.md`](2026-12-23-0132-rpc-framework-gap.md)。
 
 ---
 
@@ -119,9 +126,13 @@
   （当前 #16），实现 issue 仍需用户确认；不设时间盒，每一步按评审意见迭代并小批量提交。
   **当前状态：步骤 1 已按再评审收口；步骤 2 的参考应用与 T2.1–T2.8 产出已完成，
   2026-12-19 按用户反馈重写了直接面向 Rust 实现的代码拆解文档（旧组件/源码文档保留为
-  历史参考）；2026-12-22 完成 #15 后基线校准并建立步骤 3 跟踪 issue #16，T3.1 尚未开始。**
+  历史参考）；2026-12-22 完成 #15 后基线校准并建立步骤 3 跟踪 issue #16；
+  2026-12-23 完成步骤 3 T3.1–T3.4 对比草稿（R-* 矩阵、Tier 1/Tier 2 G-* 候选、功能分层
+  与依赖），结果已回填 #16，待用户评审。**
   2026-12-22 的 #15 后基线校准（含 PEBB 广播候选与步骤 3 优先级）见
   [`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)。
+  2026-12-23 的步骤 3 对比草稿（结论以 #16 为准）见
+  [`2026-12-23-0132-rpc-framework-gap.md`](2026-12-23-0132-rpc-framework-gap.md)。
   步骤 1 产出：
   [`2026-12-19-1006-rpc-framework-requirements.md`](2026-12-19-1006-rpc-framework-requirements.md)
   （T1.1/T1.2 需求与场景）、
