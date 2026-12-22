@@ -2,7 +2,9 @@
 
 > 状态：**步骤 3 T3.1–T3.4 证据草稿（2026-12-23），待用户评审**。本文件是证据、候选与索引；
 > 结论与 `G-*` 候选已回填跟踪 issue
-> [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)（Tier 1 对比矩阵与 Tier 2 计划），
+> [#16](https://github.com/ljsnogard/mptp_rpc/issues/16)
+> （[T3.1–T3.2 评论](https://github.com/ljsnogard/mptp_rpc/issues/16#issuecomment-7961052629)、
+> [Tier 2/T3.3–T3.4 评论](https://github.com/ljsnogard/mptp_rpc/issues/16#issuecomment-7961054598)），
 > 以 #16 为准。本文不实现 Rust 代码、不修改 `rpc_svc_macro`、不修改 Rust 公共 API，也不把
 > 候选方案视为最终设计。
 >
@@ -277,7 +279,10 @@ OPEN“已实现待验收”。本轮把它们作为基线事实使用并已跑�
 ## 9. 关联 issue 与产出
 
 - 跟踪 issue：[#16 步骤 3 路线：优先跑通 RPC 功能，再跑通 RPC + 中间件](https://github.com/ljsnogard/mptp_rpc/issues/16)
-  （Tier 1 矩阵、Tier 2 计划、G-* 候选、PEBB 记录与待确认项已回填评论）；
+  （Tier 1 矩阵、Tier 2 计划、G-* 候选、PEBB 记录与待确认项已回填
+  [评论 1](https://github.com/ljsnogard/mptp_rpc/issues/16#issuecomment-7961052629) 与
+  [评论 2](https://github.com/ljsnogard/mptp_rpc/issues/16#issuecomment-7961054598)；验收清单
+  前五项已勾选，最后一项待用户评审）；
 - 基线校准：[`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)；
 - 步骤 3 子计划：[`2026-12-19-0936-rpc-framework-gap-plan.md`](2026-12-19-0936-rpc-framework-gap-plan.md)；
 - 需求/能力：`R-*` 见 [`2026-12-19-1248-rpc-framework-requirements-r.md`](2026-12-19-1248-rpc-framework-requirements-r.md)，
