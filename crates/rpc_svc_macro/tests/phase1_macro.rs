@@ -205,6 +205,36 @@ impl SceneService {
         let _ = (self.next_id, room_id);
         Ok(())
     }
+
+    /// `Head` 端点：只写状态与头，不写体。
+    #[rpc(head = "planet/info")]
+    #[allow(dead_code)]
+    async fn planet_info(&self) -> Result<(), SceneError> {
+        let _ = self.next_id;
+        Ok(())
+    }
+
+    /// `View` 端点：读取资源本体。
+    #[rpc(view = "planet")]
+    #[allow(dead_code)]
+    async fn view_planet(&self) -> Result<PlanetDescriptor, SceneError> {
+        let _ = self.next_id;
+        Ok(PlanetDescriptor {
+            id: 5,
+            name: String::from("view"),
+        })
+    }
+
+    /// `Post` 端点：带请求体创建资源。
+    #[rpc(post = "planet")]
+    #[allow(dead_code)]
+    async fn create_planet(&self, req: JoinRequest) -> Result<PlanetDescriptor, SceneError> {
+        let _ = self.next_id;
+        Ok(PlanetDescriptor {
+            id: 6,
+            name: req.name,
+        })
+    }
 }
 
 /// 自由函数端点。

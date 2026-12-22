@@ -778,12 +778,17 @@ fn controller_client_method_(
 ) -> syn::Result<::zyn::TokenStream> {
     let method_ident = &method.ident_;
     let params = method_params_(method)?;
-    let (arg_ident, arg_ty) = match params.as_slice() {
-        [single] => (&single.0, &single.1),
+    let (signature_arg, request_arg) = match params.as_slice() {
+        [] => (quote!(), quote!(())),
+        [single] => {
+            let arg_ident = &single.0;
+            let arg_ty = &single.1;
+            (quote!(, #arg_ident: #arg_ty), quote!(#arg_ident))
+        }
         _ => {
             return Result::Err(syn::Error::new(
                 method.sig_.span(),
-                "客户端代理暂只支持 1 个 body 参数的端点",
+                "客户端代理暂只支持 0 或 1 个 body 参数的端点",
             ));
         }
     };
@@ -802,7 +807,7 @@ fn controller_client_method_(
                 self.client_,
                 #access_method,
                 #path,
-                #arg_ident,
+                #request_arg,
             )
         }
     } else {
@@ -811,14 +816,14 @@ fn controller_client_method_(
                 self.client_,
                 #access_method,
                 #path,
-                #arg_ident,
+                #request_arg,
             )
         }
     };
 
     Result::Ok(quote! {
         #[doc(hidden)]
-        pub fn #method_ident<'f>(&'f self, #arg_ident: #arg_ty)
+        pub fn #method_ident<'f>(&'f self #signature_arg)
             -> impl ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel<
                 'f,
                 MayCancelOutput = ::rpc_core_v1::messaging::RpcResult<#output_ty>

@@ -21,15 +21,16 @@
 //! now emit `denco_encoder` / `denco_decoder` entry points. [`TrBodyCodec`] is the local
 //! contract that adapts those entries to `mp_denco`'s product machines and drivers.
 
-use alloc::string::String;
+use alloc::{alloc::Global, string::String};
 use core::fmt;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_denco::{
     driver::buffex::{XtBuffReadDecode, XtBuffWriteEncode},
     message::{
-        DecodeAction, EncodeAck, EncodeAction, MessageConfig, TagWidth, TokenEvent, TokenKind,
-        TrMessageDecoder, TrMessageEncoder, TrMessageError, ValueRef,
+        DecodeAction, DecodeCtx, EncodeAck, EncodeAction, MessageConfig, TagWidth, TokenEvent,
+        TokenKind, TrDecode, TrEncode, TrMessageDecoder, TrMessageEncoder, TrMessageError,
+        ValueRef,
     },
 };
 use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
@@ -234,6 +235,18 @@ impl TrMessageDecoder for StringParser {
             Option::Some(text) => Result::Ok(text),
             Option::None => Result::Err(self),
         }
+    }
+}
+
+impl TrBodyCodec for () {
+    type EncodeValue = ();
+
+    fn body_encoder<'v>(&'v self) -> impl TrMessageEncoder<'v, Value = ()> + 'v {
+        TrEncode::encoder_with_ctx(self, K_BODY_MESSAGE)
+    }
+
+    fn body_decoder() -> impl TrMessageDecoder<Output = Self> {
+        <() as TrDecode>::decoder_with_ctx(DecodeCtx::<Global, _>::default_alloc(K_BODY_MESSAGE))
     }
 }
 
