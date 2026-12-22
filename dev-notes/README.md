@@ -108,6 +108,7 @@
   [`2026-12-22-1308-rpc-framework-baseline-calibration.md`](2026-12-22-1308-rpc-framework-baseline-calibration.md)；
   步骤 3 对比草稿（含 `R-*` 矩阵、分层与依赖）见
   [`2026-12-23-0132-rpc-framework-gap.md`](2026-12-23-0132-rpc-framework-gap.md)。
+  第一阶段实施（G-T1-01–04）记录见文档 §0；`rpc_svc_macro` 已重写、#12 已落地，demo E2E 作为真实连接验收。
 
 ---
 

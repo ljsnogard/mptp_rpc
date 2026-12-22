@@ -21,6 +21,39 @@
 > [`2026-12-19-1315-rpc-framework-capabilities.md`](2026-12-19-1315-rpc-framework-capabilities.md)（`C-*`）、
 > [`2026-12-23-0115-rpc-framework-next-session.md`](2026-12-23-0115-rpc-framework-next-session.md)。
 
+## 0. 第一阶段实施状态（2026-12-23）
+
+> 本节记录 G-T1-01–04 的实施结果与验证；`G-*` 的原始缺口分析仍保留在后续章节。结论以
+> GitHub issue #16 为准。
+
+- **G-T1-01 已实现**（`7e8308f`、`07c56ad`）：`rpc_svc_macro` 纳入 workspace；Call service
+  trait / `impl_of`、controller Call/View/Post/Head/Drop/Pull、自由函数均生成当前
+  `RadixRouter<C, B>` / `Shared<Self, A>` / `PluggableMptpClient` 客户端代理形状。Pull
+  controller 现写入 typed response 头并挂 `RpcDataTypeInfo` 元数据；controller 客户端代理
+  支持 0/1 body 参数；`()` 增加 `TrBodyCodec` 以承载无请求体端点。
+- **G-T1-02 已实现**（`#12`，`7e8308f`）：删除 `rpc_core_v1::ClientPolicy` 与
+  `mptp_client::policy_`；`ClientProxy<'a, C, P, I>` 持有 `&PluggableMptpClient<C, P>`；
+  `open_pull_async` / `open_push_async` 通过 `PluggableRoundtrip` 的持有型流出口复用插件
+  生命周期。旧 `policy_e2e` 已迁移为插件客户端标准路径测试。
+- **G-T1-03 以应用侧最小装配落地**：`mptp_im_demo/server` 提供 `run_main`、每连接
+  `RadixRouter`/`MptpServlet` 装配、`AppServices` 共享 `ChatHub` 与 LocalSet 并发子流；
+  未新增框架级 `Host` 公共 API，正式宿主仍归 G-T2-11 评审。该装配由真实
+  `im_client` E2E 覆盖。
+- **G-T1-04 以 demo 真实连接验收**：`im_server` 的
+  `e2e_two_clients_call_to_pull_broadcast_` 在真实 TCP + smux 上覆盖宏生成的
+  `CALL /im/v1/chat`（`ClientProxy` → dispatcher）、宏生成的
+  `Pull /im/v1/rooms/general/events` controller（typed response + `RoomEvent`）、PEBB
+  广播、两个客户端与优雅关闭。`rpc_svc_macro/tests/phase1_macro.rs` 额外覆盖
+  Call service / `impl_of`、controller Call/View/Post/Head/Drop/Pull、自由函数与插件客户端
+  代理的编译形状。`rpc_core_v1/tests/policy_e2e.rs` 覆盖插件客户端标准路径与取消/预算。
+  当前 demo 主路径不使用 typed Push；服务端保留手写低层 Push 端点。
+- **验证命令**：`mptp_rpc` 侧 `cargo test -p mptp_client -p rpc_core_v1 -p rpc_svc_macro`
+  通过（含 doctest）；`mptp_im_demo` 侧 `cargo test --workspace`（默认包含真实 E2E）
+  通过；`cargo clippy --workspace --all-targets` 无代码告警；`client_app` 的
+  `nsh check` 通过。Android APK 构建与模拟器验证结果见 #16 评论。
+- **仍待后续**：框架级 `Host`/配置/优雅关闭公共 API（G-T2-11）；宏侧 typed Push 生成；
+  controller 客户端代理当前只支持 0/1 body 参数；认证/授权/中间件策略仍属 Tier 2。
+
 ## 1. 结论速览（T3.3）
 
 **Tier 1（RPC 基本功能）目前不能端到端跑通，但基础运行时基本齐备。** 协议、传输会话、
