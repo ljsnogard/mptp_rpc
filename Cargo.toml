@@ -5,6 +5,7 @@ members = [
     "crates/abs_rpc_serv",
     "crates/mptp_serving",
     "crates/mptp_client",
+    "crates/mptp_cli",
     "crates/mptp_msging",
     "crates/mptp_smux",
     "crates/mptp_wire",
@@ -31,6 +32,7 @@ license = "AGPL-3.0-or-later"
 [patch."https://github.com/ljsnogard/denco.rs.git"]
 abs_denco = { path = "../denco/abs_denco" }
 denco_macro = { path = "../denco/denco_macro" }
+json_denco = { path = "../denco/json_denco" }
 mp_denco = { path = "../denco/mp_denco" }
 
 [patch."https://github.com/ljsnogard/buffex.rs.git"]

@@ -184,6 +184,7 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 | `mptp_msging` | 传输无关的公共请求层：方法糖、`RequestBuilder`、通用 `Response`、请求体/后缀发送适配 | 当前 `MptpClient` / `PluggableMptpClient` 实现 `TrMptpClientBumpExt`；依赖 `abs_mptp` + `mptp_wire` + bump/cancel，不依赖 `mptp_smux` |
 | `mptp_smux` | smux_v1 传输绑定与会话驱动：`MptpClient` / `MptpSession`、`MptpServlet` / `ServingSession`、共享 `SessionCore`、低层 `RequestBuilder` / `Response` | 实现标准客户端/会话与 close 子 trait；保留 `.dock()` / prepare / ring 路径 |
 | `mptp_client` | 插件化高层客户端：`PluggableMptpClient`、cookie / credential / attempt-policy 插件、认证恢复、捕获重放 | 实现 `TrMptpClient` + `TrMptpClientBumpExt`；旧 `policy.rs` 已移除 |
+| `mptp_cli` | `curl` 风格命令行工具：一次性请求/回复、JSON/文本/raw 输出与 ratatui 持久连接 TUI | 默认 compio；目标支持 TCP/UDS/SOCKS5；雏形，见 [`crates/mptp_cli/README.md`](crates/mptp_cli/README.md) |
 | `mptp_serving` | 服务端端点、元数据、中间件、分层 router、认证中间件与 `MptpContext` | `RadixRouter` 实现 `TrServeHandler` 并交给 `MptpServlet`；不重做会话驱动 |
 | `abs_rpc_serv` | RPC 服务端抽象配置契约（`TrServingConfig` / `TrServingAllocConfig`） | 不反向依赖 `rpc_core_v1` 或运行时 |
 | `rpc_core_v1` | RPC 类型层：`RpcError`、typed unary、`ClientProxy`、typed Pull/Push、codec、stream、类型头 | `ClientProxy` 与 typed 流走 `PluggableMptpClient`；旧 `ClientPolicy` 已移除 |
@@ -213,7 +214,7 @@ denco 类型头与一次性守卫，而 `mptp_smux` / `mptp_wire` 保持 byte-on
 | RPC body codec / 类型头 / stream | `crates/rpc_core_v1/src/codec_.rs`、`serving/`、`stream/` | denco body 编解码、`Body_Type` / `Data_Type_Id` / `Accept`、`TypedJustFlux` / `TypedSlotFlux` |
 | RPC 服务端配置契约 | `crates/abs_rpc_serv/src/config.rs` | `TrServingConfig` / `TrServingAllocConfig` |
 | `#[rpc]` 宏 | `crates/rpc_svc_macro/src/{lib,analyze_,expand_,model_}.rs` | 生成 `mptp_serving` controller / service / 自由函数 handler 与客户端代理 |
-| 真实连接端到端测试 | `crates/rpc_core_v1/tests/policy_e2e.rs` | tokio TCP + smux 夹具：插件客户端标准路径、typed Push 与通用方法糖；`mptp_im_demo` E2E 覆盖宏 Call + 宏 Pull + PEBB |
+| 真实连接端到端测试 | `crates/rpc_core_v1/tests/policy_e2e.rs` | tokio TCP + smux 夹具（需 `--features rt-tokio`）：插件客户端标准路径、typed Push 与通用方法糖；`mptp_im_demo` E2E 覆盖宏 Call + 宏 Pull + PEBB |
 | 类型化流与 prelude 测试 | `crates/rpc_core_v1/tests/typed_flux.rs`、`preludes.rs` | typed Pull/Push 与 prelude 导出 |
 | 服务端示例 | `crates/mptp_serving/examples/im_session.rs`、`crates/rpc_core_v1/examples/im_session.rs` | 端点/中间件/typed 流与 RPC 示例 |
 

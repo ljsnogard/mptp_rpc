@@ -1,0 +1,58 @@
+[package]
+edition = "2024"
+name = "mptp_cli"
+version = "0.1.0"
+
+description = "curl 风格的 MPTP 命令行工具：一次性请求与 ratatui 持久连接交互模式。"
+repository.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[lib]
+name = "mptp_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mptp_cli"
+path = "src/main.rs"
+
+[dependencies]
+# 默认异步运行时：TCP / UDS 与命令行入口都直接用 compio 的本地运行时。
+compio = { version = "0.19.*", features = ["net", "macros", "time", "runtime"] }
+# 把 compio 设备接上 abs_buff 的读/写环。
+buffex_compio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+# smux_v1 的连接、握手与多流复用实现；默认后端由 abs_art-facade 的缺省（compio）决定。
+smux_core = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-features = false }
+# 标准插件客户端与通用请求 builder。
+mptp_client = { path = "../mptp_client" }
+mptp_smux = { path = "../mptp_smux", default-features = false, features = ["client"] }
+# 复用 rpc_core_v1 现成的 `ClientConfig` / `ClientPrepFactory`；其缺省后端已是 compio。
+rpc_core_v1 = { path = "../rpc_core_v1" }
+
+# 命令行参数与输出格式。
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+# 终端用户界面。
+ratatui = "0.30"
+
+# 结构化报告沿用 workspace 的 denco 家族：`denco_macro` 派生 Encode/Decode，
+# `json_denco` + `abs_denco` 的同步驱动负责输出 JSON；不引入 serde。
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+    "driver-std",
+] }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+
+[features]
+# 真实连接 e2e 需要额外的服务端测试依赖；默认关闭，显式 `--features e2e` 时运行。
+default = []
+e2e = []
+
+[[test]]
+name = "e2e_compio"
+path = "tests/e2e_compio.rs"
+required-features = ["e2e"]
+
+[dev-dependencies]
+# 真实连接 e2e 的服务端框架与测试路由；业务端复用 mptp_serving 的 router。
+mptp_serving = { path = "../mptp_serving" }

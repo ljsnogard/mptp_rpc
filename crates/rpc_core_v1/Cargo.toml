@@ -74,16 +74,16 @@ gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 cantok_rs = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 
 [features]
-# 缺省后端是 **tokio**：Phase 2 的真实多流测试走 `buffex_tokio_adapt` + `smux_v1` 的 tokio
-# 装配，而 `smux_v1` 的 socket 装配只在 tokio 下验证过。缺省若不是 tokio，workspace 全量
-# 测试就会出现分歧：本 crate 自己的 feature 以为在 compio，而门面因别的成员点亮了
-# `rt-tokio` 而选中 tokio——两边的运行时对不上。
+# 缺省后端是 **compio**：workspace 的默认后端统一由 `abs_art-facade` 解析，本 crate 缺省
+# 选中 compio，避免与 CLI / smux 的默认装配分歧。旧的真实多流端到端测试
+# `tests/policy_e2e.rs` 使用 tokio 夹具，单独挂在 `rt-tokio` feature 上，只有显式启用
+# `--features rt-tokio` 时才编译运行。
 #
 # `type-id` 默认开启：`Data_Type_Id` 是线上类型头契约的一部分，denco 的结构化指纹是
 # 它唯一的单一事实来源；默认关闭会让下游退回到手写 ID（G-16 的失败模式）。它只引入
 # `const` 代码，没有运行期代价。要手写 `TrDataTypeId` 的旧路径，显式
 # `default-features = false` 即可。
-default = ["rt-tokio", "type-id"]
+default = ["rt-compio", "type-id"]
 # 三个后端互斥三选一：只转发**一次**给门面即可；门面的选择是全图并集，它自己取到的就是
 # 同一个 `Runtime`。
 rt-compio = ["abs_art-facade/rt-compio"]
@@ -102,3 +102,11 @@ type-id-murmur3 = ["abs_denco/type-id-murmur3", "denco_macro/type-id", "type-id"
 [[example]]
 name = "im_session"
 required-features = ["type-id"]
+
+# 旧的真实连接端到端测试使用 tokio TCP + buffex_tokio_adapt 夹具；它不属于缺省 compio
+# 装配，只有显式启用 `rt-tokio` 时编译运行（`just e2e` / `cargo test -p rpc_core_v1
+# --features rt-tokio --test policy_e2e`）。
+[[test]]
+name = "policy_e2e"
+path = "tests/policy_e2e.rs"
+required-features = ["rt-tokio"]
