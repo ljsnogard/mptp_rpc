@@ -39,10 +39,10 @@ use crate::model_::{
 
 /// `#[rpc]` 的参数形态。
 pub(crate) enum RpcArgs_ {
-    /// `#[rpc(interface = "...")]`：controller 固有 impl 块。
+    /// `#[rpc(controller = "...")]`：controller 固有 impl 块。
     Controller {
-        /// interface 路径前缀。
-        interface: String,
+        /// controller 的基础路径（其下所有请求归该 controller 管）。
+        controller: String,
 
         /// 安装 controller 时要追加到 router 的中间件表达式。
         middlewares: Vec<Path>,
@@ -66,7 +66,7 @@ pub(crate) enum RpcArgs_ {
 
 /// 解析 `#[rpc]` 属性参数。
 pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
-    let mut controller_interface: Option<(String, proc_macro2::Span)> = Option::None;
+    let mut controller_path: Option<(String, proc_macro2::Span)> = Option::None;
     let mut middlewares: Vec<Path> = Vec::new();
     let mut service_prefix: Option<(String, proc_macro2::Span)> = Option::None;
     let mut api: Option<syn::Ident> = Option::None;
@@ -74,16 +74,22 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
 
     for arg in args {
         match arg.name().map(ToString::to_string).as_deref() {
-            Some("interface") => {
-                if controller_interface.is_some() {
+            Some("controller") => {
+                if controller_path.is_some() {
                     return Result::Err(syn::Error::new(
                         arg_span_(arg),
-                        "`interface` 只能出现一次",
+                        "`controller` 只能出现一次",
                     ));
                 }
-                let (value, span) = string_arg_(arg, "interface")?;
-                validate_path_(&value, span, "interface")?;
-                controller_interface = Option::Some((value, span));
+                let (value, span) = string_arg_(arg, "controller")?;
+                validate_path_(&value, span, "controller")?;
+                controller_path = Option::Some((value, span));
+            }
+            Some("interface") => {
+                return Result::Err(syn::Error::new(
+                    arg_span_(arg),
+                    "`interface` 已更名为 `controller`；请写 `#[rpc(controller = \"...\")]`",
+                ));
             }
             Some("service") => {
                 if service_prefix.is_some() {
@@ -125,7 +131,7 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
                 return Result::Err(syn::Error::new(
                     arg_span_(arg),
                     format!(
-                        "不认识的 `#[rpc]` 参数 `{other}`；支持 `interface = \"...\"`（controller）、\
+                        "不认识的 `#[rpc]` 参数 `{other}`；支持 `controller = \"...\"`（controller）、\
                          `service = \"...\", api = X`（Call service trait）与 `impl_of(X)`（trait impl）"
                     ),
                 ));
@@ -133,7 +139,7 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
             None => {
                 return Result::Err(syn::Error::new(
                     arg_span_(arg),
-                    "`#[rpc]` 参数需要写成 `interface = \"...\"` / `service = \"...\", api = X` / \
+                    "`#[rpc]` 参数需要写成 `controller = \"...\"` / `service = \"...\", api = X` / \
                      `impl_of(X)`",
                 ));
             }
@@ -141,10 +147,10 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
     }
 
     if let Option::Some(api_path) = impl_of {
-        if controller_interface.is_some() || service_prefix.is_some() || api.is_some() {
+        if controller_path.is_some() || service_prefix.is_some() || api.is_some() {
             return Result::Err(syn::Error::new(
                 api_path.span(),
-                "`impl_of` 不能与 `interface` / `service` / `api` 同时出现",
+                "`impl_of` 不能与 `controller` / `service` / `api` 同时出现",
             ));
         }
         if !middlewares.is_empty() {
@@ -158,16 +164,16 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
 
     match (service_prefix, api) {
         (Option::Some((prefix, _)), Option::Some(api)) => {
-            if controller_interface.is_some() {
+            if controller_path.is_some() {
                 return Result::Err(syn::Error::new(
                     proc_macro2::Span::call_site(),
-                    "`service` / `api` 不能与 `interface` 同时出现",
+                    "`service` / `api` 不能与 `controller` 同时出现",
                 ));
             }
             if !middlewares.is_empty() {
                 return Result::Err(syn::Error::new(
                     proc_macro2::Span::call_site(),
-                    "`middleware` 目前只用于 controller 的 `#[rpc(interface = ...)]`；Call service \
+                    "`middleware` 目前只用于 controller 的 `#[rpc(controller = ...)]`；Call service \
                      请由应用装配或 controller 安装的共享中间件处理",
                 ));
             }
@@ -188,14 +194,14 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
         (Option::None, Option::None) => {}
     }
 
-    match controller_interface {
-        Option::Some((interface, _)) => Result::Ok(RpcArgs_::Controller {
-            interface,
+    match controller_path {
+        Option::Some((controller, _)) => Result::Ok(RpcArgs_::Controller {
+            controller,
             middlewares,
         }),
         Option::None => Result::Err(syn::Error::new(
             proc_macro2::Span::call_site(),
-            "缺少 `#[rpc]` 参数；controller 用 `#[rpc(interface = \"...\")]`，Call service 用 \
+            "缺少 `#[rpc]` 参数；controller 用 `#[rpc(controller = \"...\")]`，Call service 用 \
              `#[rpc(service = \"...\", api = X)]`",
         )),
     }
@@ -309,38 +315,38 @@ fn validate_path_(path: &str, span: proc_macro2::Span, kind: &str) -> syn::Resul
 /// 避免再次被当作独立属性宏展开。
 pub(crate) fn analyze_controller_(
     item: &ItemImpl,
-    interface: String,
+    controller: String,
     middlewares: Vec<Path>,
 ) -> syn::Result<ControllerModel_> {
     if item.unsafety.is_some() {
         return Result::Err(syn::Error::new(
             item.unsafety.span(),
-            "`#[rpc(interface = \"...\")]` 不支持 unsafe impl",
+            "`#[rpc(controller = \"...\")]` 不支持 unsafe impl",
         ));
     }
     if item.defaultness.is_some() {
         return Result::Err(syn::Error::new(
             item.defaultness.span(),
-            "`#[rpc(interface = \"...\")]` 不支持 default impl",
+            "`#[rpc(controller = \"...\")]` 不支持 default impl",
         ));
     }
     if item.trait_.is_some() {
         return Result::Err(syn::Error::new(
             item.self_ty.span(),
-            "`#[rpc(interface = \"...\")]` 只能用于固有 impl（`impl SceneService { ... }`），\
+            "`#[rpc(controller = \"...\")]` 只能用于固有 impl（`impl SceneService { ... }`），\
              不支持 trait impl",
         ));
     }
     if !item.generics.params.is_empty() {
         return Result::Err(syn::Error::new(
             item.generics.span(),
-            "`#[rpc(interface = \"...\")]` 暂不支持泛型 impl",
+            "`#[rpc(controller = \"...\")]` 暂不支持泛型 impl",
         ));
     }
     if let Some(where_clause) = &item.generics.where_clause {
         return Result::Err(syn::Error::new(
             where_clause.span(),
-            "`#[rpc(interface = \"...\")]` 暂不支持 impl 级 where 子句",
+            "`#[rpc(controller = \"...\")]` 暂不支持 impl 级 where 子句",
         ));
     }
 
@@ -366,7 +372,7 @@ pub(crate) fn analyze_controller_(
         if method.sig.asyncness.is_none() && !matches!(endpoint.method_, MethodKind_::Pull) {
             return Result::Err(syn::Error::new(
                 method.sig.ident.span(),
-                "`#[rpc(interface = \"...\")]` 的端点方法必须是 `async fn`（宏会把它重写成 \
+                "`#[rpc(controller = \"...\")]` 的端点方法必须是 `async fn`（宏会把它重写成 \
                  `gen_may_cancel_future`）；`Pull` 端点用普通 `fn` 返回 \
                  `impl TrAsyncIterator`",
             ));
@@ -402,7 +408,7 @@ pub(crate) fn analyze_controller_(
     Result::Ok(ControllerModel_ {
         self_ty_: self_ty,
         impl_item_: impl_item,
-        path_: interface,
+        controller_: controller,
         methods_: methods,
         middlewares_: middlewares,
     })
@@ -898,7 +904,7 @@ fn reject_pull_generics_(method: &ImplItemFn) -> syn::Result<()> {
 
 /// 分析一个自由函数 handler：`#[rpc(method = "full/path")] async fn ...`。
 ///
-/// 与 controller 不同：没有 `self`、路径取端点声明里的完整值（无 interface 前缀）、
+/// 与 controller 不同：没有 `self`、路径取端点声明里的完整值（无 controller 前缀）、
 /// 也没有客户端代理。端点方法规则与 controller 一致（`async fn` 或 `Pull` 返回迭代器、
 /// 尾参取消令牌）。
 pub(crate) fn analyze_free_fn_(
@@ -1637,10 +1643,10 @@ mod tests_ {
     /// Test that controller analysis extracts endpoint methods and skips helper methods.
     ///
     /// - 手段：构造一个带 `#[rpc(call = "join")]` 端点与一个普通辅助方法的 `impl`。
-    /// - 判断：interface 为 `scene`，端点列表只含 `join`（`Call`、路径 `join`）。
+    /// - 判断：controller 为 `scene`，端点列表只含 `join`（`Call`、路径 `join`）。
     ///
     /// - Means: build an impl with one `#[rpc(call = "join")]` endpoint and one helper.
-    /// - Verdict: the interface is `scene` and the endpoint list holds only `join`.
+    /// - Verdict: the controller is `scene` and the endpoint list holds only `join`.
     #[test]
     fn analyzes_controller_() {
         let item: ItemImpl = parse_quote!(
@@ -1654,7 +1660,7 @@ mod tests_ {
         let model = analyze_controller_(&item, "scene".to_string(), Vec::new())
             .expect("controller 应当分析成功");
 
-        assert_eq!(model.path_, "scene");
+        assert_eq!(model.controller_, "scene");
         assert_eq!(model.methods_.len(), 1usize);
         assert_eq!(model.methods_[0].ident_.to_string(), "join");
         assert_eq!(model.methods_[0].endpoint_.method_, MethodKind_::Call);
@@ -2023,14 +2029,21 @@ mod tests_ {
     #[test]
     fn parses_rpc_arg_forms_() {
         let controller: zyn::Args =
-            syn::parse_str("interface = \"scene\"").expect("解析 controller 参数");
+            syn::parse_str("controller = \"scene\"").expect("解析 controller 参数");
         assert!(matches!(
             parse_rpc_args_(&controller),
             Result::Ok(RpcArgs_::Controller { .. })
         ));
 
+        let old: zyn::Args =
+            syn::parse_str("interface = \"scene\"").expect("解析旧 interface 参数");
+        assert!(
+            parse_rpc_args_(&old).is_err(),
+            "旧 interface 属性应被拒绝并提示改用 controller"
+        );
+
         let with_middleware: zyn::Args =
-            syn::parse_str("interface = \"scene\", middleware = TypeCheckMiddleware_")
+            syn::parse_str("controller = \"scene\", middleware = TypeCheckMiddleware_")
                 .expect("解析 controller + middleware 参数");
         match parse_rpc_args_(&with_middleware) {
             Result::Ok(RpcArgs_::Controller { middlewares, .. }) => {

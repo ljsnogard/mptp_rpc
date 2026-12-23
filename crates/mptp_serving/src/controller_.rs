@@ -3,8 +3,8 @@
 //! 框架用两层类型承担 ASP.NET Core `ControllerBase` 的角色，但保持 Rust 的组合习惯，
 //! 不要求业务类型继承某个基类：
 //!
-//! - [`TrController`] 是**装配期契约**：每个 `#[rpc(interface = "...")]` controller 都由
-//!   宏实现它，声明 interface 前缀、端点 pattern、`install_into` 与可选的中间件装配；
+//! - [`TrController`] 是**装配期契约**：每个 `#[rpc(controller = "...")]` controller 都由
+//!   宏实现它，声明 controller 基础路径、端点 pattern、`install_into` 与可选的中间件装配；
 //!   服务端开发者通过它看到“controller 一定能为 router 提供什么”。
 //! - [`ControllerBase`] 是**每请求基础视图**：包装 [`MptpContext`]，把请求方法、位置、
 //!   路径参数、请求头、认证身份、取消令牌与待写响应头收拢为共同能力。业务方法通常用
@@ -206,7 +206,7 @@ impl<'a> ControllerBase<'a> {
 
 /// 一个 controller 的装配期契约。
 ///
-/// `#[rpc(interface = "...")]` 会为 controller 生成该 trait 的实现；服务端使用
+/// `#[rpc(controller = "...")]` 会为 controller 生成该 trait 的实现；服务端使用
 /// `RoomController::install_into(router, svc)` 或
 /// `RoomController::install_with_middleware(router, svc, middleware)` 即可把 controller
 /// 的全部端点接入 router，而不需要知道隐藏模块名。
@@ -218,8 +218,8 @@ where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
 {
-    /// interface 前缀（不含首尾 `/`）。
-    const INTERFACE: &'static str;
+    /// controller 的基础路径（不含首尾 `/`）；其下所有请求归该 controller 管。
+    const CONTROLLER: &'static str;
 
     /// 本 controller 生成的全部完整路由 pattern。
     const PATTERNS: &'static [&'static str];

@@ -14,7 +14,7 @@ pub struct Greeter {
     prefix: String,
 }
 
-#[rpc(interface = "greet")]
+#[rpc(controller = "greet")]
 impl Greeter {
     /// `Call /greet/hello`
     #[rpc(call = "hello")]
@@ -46,12 +46,16 @@ let servlet = mptp_smux::serving::MptpServlet::<ServingCfg, _>::new(router);
 
 ### 1. controller：有状态、多端点、带客户端代理
 
-`#[rpc(interface = "...")] impl Service { ... }`。每个带 `#[rpc(方法 = "路径")]` 的方法
-是一个端点，相对路径拼在 `interface` 前缀之后；`Shared<Self, A>` 被所有端点共享。
+`#[rpc(controller = "基础路径")] impl Service { ... }`。`controller` 划定该 impl 负责的
+路由前缀；每个带 `#[rpc(方法 = "路径")]` 的方法是一个端点，相对路径拼在 `controller`
+基础路径之后，`"."` 表示基础路径本身；`Shared<Self, A>` 被所有端点共享。
 
 ```rust
-#[rpc(interface = "scene")]
+#[rpc(controller = "scene")]
 impl SceneService {
+    #[rpc(view = ".")]
+    async fn describe(&self) -> Result<SceneInfo, SceneError> { ... }
+
     #[rpc(call = "join")]
     async fn join(&self, req: JoinRequest) -> Result<PlanetDescriptor, SceneError> { ... }
 }
@@ -60,10 +64,10 @@ impl SceneService {
 controller 参数按来源声明：
 
 ```rust
-#[rpc(interface = "im/v1", middleware = TypeCheckMiddleware_)]
+#[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
 impl RoomsController {
     // room_id 与 {room_id} 同名 → 自动 path；header 显式标注；parts 走提取器。
-    #[rpc(view = "rooms/{room_id}")]
+    #[rpc(view = "{room_id}")]
     async fn get_room(
         &self,
         room_id: u64,
@@ -74,11 +78,11 @@ impl RoomsController {
         ...
     }
 
-    // 唯一未标注的非 path 参数可兼容推断为 body；也可显式写 from = "body"。
-    #[rpc(post = "rooms")]
+    // "." 表示 controller 基础路径本身；POST /im/v1/rooms 调用 create_room。
+    #[rpc(post = ".")]
     async fn create_room(
         &self,
-        #[rpc(from = "body")] req: CreateRoom,
+        #[rpc(from = "body")] name: String,
     ) -> Result<RoomInfo, RoomError> { ... }
 }
 ```
@@ -89,11 +93,11 @@ unary 最多一个 body；未知占位、重复 body、多个无法推断的未�
 
 controller 的公共契约：
 
-- `mptp_serving::TrController<C, B>`：`INTERFACE` / `PATTERNS` / `install_into` /
+- `mptp_serving::TrController<C, B>`：`CONTROLLER` / `PATTERNS` / `install_into` /
   `install_with_middleware`；
 - `mptp_serving::ControllerBase`：每请求的请求事实与待写响应头基础视图；业务方法优先用
   强类型参数，手写 handler 可用它；
-- `{Self}Contract`：宏生成的公共常量（`INTERFACE`、`PATTERNS`、每端点 `*_PATTERN` /
+- `{Self}Contract`：宏生成的公共常量（`CONTROLLER`、`PATTERNS`、每端点 `*_PATTERN` /
   `*_INFO`，无路径占位时还有 `*_LOCATION`）。
 
 `middleware = Type` 要求 `Type: TrMiddleware<C, B>`；installer 按声明顺序把中间件追加到
@@ -271,7 +275,7 @@ let reply: HelloReply = proxy.hello(req).may_cancel_with(token).await?;
   path / header / body / parts 声明，最多一个 body；
 - `Pull` 端点：普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；支持 path /
   header / parts，不接受 body；
-- controller 可写 `#[rpc(interface = "...", middleware = Type)]`；`Type` 需实现
+- controller 可写 `#[rpc(controller = "...", middleware = Type)]`；`Type` 需实现
   `TrMiddleware<C, B>`，且中间件走 router 共享管线；
 - 尾参令牌：唯一泛型类型参数 + 最后一个参数 + `TrCancellationToken` 约束；
 - 自由函数：路径取完整值（无 `interface` 前缀）、不生成客户端代理、端点声明写在

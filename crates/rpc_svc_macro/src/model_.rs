@@ -3,7 +3,7 @@
 //! 分析层只做「能不能稳定生成」的判定，并把生成所需的信息整理成与 `syn` 解耦程度较高
 //! 的结构；展开层只读这个模型，不再回头猜 impl 块的形状。
 //!
-//! 三种形态各有模型：controller（`#[rpc(interface = "...")] impl`）、Call service trait
+//! 三种形态各有模型：controller（`#[rpc(controller = "...")] impl`）、Call service trait
 //! （`#[rpc(service = "...", api = X)] trait`）与 Call service 服务端实现
 //! （`#[rpc(impl_of(X))] impl`）。trait 侧与 impl 侧共享 [`CallMethodModel_`]：同一套
 //! 参数 / 响应 / 载荷形状判定，保证枚举变体、方法表项与分派一一对应。
@@ -76,7 +76,7 @@ pub(crate) fn upper_snake_(ident: &syn::Ident) -> String {
     out
 }
 
-/// 一个 controller（`#[rpc(interface = "...")] impl` 块）的完整模型。
+/// 一个 controller（`#[rpc(controller = "...")] impl` 块）的完整模型。
 ///
 /// 每个方法是一个独立端点，方法上的 `#[rpc(call/view/head/... = "path")]`
 /// 声明访问方法 + 路径。展开层据此为每个方法生成一个 `TrEndpointHandler` 并登记进
@@ -89,8 +89,8 @@ pub(crate) struct ControllerModel_ {
     /// 原始 impl 块；方法上的 `#[rpc(...)]` 端点声明属性已被剥离。
     pub(crate) impl_item_: syn::ItemImpl,
 
-    /// interface 路径前缀；不含首尾 `/`。
-    pub(crate) path_: String,
+    /// controller 的基础路径；其下所有请求归该 controller 管。
+    pub(crate) controller_: String,
 
     /// 全部端点方法。
     pub(crate) methods_: Vec<EndpointMethodModel_>,

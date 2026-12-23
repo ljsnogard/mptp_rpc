@@ -193,8 +193,21 @@ where
 /// 检查全部请求来源与 controller 中间件声明的测试 controller。
 struct InspectController;
 
-#[rpc(interface = "inspect", middleware = PassThrough_)]
+#[rpc(controller = "inspect", middleware = PassThrough_)]
 impl InspectController {
+    /// Post `/inspect`：`.` 表示 controller 基础路径本身。
+    #[rpc(post = ".")]
+    #[allow(dead_code)]
+    async fn inspect_root(
+        &self,
+        #[rpc(from = "body")] req: JoinRequest,
+    ) -> Result<PlanetDescriptor, SceneError> {
+        Ok(PlanetDescriptor {
+            id: 0,
+            name: req.name,
+        })
+    }
+
     /// View `/inspect/items/{item_id}`：path + header + body + parts 组合。
     #[rpc(view = "items/{item_id}")]
     #[allow(dead_code)]
@@ -219,7 +232,7 @@ pub struct SceneService {
     pub next_id: u64,
 }
 
-#[rpc(interface = "scene")]
+#[rpc(controller = "scene")]
 impl SceneService {
     /// 加入场景。
     #[rpc(call = "join")]
@@ -397,11 +410,12 @@ fn installers_use_current_router_and_shared_shape_() {
 ///   and the `TrController` bound holds in a generic function.
 #[test]
 fn controller_contract_and_trait_are_usable_() {
-    assert_eq!(InspectControllerContract::INTERFACE, "inspect");
+    assert_eq!(InspectControllerContract::CONTROLLER, "inspect");
     assert_eq!(
         InspectControllerContract::INSPECT_ITEM_PATTERN,
         "inspect/items/{item_id}"
     );
+    assert_eq!(InspectControllerContract::INSPECT_ROOT_PATTERN, "inspect");
     let info = InspectControllerContract::INSPECT_ITEM_INFO;
     assert!(info.request_body().is_some());
     assert!(info.response_body().is_some());

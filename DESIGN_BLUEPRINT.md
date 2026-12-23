@@ -232,17 +232,19 @@ impl GoodsCustomerService for GoodsCustomerServiceImpl {
 
 ## 非 Call 端点：controller
 
-`#[rpc(interface = "...")]` 用于**固有 impl 块**；每个带 `#[rpc(访问方法 = "<pattern>")]`
-的方法是一个端点。`<pattern>` 不是普通静态路径字符串，而是相对 `interface` 的
-`matchit_route` 路由模式（可含参数占位，如 `{id}`；字面花括号按匹配库规则转义为
-`{{` / `}}`）。完整 pattern = `interface + "/" + 相对 pattern`：
+`#[rpc(controller = "...")]` 用于**固有 impl 块**；`controller` 是该 controller 的
+**基础路径**，发往该路径及其子路径的请求都归它管。每个带
+`#[rpc(访问方法 = "<pattern>")]` 的方法是一个端点。`<pattern>` 不是普通静态路径字符串，
+而是相对 `controller` 基础路径的 `matchit_route` 路由模式（可含参数占位，如 `{id}`；
+字面花括号按匹配库规则转义为 `{{` / `}}`）。完整 pattern =
+`controller + "/" + 相对 pattern`；相对 pattern 为 `"."` 时表示基础路径本身：
 
 ```rust
 pub struct GoodsAdminController {
     ctx_: Shared<ConnCtx>,
 }
 
-#[rpc(interface = "admin/goods")]
+#[rpc(controller = "admin/goods")]
 impl GoodsAdminController {
     /// View /admin/goods/list
     #[rpc(view = "list")]

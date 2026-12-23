@@ -10,10 +10,10 @@
 //! - 每个 `Pull` 端点一个流处理器（解码路径参数 → 调方法取迭代器 → 逐项写后缀流）；
 //! - 一个 `install_into`，把这些处理器登记进 `mptp_serving::RadixRouter`；
 //! - controller 形态另生成一个类型化客户端代理 `{Self}Rpc`（unary 端点的方法糖）；
-//! - controller 另生成公共契约 `{Self}Contract`（`INTERFACE` / `PATTERNS` / 每端点
+//! - controller 另生成公共契约 `{Self}Contract`（`CONTROLLER` / `PATTERNS` / 每端点
 //!   `*_PATTERN` / `*_INFO`），并实现 `mptp_serving::TrController`；
 //! - controller 端点按参数来源（path / header / body / parts）在业务方法前提取并校验；
-//! - controller 可在 `interface` 属性里声明安装时接入 router 的共享中间件；
+//! - controller 可在 `controller` 属性里声明安装时接入 router 的共享中间件；
 //! - Call service trait 形态生成 marker、请求枚举、方法级类型头、`ClientProxy` 的 trait
 //!   impl；对应的 `impl_of` 生成 `CALL /<prefix>` service dispatcher 与 installer。
 //!
@@ -24,13 +24,18 @@
 //!
 //! ## 1. controller：有状态、多端点、带客户端代理（最常用）
 //!
-//! 一个固有 impl 块就是一个 service；每个带 `#[rpc(方法 = "路径")]` 的方法是一个端点，
-//! 相对路径拼在 `interface` 前缀之后。状态放进 struct，服务端用
+//! 一个固有 impl 块就是一个 controller；`controller = "基础路径"` 划定它负责的路由
+//! 前缀，每个带 `#[rpc(方法 = "路径")]` 的方法是一个端点，相对路径拼在 `controller`
+//! 基础路径之后；`#[rpc(方法 = ".")]` 表示 base path 本身。状态放进 struct，服务端用
 //! `install_into(router, Arc::new(svc))` 登记，同一份 `Arc<Self>` 被所有端点共享：
 //!
 //! ```text
-//! #[rpc(interface = "scene")]
+//! #[rpc(controller = "scene")]
 //! impl SceneService {
+//!     /// View /scene
+//!     #[rpc(view = ".")]
+//!     async fn describe(&self) -> Result<SceneInfo, SceneError> { ... }
+//!
 //!     /// Call /scene/join
 //!     #[rpc(call = "join")]
 //!     async fn join(&self, req: JoinRequest) -> Result<PlanetDescriptor, SceneError> { ... }
@@ -43,7 +48,7 @@
 //!
 //! ## 2. 自由函数：无状态、单端点、无客户端代理
 //!
-//! 不需要 `self` 时直接写自由 `async fn`，路径取完整值（没有 `interface` 前缀）：
+//! 不需要 `self` 时直接写自由 `async fn`，路径取完整值（没有 controller 前缀）：
 //!
 //! ```text
 //! /// Call /scene/ping
@@ -166,7 +171,7 @@
 //! `RpcDataTypeInfo`），装配点不必知道隐藏模块名：
 //!
 //! ```text
-//! #[rpc(interface = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
+//! #[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
 //! impl RoomsController { /* ... */ }
 //!
 //! use mptp_serving::TrController;
@@ -205,7 +210,7 @@
 //! - `Pull` 端点是普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；
 //! - 参数来源用 `#[rpc(from = "path|header|body|parts", param = "...")]` 声明；未标注的
 //!   path 占位同名参数自动推断为 path，unary 唯一未标注的非 path 参数兼容推断为 body；
-//! - controller 可在 `interface` 属性里追加 `middleware = Type`（类型需实现
+//! - controller 可在 `controller` 属性里追加 `middleware = Type`（类型需实现
 //!   `TrMiddleware<C, B>`）；
 //! - 生成代码会调用 `gen_mcf2`，协议 crate 需要打开
 //!   `#![feature(impl_trait_in_assoc_type)]`。
@@ -216,7 +221,7 @@
 //! `TrEndpointHandler`s, a `RadixRouter` registration helper, and — for controllers — a typed
 //! client proxy plus a public contract (`{Self}Contract` / `TrController`). Endpoint
 //! parameters may come from path, header, body or request-part extractors; controllers may
-//! declare shared middleware through the `interface` attribute. Unary endpoints may take
+//! declare shared middleware through the `controller` attribute. Unary endpoints may take
 //! the request cancel token as a trailing parameter. `push` is rejected by the macro.
 //! Closures are deliberately unsupported (see above); free functions and controller methods
 //! cover the ergonomic cases, and hand-written `TrEndpointHandler` covers full control.
@@ -235,8 +240,9 @@ use zyn::syn::{self, spanned::Spanned};
 ///   方法级类型头与 `ClientProxy` 的 trait impl（code-first Call）；
 /// - `#[rpc(impl_of(X))]` 用于 **trait impl**：生成 service dispatcher、方法表、
 ///   `CALL /<prefix>` endpoint 与 `install_into`；
-/// - `#[rpc(interface = "...")]` 用于**固有 impl 块**，每个端点方法用
-///   `#[rpc(方法 = "路径")]` 声明访问方法与相对路径（controller）；
+/// - `#[rpc(controller = "...")]` 用于**固有 impl 块**，`controller` 是基础路径；
+///   每个端点方法用 `#[rpc(方法 = "路径")]` 声明访问方法与相对路径（`"."` 表示
+///   controller 根本身）；
 /// - `#[rpc(方法 = "full/path")]` 用于自由 `async fn`，路径取完整值、无客户端代理。
 ///
 /// # Examples
@@ -251,7 +257,7 @@ use zyn::syn::{self, spanned::Spanned};
 ///
 /// pub struct Counter;
 ///
-/// #[rpc(interface = "demo")]
+/// #[rpc(controller = "demo")]
 /// impl Counter {
 ///     /// 拉取 0..n 的 id 序列。
 ///     #[rpc(pull = "ids/{n}")]
@@ -286,7 +292,7 @@ fn rpc(#[zyn(input)] item: syn::Item, args: zyn::Args) -> zyn::TokenStream {
                     return Result::Err(syn::Error::new(
                         item_trait.ident.span(),
                         "`#[rpc(service = \"...\", api = X)]` 用于 Call service trait；\
-                         controller 用 `#[rpc(interface = \"...\")]` + 固有 impl 块",
+                         controller 用 `#[rpc(controller = \"...\")]` + 固有 impl 块",
                     ));
                 };
                 let model = analyze_::analyze_service_(item_trait, prefix, api)?;
@@ -298,10 +304,11 @@ fn rpc(#[zyn(input)] item: syn::Item, args: zyn::Args) -> zyn::TokenStream {
                     expand_::expand_impl_of_(&model)
                 }
                 analyze_::RpcArgs_::Controller {
-                    interface,
+                    controller,
                     middlewares,
                 } => {
-                    let model = analyze_::analyze_controller_(item_impl, interface, middlewares)?;
+                    let model =
+                        analyze_::analyze_controller_(item_impl, controller, middlewares)?;
                     expand_::expand_controller_(&model)
                 }
                 analyze_::RpcArgs_::Service { prefix, .. } => Result::Err(syn::Error::new(

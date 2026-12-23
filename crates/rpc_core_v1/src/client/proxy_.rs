@@ -614,7 +614,7 @@ where
 
 /// 发起一次按指定访问方法 + 完整路径的 unary 调用。
 ///
-/// 这是 `#[rpc(interface = "...")]` controller 形态生成的客户端代理方法体使用的入口：
+/// 这是 `#[rpc(controller = "...")]` controller 形态生成的客户端代理方法体使用的入口：
 /// 与 [`call_unary_async`] 不同，这里直接给 `client` + `method` + 完整路径，不经过
 /// interface / service 拼接。
 ///

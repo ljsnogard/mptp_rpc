@@ -2,7 +2,7 @@
 //!
 //! # 当前阶段：controller 形态的 RPC 运行时
 //!
-//! 本 crate 为 `#[rpc(interface = "...")]` controller 形态提供运行时底座：
+//! 本 crate 为 `#[rpc(controller = "...")]` controller 形态提供运行时底座：
 //!
 //! - 客户端 / 服务端配置（连接、垛口、ring 工厂、分配约定）；
 //! - [`crate::messaging::RpcError`] / [`crate::messaging::RpcResult`] 与业务状态码映射；

@@ -1,4 +1,4 @@
-//! `#[rpc(interface = "...")]` controller 的代码展开。
+//! `#[rpc(controller = "...")]` controller 的代码展开。
 //!
 //! controller 展开分两块：
 //!
@@ -159,8 +159,8 @@ fn controller_contract_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStr
         )
     })?;
     let contract_ident = format_ident!("{}Contract", self_ident);
-    let interface = &model.path_;
-    let interface_lit = LitStr::new(interface, proc_macro2::Span::call_site());
+    let controller = &model.controller_;
+    let controller_lit = LitStr::new(controller, proc_macro2::Span::call_site());
     let module_ident = format_ident!("__rpc_controller_{}", self_ident);
     let middleware_bounds = model
         .middlewares_
@@ -175,7 +175,7 @@ fn controller_contract_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStr
     let mut pattern_lits = Vec::new();
     let mut consts = Vec::new();
     for method in &model.methods_ {
-        let full = full_path_lit_(interface, &method.endpoint_.path_);
+        let full = full_path_lit_(controller, &method.endpoint_.path_);
         let full_text = full.value();
         let upper = upper_snake_(&method.ident_);
         let pattern_ident = format_ident!("{}_PATTERN", upper);
@@ -207,8 +207,8 @@ fn controller_contract_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStr
         pub struct #contract_ident;
 
         impl #contract_ident {
-            /// interface 前缀（不含首尾 `/`）。
-            pub const INTERFACE: &'static str = #interface_lit;
+            /// controller 的基础路径（不含首尾 `/`）。
+            pub const CONTROLLER: &'static str = #controller_lit;
             /// 本 controller 全部端点的完整路由 pattern。
             pub const PATTERNS: &'static [&'static str] = &[#(#pattern_lits),*];
             #(#consts)*
@@ -226,7 +226,7 @@ fn controller_contract_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStr
             #(#middleware_bounds)*
             #self_ty: Send + Sync + 'static,
         {
-            const INTERFACE: &'static str = #interface_lit;
+            const CONTROLLER: &'static str = #controller_lit;
             const PATTERNS: &'static [&'static str] = &[#(#pattern_lits),*];
 
             fn install_into<__rpc_a>(
@@ -616,9 +616,9 @@ fn install_into_(
     model: &ControllerModel_,
 ) -> syn::Result<::zyn::TokenStream> {
     let self_ty = &model.self_ty_;
-    let interface = &model.path_;
+    let controller = &model.controller_;
     let service_name = self_ident.to_string();
-    let interface_lit = LitStr::new(interface, proc_macro2::Span::call_site());
+    let controller_lit = LitStr::new(controller, proc_macro2::Span::call_site());
     let service_lit = LitStr::new(&service_name, proc_macro2::Span::call_site());
     let middlewares = model
         .middlewares_
@@ -643,14 +643,14 @@ fn install_into_(
         .iter()
         .map(|method| {
             let handler_ident = handler_ident_(self_ident, &method.ident_);
-            let path = full_path_lit_(interface, &method.endpoint_.path_);
+            let path = full_path_lit_(controller, &method.endpoint_.path_);
             let method_set = method_set_expr_(method.endpoint_.method_);
             let info_ident = endpoint_info_const_ident_(method);
             let operation = LitStr::new(&raw_ident_name_(&method.ident_), method.ident_.span());
             let metadata = quote! {
                 .with_metadata(#info_ident)
                 .with_metadata(RpcEndpointInfo {
-                    namespace: #interface_lit,
+                    namespace: #controller_lit,
                     service: #service_lit,
                     operation: #operation,
                     pattern: #path,
@@ -1142,12 +1142,16 @@ fn method_set_expr_(kind: MethodKind_) -> ::zyn::TokenStream {
     }
 }
 
-/// 组合 interface 前缀与端点相对路径，返回一个字符串字面量。
-fn full_path_lit_(interface: &str, path: &str) -> syn::LitStr {
-    let full = if interface.is_empty() {
+/// 组合 controller 基础路径与端点相对路径，返回一个字符串字面量。
+///
+/// 相对路径 `"."` 表示 controller 的根本身，直接得到 controller 基础路径。
+fn full_path_lit_(controller: &str, path: &str) -> syn::LitStr {
+    let full = if path == "." {
+        controller.to_string()
+    } else if controller.is_empty() {
         path.to_string()
     } else {
-        format!("{}/{}", interface, path)
+        format!("{}/{}", controller, path)
     };
     syn::LitStr::new(&full, proc_macro2::Span::call_site())
 }
@@ -1191,12 +1195,12 @@ fn client_proxy_(
     model: &ControllerModel_,
 ) -> syn::Result<::zyn::TokenStream> {
     let proxy_ident = format_ident!("{}Rpc", self_ident);
-    let interface = &model.path_;
+    let controller = &model.controller_;
     let methods = model
         .methods_
         .iter()
         .filter(|method| !matches!(method.endpoint_.method_, MethodKind_::Pull))
-        .map(|method| controller_client_method_(self_ident, interface, method))
+        .map(|method| controller_client_method_(self_ident, controller, method))
         .collect::<syn::Result<Vec<_>>>()?;
 
     Result::Ok(quote! {
@@ -1238,7 +1242,7 @@ fn client_proxy_(
 /// `Headers<Global>`，body 仍是唯一的整体载荷。
 fn controller_client_method_(
     _self_ident: &syn::Ident,
-    interface: &str,
+    controller: &str,
     method: &EndpointMethodModel_,
 ) -> syn::Result<::zyn::TokenStream> {
     let method_ident = &method.ident_;
@@ -1289,7 +1293,7 @@ fn controller_client_method_(
     }
     let request_arg = body_arg.unwrap_or_else(|| quote!(()));
     let output_ty = success_ty_(method)?;
-    let path = full_path_lit_(interface, &method.endpoint_.path_);
+    let path = full_path_lit_(controller, &method.endpoint_.path_);
     let location_init = if path_replacements.is_empty() {
         quote! {
             let location_ = ::alloc::string::String::from(#path);
