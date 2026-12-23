@@ -3,30 +3,6 @@
 本文件描述 RPC 框架使用者的使用场景，以及 `rpc_svc_macro` 在当前阶段的**目标规格**：
 宏把一段服务端业务代码展开成 MPTP 端点处理器、`RadixRouter` 登记函数与客户端代理。
 
-> **2026-12-16 修订**：按 `mptp_im_demo` 的实际用法重写。参考基线是该 demo 的 HEAD
-> （不含其工作区未提交的 admin 授权改造）。本文件只列 demo 已经验证的能力；已知边界
-> 集中写在文末「能力边界」。旧的 interface struct / `RpcRouter` / `service_of` 形状不再
-> 描述，历史记录查 `dev-notes/archived/`。
->
-> **2026-12-19 措辞修订**：按评审澄清明确目标规格中的几处表述（措辞修订不等同于
-> `mptp_im_demo` 已验证）：
-> - 宏不实现具体横切策略，但需要提供端点与切面（aspect）关联的最小声明能力，具体形式待确认；
-> - `ClientProxy` 的实际运行载体是 `mptp_client::PluggableMptpClient`（内含纯协议
->   `MptpClient<C>`），不是裸 `MptpClient<C>`；
-> - 共享所有权优先使用 `mm_ptr::Shared` 替代 `Arc`；
-> - controller 的 `#[rpc(访问方法 = "<pattern>")]` 使用 `matchit_route` 路由模式
->   （参数占位如 `{id}`，字面花括号按 `{{` / `}}` 转义），模式捕获的参数应强类型绑定到
->   handler 参数。
->
-> **默认 `Head` 与自省（2026-12-19 新需求，尚未实现/验证）**：框架目标是为资源提供默认
-> `Head`，按调用者身份/角色告知该资源可采用的访问方法，这要求服务端具备自省能力。
-> 具体线上格式、状态语义与自省边界仍待设计评审；步骤 2 的工作假设见 T1.5 Q-06/Q-07。
-> 该目标不存在于既有宏实现或本文件旧“能力边界”中，不能据此认为已经支持。
->
-> **Handler API 更新（2026-12-19 实现）**：`TrEndpointHandler` 现在是作者 trait，直接
-> 返回普通 `Future`；对象安全的 `TrEndpointHandlerBumpExt` 由 blanket impl 自动完成
-> 请求级 bump 装箱。业务 handler 不再手写 `HandlerFuture` 或调用 `bump_future_`。
-
 ## 本文中涉及的几个角色
 
 1. RPC 框架用户：简称用户，是 Rust 开发人员，他们只对自己的逻辑业务感兴趣；
@@ -41,30 +17,19 @@
 2. 服务端 crate，决定如何响应 RPC 请求；
 3. 协议端 crate，决定 RPC 通信内容，必须为客户端和服务端共同引用。
 
-协议端 crate 只写两端同意的契约：DTO、service trait、marker、非 Call 路径常量、类型头
-元信息、错误映射。它不写传输、不写 UI、不写服务端状态，并且**不直接依赖**
-`mptp_serving` / `mptp_smux`（`mptp_smux` 只允许经 `rpc_core_v1` 传递出现）。
-
 ## 设计原则与职责边界
 
 1. **宏只做形状转换与切面关联声明，不实现横切策略**：把业务方法展开成端点处理器、
    `RadixRouter` 登记函数与客户端代理；同时允许业务在 controller / API（端点）或 service
    上声明它与某个切面/策略标识的关联（例如通过属性参数、附加元数据或安装 hook）。宏不
    决定这些切面的具体扩展点、执行顺序或策略语义；认证、授权、重试、超时、限流等具体
-   执行属于客户端策略层与服务端中间件（方向见
-   [`dev-notes/2026-12-16-0634-client-server-policy.md`](dev-notes/2026-12-16-0634-client-server-policy.md)
-   与 [`dev-notes/2026-12-15-1935-auth-challenge-flow.md`](dev-notes/2026-12-15-1935-auth-challenge-flow.md)）。
-   切面关联的最小形式与表达力仍待确认。
+   执行属于客户端策略层与服务端中间件。
 2. **trait 只表达 `CALL`**：一个 service 一条 `CALL /<完整前缀>`，方法名放在请求枚举里，
    不出现在路径上。非 `CALL` 的 `View` / `Post` / `Drop` / `Pull` 用 controller；需要
    完全控制时手写 `TrEndpointHandler`。
-3. **每个 service 一个 marker**：marker 携带 `TrRpcInterface::PREFIX`（完整服务前缀）；
-   没有 interface struct，也没有 namespace 概念。
+3. **每个 service 一个 marker**：marker 携带 `TrRpcInterface::PREFIX`（完整服务前缀）
 4. **装配在装配期完成**：每条连接构建一个 router；service 实例每连接一份（实例自己持有
    连接上下文）。router 构建后只读，不做运行期增删。
-5. **服务端横切策略走中间件 + 端点元数据**：`TrMiddleware` / `Pipeline` 在 handler 之前
-   读 `EndpointMetadata` 做短路；宏声明的切面关联最终以元数据/策略标识等形式被中间件
-   消费，不把具体策略实现塞进宏生成的 dispatch。
 
 ---
 
