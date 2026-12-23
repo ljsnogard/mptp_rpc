@@ -67,6 +67,8 @@ anyhow = "1"
 # 测试允许使用 std（含 `futures` 的 std 执行器 `block_on`）；库本体仍是 `#![no_std]`，
 # 这份 dev 依赖只在测试构建里把 `executor` / `std` 特性打开。
 futures = { version = "0.3", features = ["executor"] }
+# allocator 泛型测试观察 BumpListAlloc 的 live_bytes / allocations；仅测试构建启用 stats。
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git", features = ["stats"] }
 # 集成测试自己写 step 函数时要直接用到取消令牌与生成宏；与主依赖同一个源。
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }

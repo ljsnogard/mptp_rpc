@@ -76,6 +76,21 @@ pub(crate) fn upper_snake_(ident: &syn::Ident) -> String {
     out
 }
 
+/// 一个由 `#[rpc]` 识别的 allocator 类型泛型参数。
+///
+/// 目前只接受统一命名 `B`、带 `TrBumpListAlloc` 约束的唯一类型参数；其 `TypeParam`
+/// 原样携带用户声明的附加约束（例如 `Clone` / `Send` / `Sync`），生成物会把它复制到
+/// 自己的泛型参数表里，避免宏硬编码一套与协议 DTO 不一致的约束。
+#[derive(Clone)]
+#[allow(dead_code)]
+pub(crate) struct AllocGeneric_ {
+    /// 类型参数名（固定为 `B`）。
+    pub(crate) ident_: syn::Ident,
+
+    /// 原始类型参数声明（含 bounds）。
+    pub(crate) param_: syn::TypeParam,
+}
+
 /// 一个 controller（`#[rpc(controller = "...")] impl` 块）的完整模型。
 ///
 /// 每个方法是一个独立端点，方法上的 `#[rpc(call/view/head/... = "path")]`
@@ -97,6 +112,9 @@ pub(crate) struct ControllerModel_ {
 
     /// controller 安装时需要追加到 router 的中间件表达式（按声明顺序）。
     pub(crate) middlewares_: Vec<syn::Path>,
+
+    /// impl 级 allocator 泛型参数（`impl<B: ...> RoomsController<B>`）；缺省无。
+    pub(crate) alloc_generic_: Option<AllocGeneric_>,
 }
 
 /// 一个端点方法的模型。
@@ -184,6 +202,9 @@ pub(crate) struct ServiceModel_ {
 
     /// 全部 Call 方法。
     pub(crate) methods_: Vec<CallMethodModel_>,
+
+    /// trait 级 allocator 泛型参数（`trait AuthService<B: ...>`）；缺省无。
+    pub(crate) alloc_generic_: Option<AllocGeneric_>,
 }
 
 /// `#[rpc(impl_of(X))]` trait impl 的完整模型。
@@ -209,6 +230,9 @@ pub(crate) struct ImplOfModel_ {
 
     /// 全部 Call 方法。
     pub(crate) methods_: Vec<CallMethodModel_>,
+
+    /// impl 级 allocator 泛型参数（`impl<B: ...> AuthService<B> for Impl<B>`）；缺省无。
+    pub(crate) alloc_generic_: Option<AllocGeneric_>,
 }
 
 /// 一个 Call 方法（trait 侧与 impl 侧共享同一套形状判定）。

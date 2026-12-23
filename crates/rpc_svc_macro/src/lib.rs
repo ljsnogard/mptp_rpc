@@ -201,9 +201,30 @@
 //! Rust 里不可写）。因此**闭包 / `bind_handler!` 这类写法不做**；用自由函数覆盖「无捕获」，
 //! 用 controller 的 `Arc<Self>` 覆盖「有状态」。
 //!
+//! # allocator 泛型 `B`
+//!
+//! Call service trait 可以声明唯一的 allocator 类型参数 `B`：`trait AuthService<B>`；对应的
+//! `impl_of` 写成 `impl<B> AuthService<B> for AuthServiceImpl<B>`，controller 写成
+//! `impl<B> RoomsController<B>`。`B` 必须同时带 `TrBumpListAlloc` 与 `Allocator` /
+//! `AllocatorClone` 约束（denco 用后者识别 allocator 参数）：
+//!
+//! ```text
+//! #[rpc(service = "im/v1/auth", api = AuthSvc)]
+//! pub trait AuthService<B: TrBumpListAlloc + AllocatorClone> {
+//!     fn login(&self, ...) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo<B>>>;
+//! }
+//! ```
+//!
+//! 生成的 handler / dispatcher / 客户端代理按 `B` 泛化；服务端请求体用
+//! `MptpContext::bump_clone()` 解码，客户端响应/流元素用客户端 arena 解码。协议类型指纹
+//! 与 wire 不依赖 `B`，但泛型类型上的类型头通过生成的 `{Api}Meta<B>`（非泛型 controller
+//! 与 service 保留原有 `*_INFO` 常量）求值，不留下隐式 `Global`。只接受这一个泛型参数；
+//! 生命周期、const、额外类型参数与 where 子句继续拒绝，需要的约束写成参数上的内联 bound。
+//!
 //! # 使用约束
 //!
-//! - controller 是固有 impl 块，暂不支持泛型 impl 或 impl 级 where 子句；
+//! - controller 是固有 impl 块，暂不支持额外泛型 / where 子句（仅支持上面的 allocator
+//!   泛型 `B`）；
 //! - 每个端点方法用 `#[rpc(方法 = "路径")]` 声明访问方法与相对路径，支持
 //!   call / view / head / post / drop / pull；`push` 明确拒绝（流式端点手写逃生口）；
 //! - unary 端点是 `async fn`，返回 `Result<T, E>`（`E` 实现 `TrReplyError`）；
@@ -307,8 +328,7 @@ fn rpc(#[zyn(input)] item: syn::Item, args: zyn::Args) -> zyn::TokenStream {
                     controller,
                     middlewares,
                 } => {
-                    let model =
-                        analyze_::analyze_controller_(item_impl, controller, middlewares)?;
+                    let model = analyze_::analyze_controller_(item_impl, controller, middlewares)?;
                     expand_::expand_controller_(&model)
                 }
                 analyze_::RpcArgs_::Service { prefix, .. } => Result::Err(syn::Error::new(

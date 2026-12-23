@@ -13,7 +13,7 @@
 //! `send_req_body_async` drains the other half; the ring is only a bounded concurrency
 //! window, not a size limit. Decoding reads directly through a limited / chunked view.
 
-use alloc::{alloc::Global, format, string::ToString, vec, vec::Vec};
+use alloc::{format, string::ToString, vec, vec::Vec};
 use core::mem::MaybeUninit;
 
 #[cfg(test)]
@@ -71,13 +71,18 @@ where
 /// # Errors
 ///
 /// 字节不是合法编码或 schema 不匹配时返回 [`RpcError::Decode`]。
-pub(crate) async fn decode_from_async_<V, R, K>(rx: &mut R, cancel: K) -> RpcResult<V>
+pub(crate) async fn decode_from_async_<V, R, K>(
+    rx: &mut R,
+    alloc: V::Alloc,
+    cancel: K,
+) -> RpcResult<V>
 where
-    V: TrDecode<Alloc = Global>,
+    V: TrDecode,
+    V::Alloc: Clone,
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
-    crate::codec_::decode_from_async_(rx, cancel)
+    crate::codec_::decode_from_async_(rx, alloc, cancel)
         .await
         .map_err(|err| match err {
             CodecError::Encode(detail) => RpcError::Encode(detail),
@@ -91,19 +96,21 @@ pub(crate) async fn decode_body_from_async_<V, R, K>(
     rx: &mut R,
     chunked: bool,
     size: usize,
+    alloc: V::Alloc,
     cancel: K,
 ) -> RpcResult<V>
 where
-    V: TrDecode<Alloc = Global>,
+    V: TrDecode,
+    V::Alloc: Clone,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
     if chunked {
         let mut reader = ChunkedReader::new(rx);
-        decode_from_async_(&mut reader, cancel).await
+        decode_from_async_(&mut reader, alloc, cancel).await
     } else {
         let mut reader = LimitedReader::new(rx, size);
-        decode_from_async_(&mut reader, cancel).await
+        decode_from_async_(&mut reader, alloc, cancel).await
     }
 }
 
@@ -186,10 +193,15 @@ where
 #[cfg(test)]
 pub(crate) async fn decode_slice_async_<T>(bytes: &[u8]) -> RpcResult<T>
 where
-    T: TrDecode<Alloc = Global>,
+    T: TrDecode<Alloc = alloc::alloc::Global>,
 {
     let mut slice = crate::x_deps::abs_buff::SliceBuffRead::new(bytes);
-    decode_from_async_::<T, _, _>(&mut slice, abs_cancel::NonCancellableToken::new()).await
+    decode_from_async_::<T, _, _>(
+        &mut slice,
+        alloc::alloc::Global,
+        abs_cancel::NonCancellableToken::new(),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -378,6 +390,7 @@ mod tests_ {
             &mut src,
             false,
             bytes.len(),
+            alloc::alloc::Global,
             NonCancellableToken::new(),
         ))
         .expect("定长视图解码应当成功");
@@ -393,6 +406,7 @@ mod tests_ {
             &mut src,
             true,
             0usize,
+            alloc::alloc::Global,
             NonCancellableToken::new(),
         ))
         .expect("分块视图解码应当成功");

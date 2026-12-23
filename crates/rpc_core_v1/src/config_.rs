@@ -45,10 +45,7 @@ use abs_smux::{
     dock::{Dock, TrDock},
 };
 use mm_ptr::Shared;
-use mptp_smux::{
-    client::config as mptp_cli_cfg,
-    serving::config as mptp_srv_cfg,
-};
+use mptp_smux::{client::config as mptp_cli_cfg, serving::config as mptp_srv_cfg};
 
 use crate::{
     client::{DefaultRpcAllocConfig, TrRpcClientAllocConfig, TrRpcClientConfig},
@@ -197,7 +194,8 @@ where
     /// 默认 cookie jar：纯内存实现。自动携带/更新由 RPC 操作层策略持有实例。
     type CookiesJar = mptp_wire::InMemCookiesJar;
 
-    type RespPrefix<'a> = mptp_wire::ResponsePrefix<mptp_smux::DefaultBump>
+    type RespPrefix<'a>
+        = mptp_wire::ResponsePrefix<mptp_smux::DefaultBump>
     where
         Self: 'a;
 }
@@ -220,7 +218,8 @@ where
     }
 }
 
-impl<TyConn, TyDock, TyAllocCfg> TrRpcClientConfig for ClientConfig<TyConn, TyDock, TyAllocCfg>
+impl<TyConn, TyDock, TyAllocCfg> TrRpcClientConfig<mptp_smux::DefaultBump>
+    for ClientConfig<TyConn, TyDock, TyAllocCfg>
 where
     TyConn: TrUserConn<TyDock> + 'static,
     TyDock: TrDefaultDock + 'static,

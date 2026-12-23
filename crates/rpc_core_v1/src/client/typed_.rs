@@ -10,8 +10,8 @@
 //! typed flux. They run through the standard pluggable client request lifecycle; the
 //! transport stays byte-only.
 
-use alloc::{alloc::Global, format};
-use core::borrow::Borrow;
+use alloc::format;
+use core::{alloc::AllocatorClone, borrow::Borrow};
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
@@ -23,8 +23,8 @@ use abs_mptp::{
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{PluggableMptpClient, TrMptpPluginsManager};
 use mptp_smux::{
-    DefaultBump,
     client::{RequestSuffixStream, config::ChannelRx},
+    x_deps::bumplist_alloc::TrBumpListAlloc,
 };
 use mptp_wire::{Headers, RequestPrefix};
 
@@ -47,45 +47,54 @@ use crate::{
 ///
 /// # Errors
 ///
+/// `decode_alloc` 必须与 `T::Alloc` 一致：Pull 的逐项解码使用它（allocator 泛型 DTO 由
+/// 调用方传入客户端 arena 的 clone，`Global` DTO 传 `Global`）。
+///
 /// 建流 / 发前缀失败、远端非 `200`、回复前缀解码失败、排空回复体失败都返回
 /// [`RpcError`]；具体变体与 [`call_endpoint_async`](crate::client::call_endpoint_async)
 /// 一致。响应前缀的 `Body_Type` / `Data_Type_Id` 与请求的 `Accept` 不一致时返回
 /// [`RpcError::Decode`]（对端违反类型契约），不会把错误类型的 suffix 交给 flux。
 #[allow(clippy::needless_lifetimes)]
-pub fn open_pull_async<'f, C, P, T>(
-    client: &'f PluggableMptpClient<C, P>,
+pub fn open_pull_async<'f, C, P, B, A, T>(
+    client: &'f PluggableMptpClient<C, P, B>,
     path: &'f str,
     info: RpcDataTypeInfo,
+    decode_alloc: A,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedJustFlux<'static, ChannelRx<C>, T>>> + 'f
 where
-    C: TrRpcClientConfig + 'static,
+    C: TrRpcClientConfig<B> + 'static,
     P: TrMptpPluginsManager + 'f,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrDecode<Alloc = Global> + 'static,
+    T: TrDecode<Alloc = A> + 'static,
+    A: Clone + 'static,
 {
-    OpenPullAsync::new(client, path, info)
+    OpenPullAsync::new(client, path, info, decode_alloc)
 }
 
 /// [`open_pull_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(OpenPull, new(pub(crate)))]
-async fn open_pull_async_<'f, C, P, T, K>(
-    client: &'f PluggableMptpClient<C, P>,
+async fn open_pull_async_<'f, C, P, B, A, T, K>(
+    client: &'f PluggableMptpClient<C, P, B>,
     path: &'f str,
     info: RpcDataTypeInfo,
+    decode_alloc: A,
     cancel: K,
 ) -> RpcResult<TypedJustFlux<'static, ChannelRx<C>, T>>
 where
-    C: TrRpcClientConfig + 'static,
+    C: TrRpcClientConfig<B> + 'static,
     P: TrMptpPluginsManager + 'f,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrDecode<Alloc = Global> + 'static,
+    T: TrDecode<Alloc = A> + 'static,
+    A: Clone + 'static,
     K: TrCancellationToken,
 {
     let accept = info
         .accept()
         .unwrap_or_else(|| AcceptType::new(info.body_codec(), info.response_suffix()));
-    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
+    let alloc = <PluggableMptpClient<C, P, B> as Borrow<B>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     apply_request_type_headers(&mut headers, AccessMethod::Pull, &info);
     write_accept(&mut headers, accept);
@@ -140,7 +149,7 @@ where
         .may_cancel_with(cancel.child_token())
         .await
         .map_err(|err| RpcError::Transport(format!("取 {path} 回复后缀失败：{err}")))?;
-    Result::Ok(TypedJustFlux::new(reader))
+    Result::Ok(TypedJustFlux::new_in(reader, decode_alloc))
 }
 
 /// 打开一条类型化有限 Push 流。
@@ -154,16 +163,25 @@ where
 /// # Errors
 ///
 /// 元信息没有声明请求 suffix 类型时返回 [`RpcError::Unsupported`]；建流 / 发前缀失败
-/// 返回 [`RpcError::Transport`]。
-#[allow(clippy::needless_lifetimes)]
-pub fn open_push_async<'f, C, P, T>(
-    client: &'f PluggableMptpClient<C, P>,
+/// 返回 [`RpcError::Transport`]。请求前缀与流本身使用客户端的 `B` arena；元素的编码来自
+/// `T: TrEncode`，不涉及 decode arena。
+// 返回类型完整写出 typed flux 与请求后缀流的 allocator 参数，避免引入只在本文件使用的
+// 私有别名而让公开签名更难读。
+#[allow(clippy::needless_lifetimes, clippy::type_complexity)]
+pub fn open_push_async<'f, C, P, B, T>(
+    client: &'f PluggableMptpClient<C, P, B>,
     path: &'f str,
     info: RpcDataTypeInfo,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedSlotFlux<'static, RequestSuffixStream<C>, T>>> + 'f
+) -> impl TrMayCancel<
+    'f,
+    MayCancelOutput = RpcResult<
+        TypedSlotFlux<'static, RequestSuffixStream<C, RequestPrefix<B>, B>, T>,
+    >,
+> + 'f
 where
-    C: TrRpcClientConfig + 'static,
+    C: TrRpcClientConfig<B> + 'static,
     P: TrMptpPluginsManager + 'f,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
     T: TrEncode + 'static,
 {
@@ -173,15 +191,16 @@ where
 /// [`open_push_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(OpenPush, new(pub(crate)))]
-async fn open_push_async_<'f, C, P, T, K>(
-    client: &'f PluggableMptpClient<C, P>,
+async fn open_push_async_<'f, C, P, B, T, K>(
+    client: &'f PluggableMptpClient<C, P, B>,
     path: &'f str,
     info: RpcDataTypeInfo,
     cancel: K,
-) -> RpcResult<TypedSlotFlux<'static, RequestSuffixStream<C>, T>>
+) -> RpcResult<TypedSlotFlux<'static, RequestSuffixStream<C, RequestPrefix<B>, B>, T>>
 where
-    C: TrRpcClientConfig + 'static,
+    C: TrRpcClientConfig<B> + 'static,
     P: TrMptpPluginsManager + 'f,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
     T: TrEncode + 'static,
     K: TrCancellationToken,
@@ -191,7 +210,7 @@ where
             "Push {path} 的端点元信息没有声明 request_suffix 类型 ID"
         )));
     };
-    let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
+    let alloc = <PluggableMptpClient<C, P, B> as Borrow<B>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
     apply_request_type_headers(&mut headers, AccessMethod::Push, &info);
     let prefix =

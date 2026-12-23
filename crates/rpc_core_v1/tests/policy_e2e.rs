@@ -17,7 +17,7 @@
 // 测试 handler 保留显式 `impl Future` 返回，覆盖作者 trait 的非 async-fn 形状。
 #![allow(clippy::manual_async_fn)]
 
-use core::future::Future;
+use core::{alloc::Allocator, future::Future};
 use std::{
     alloc::Global,
     net::SocketAddr,
@@ -45,7 +45,10 @@ use mptp_serving::{
     AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn,
     RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt,
     TrFromRequestParts, TrMiddleware, bump_future_, issue_auth_token_cookie_header,
-    x_deps::bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
+    x_deps::{
+        abs_str,
+        bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
+    },
 };
 use mptp_smux::{
     K_DEFAULT_SERVING_DOCK, ServeError, client::MptpClient, serving::MptpServlet,
@@ -60,7 +63,7 @@ use mptp_wire::{
     },
 };
 use rpc_core_v1::{
-    client::open_push_async,
+    client::{call_endpoint_async, open_push_async},
     serving::{decode_body_async, write_ok_async},
     stream::{BodyCodec, RpcDataTypeInfo, StreamError, TrDataTypeId, TypedJustFlux},
     x_deps::{
@@ -125,6 +128,13 @@ struct PushItem {
     text: String,
 }
 
+/// 带 allocator 泛型的测试 DTO：客户端与服务端各自用自己的 arena 收发。
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+struct ArenaText<B: Allocator> {
+    /// 文本内容。
+    text: abs_str::String<B>,
+}
+
 /// 服务端共享的测试状态：命中次数与最近一次验证到的凭据。
 struct TestState {
     /// `/public` handler 命中次数。
@@ -153,6 +163,15 @@ struct TestState {
 
     /// 为真时验证器对所有凭据都返回 `Invalid`。
     reject_all_: bool,
+
+    /// `/arena-echo` handler 解码请求体之前的 arena live bytes。
+    arena_before_: AtomicUsize,
+
+    /// `/arena-echo` handler 解码请求体之后的 arena live bytes。
+    arena_during_: AtomicUsize,
+
+    /// 本连接 `MptpServlet` 的 arena 句柄（测试观察回收）。
+    server_bump_: Mutex<Option<DefaultBump>>,
 }
 
 impl TestState {
@@ -169,6 +188,9 @@ impl TestState {
                 last_location_: Mutex::new(String::new()),
                 push_texts_: Mutex::new(Vec::new()),
                 reject_all_: reject_all,
+                arena_before_: AtomicUsize::new(0usize),
+                arena_during_: AtomicUsize::new(0usize),
+                server_bump_: Mutex::new(Option::None),
             },
             request_bump_(),
         )
@@ -278,6 +300,35 @@ impl TrEndpointHandler<TestServerCfg> for TypedPushHandler_ {
     }
 }
 
+/// `/arena-echo` handler：用 ctx bump 解码 allocator 泛型 DTO 并原样回写。
+struct ArenaEchoHandler_;
+
+impl TrEndpointHandler<TestServerCfg> for ArenaEchoHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let before = ctx.bump().stats().live_bytes;
+            let decode_alloc = ctx.bump_clone();
+            let value: ArenaText<DefaultBump> =
+                decode_body_async(ctx.session_mut(), decode_alloc).await?;
+            let during = ctx.bump().stats().live_bytes;
+            state.arena_before_.store(before, Ordering::SeqCst);
+            state.arena_during_.store(during, Ordering::SeqCst);
+            write_ok_async(ctx.session_mut(), &value).await?;
+            Result::Ok(())
+        }
+    }
+}
+
 /// `/public` handler：无需认证，回显请求体。
 struct PublicHandler_;
 
@@ -301,7 +352,7 @@ impl TrEndpointHandler<TestServerCfg> for PublicHandler_ {
             assert_eq!(app_marker, 42u64);
             let _ = state.public_hits_.fetch_add(1usize, Ordering::SeqCst);
             *state.last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
-            let name: String = decode_body_async(ctx.session_mut()).await?;
+            let name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let reply = std::format!("public:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
             Result::Ok(())
@@ -330,7 +381,7 @@ impl TrEndpointHandler<TestServerCfg> for ProtectedHandler_ {
                 <AuthIdentity as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
                     .expect("认证中间件应写入身份");
             assert_eq!(caller.subject(), b"u");
-            let name: String = decode_body_async(ctx.session_mut()).await?;
+            let name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let reply = std::format!("protected:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
             Result::Ok(())
@@ -357,7 +408,7 @@ impl TrEndpointHandler<TestServerCfg> for ChallengeBodyHandler_ {
                 .get::<TestStateArc>()
                 .expect("测试状态已装配");
             let _ = state.challenge_hits_.fetch_add(1usize, Ordering::SeqCst);
-            let _name: String = decode_body_async(ctx.session_mut()).await?;
+            let _name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let alloc = ctx.session().allocator();
             let challenge = AuthChallenge::new(AuthChallengeError::MissingToken, alloc.clone());
             let challenge_header =
@@ -393,7 +444,7 @@ impl TrEndpointHandler<TestServerCfg> for LoginHandler_ {
                 .get::<TestStateArc>()
                 .expect("测试状态已装配");
             let _ = state.login_hits_.fetch_add(1usize, Ordering::SeqCst);
-            let _name: String = decode_body_async(ctx.session_mut()).await?;
+            let _name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"token-1", alloc.clone()).map_err(|err| {
                 ServeError::Target {
@@ -429,7 +480,7 @@ impl TrEndpointHandler<TestServerCfg> for RotateHandler_ {
         'f: 'x,
     {
         async move {
-            let _name: String = decode_body_async(ctx.session_mut()).await?;
+            let _name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"token-2", alloc.clone()).map_err(|err| {
                 ServeError::Target {
@@ -552,6 +603,12 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             Arc::new_in(ChallengeBodyHandler_, bump.clone()),
         ))
         .expect("绑定 challenge-body")
+        .bind_endpoint(Endpoint::new(
+            "arena-echo",
+            MethodSet::CALL,
+            Arc::new_in(ArenaEchoHandler_, bump.clone()),
+        ))
+        .expect("绑定 arena-echo")
         .bind_endpoint(
             Endpoint::new(
                 "stream-pull",
@@ -656,7 +713,9 @@ where
     let client = MptpClient::<TestClientCfg>::new(shared.clone());
     let login_client = MptpClient::<TestClientCfg>::new(shared);
 
-    let servlet = TestServlet::new(build_router_(Arc::clone(&state)));
+    let servlet_bump = request_bump_();
+    *state.server_bump_.lock().expect("测试锁未中毒") = Option::Some(servlet_bump.clone());
+    let servlet = TestServlet::new_with(build_router_(Arc::clone(&state)), servlet_bump);
     let mut binding = server_conn
         .bind_async(Dock::new(u32::from(K_DEFAULT_SERVING_DOCK)))
         .await
@@ -1270,11 +1329,15 @@ async fn typed_push_scenario_() {
         let client = PluggableMptpClient::new(client, MptpPlugins::empty());
         let info = RpcDataTypeInfo::new(BodyCodec::MsgPack)
             .with_request_suffix(<PushItem as TrDataTypeId>::DATA_TYPE_ID);
-        let mut flux =
-            open_push_async::<TestClientCfg, MptpPlugins, PushItem>(&client, "/typed-push", info)
-                .may_cancel_with(NonCancellableToken::new())
-                .await
-                .expect("打开 typed Push 流");
+        let mut flux = open_push_async::<
+            TestClientCfg,
+            MptpPlugins,
+            mptp_smux::DefaultBump,
+            PushItem,
+        >(&client, "/typed-push", info)
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .expect("打开 typed Push 流");
         let mut slots = flux.pull_async().await;
         let first = slots.next_async().await.expect("取第一个 Push 槽");
         first
@@ -1531,4 +1594,109 @@ fn policy_e2e_generic_request_builder_() {
 #[test]
 fn policy_e2e_typed_push_stream_() {
     run_isolated_(typed_push_scenario_);
+}
+
+/// 测试客户端 unary 响应进入 Client arena、服务端请求体进入 MptpContext arena 并在
+/// handler 返回后由 BumpListAlloc 回收。
+/// Test that a client unary response is allocated in the client arena and that the server
+/// request body is allocated in the `MptpContext` arena and reclaimed after the handler.
+///
+/// - 手段：在同一真实连接上用客户端的 `DefaultBump`（`BigPage<MostFullFirst>`）调用
+///   `/arena-echo`；服务端 handler 用 `ctx.bump_clone()` 解码
+///   `ArenaText<DefaultBump>`（`BigPage<SegregatedFit>`），客户端响应解码使用客户端
+///   arena；比较两端 bump 的 `live_bytes`，并等待 servlet arena 回落到调用前基线。
+/// - 判断：客户端收到回复时客户端 arena 的 `live_bytes` 增长，drop 回复后回到基线；服务端
+///   handler 解码后 live bytes 大于解码前，请求结束后 servlet arena 回到基线。
+///
+/// - Means: call `/arena-echo` over one real connection with the client `DefaultBump`
+///   (`BigPage<MostFullFirst>`); the server handler decodes `ArenaText<DefaultBump>`
+///   (`BigPage<SegregatedFit>`) via `ctx.bump_clone()` while the client decodes the
+///   response into its own arena; compare `live_bytes` on both sides and wait for the
+///   servlet arena to return to its pre-request baseline.
+/// - Verdict: the client arena grows while the reply is alive and returns to baseline after
+///   drop; the server observes growth during decoding and its arena returns to baseline
+///   after the request ends.
+#[test]
+fn client_and_server_allocator_arenas_() {
+    run_isolated_(|| async {
+        let state = TestState::new_(false);
+        let state_for_action = Arc::clone(&state);
+        with_connection_(state, move |client, _login_client, state| {
+            let _ = state_for_action;
+            async move {
+                let client_bump = client.bump().clone();
+                let baseline_client = client_bump.stats().live_bytes;
+                let baseline_server = state
+                    .server_bump_
+                    .lock()
+                    .expect("测试锁未中毒")
+                    .as_ref()
+                    .expect("server bump 已保存")
+                    .stats()
+                    .live_bytes;
+                let plug = PluggableMptpClient::new(client, MptpPlugins::empty());
+                let request = ArenaText {
+                    text: abs_str::String::from_str_in("arena-hello", client_bump.clone()),
+                };
+                let reply: ArenaText<mptp_smux::DefaultBump> = call_endpoint_async::<
+                    TestClientCfg,
+                    MptpPlugins,
+                    mptp_smux::DefaultBump,
+                    mptp_smux::DefaultBump,
+                    ArenaText<mptp_smux::DefaultBump>,
+                    ArenaText<mptp_smux::DefaultBump>,
+                >(
+                    &plug,
+                    AccessMethod::Call,
+                    "arena-echo",
+                    request,
+                    client_bump.clone(),
+                )
+                .may_cancel_with(NonCancellableToken::new())
+                .await
+                .expect("arena echo 调用应成功");
+                assert_eq!(reply.text.as_str(), "arena-hello");
+                assert!(
+                    client_bump.stats().live_bytes > baseline_client,
+                    "响应的字符串应分配在 Client arena"
+                );
+
+                let before = state.arena_before_.load(Ordering::SeqCst);
+                let during = state.arena_during_.load(Ordering::SeqCst);
+                assert!(
+                    during > before,
+                    "服务端请求体应分配在 MptpContext 的 arena（before={before}, during={during}）"
+                );
+
+                drop(reply);
+                assert_eq!(
+                    client_bump.stats().live_bytes,
+                    baseline_client,
+                    "客户端回复 DTO drop 后块应归还 Client arena"
+                );
+
+                let server_bump = state
+                    .server_bump_
+                    .lock()
+                    .expect("测试锁未中毒")
+                    .as_ref()
+                    .expect("server bump 已保存")
+                    .clone();
+                let mut reclaimed = false;
+                for _ in 0..100usize {
+                    if server_bump.stats().live_bytes <= baseline_server {
+                        reclaimed = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5u64)).await;
+                }
+                assert!(
+                    reclaimed,
+                    "请求结束后 servlet arena 应回落到基线（baseline={baseline_server}, now={}）",
+                    server_bump.stats().live_bytes
+                );
+            }
+        })
+        .await
+    });
 }

@@ -32,9 +32,9 @@ use zyn::{
 };
 
 use crate::model_::{
-    BorrowMode_, CallMethodModel_, CallParam_, ControllerModel_, EndpointMethodModel_,
-    EndpointParam_, EndpointSpec_, FreeFnModel_, ImplOfModel_, MethodKind_, ParamSource_,
-    PayloadShape_, ServiceModel_, TokenParam_, raw_ident_name_,
+    AllocGeneric_, BorrowMode_, CallMethodModel_, CallParam_, ControllerModel_,
+    EndpointMethodModel_, EndpointParam_, EndpointSpec_, FreeFnModel_, ImplOfModel_, MethodKind_,
+    ParamSource_, PayloadShape_, ServiceModel_, TokenParam_, raw_ident_name_,
 };
 
 /// `#[rpc]` 的参数形态。
@@ -308,6 +308,97 @@ fn validate_path_(path: &str, span: proc_macro2::Span, kind: &str) -> syn::Resul
     Result::Ok(())
 }
 
+/// 解析唯一的 allocator 类型泛型参数 `B`。
+///
+/// 只接受一个类型参数、统一命名 `B`，且其参数声明上必须直接带 `TrBumpListAlloc` 约束；
+/// 生命周期 / const / 额外类型参数与 where 子句继续拒绝（DTO 需要的额外约束写成参数
+/// 声明上的 bound，便于原样复制到生成物）。
+fn parse_alloc_generic_(
+    generics: &syn::Generics,
+    owner: &str,
+) -> syn::Result<Option<AllocGeneric_>> {
+    if generics.where_clause.is_some() {
+        return Result::Err(syn::Error::new(
+            generics.span(),
+            format!("`{owner}` 暂不支持泛型 where 子句；请把需要的约束写在内联 bound 上"),
+        ));
+    }
+    let mut type_params = Vec::new();
+    for param in &generics.params {
+        match param {
+            GenericParam::Type(ty) => type_params.push(ty.clone()),
+            GenericParam::Lifetime(lifetime) => {
+                return Result::Err(syn::Error::new(
+                    lifetime.span(),
+                    format!("`{owner}` 暂不支持泛型生命周期参数"),
+                ));
+            }
+            GenericParam::Const(constant) => {
+                return Result::Err(syn::Error::new(
+                    constant.span(),
+                    format!("`{owner}` 暂不支持 const 泛型参数"),
+                ));
+            }
+        }
+    }
+    let Option::Some(param) = type_params.pop() else {
+        return Result::Ok(Option::None);
+    };
+    if !type_params.is_empty() {
+        return Result::Err(syn::Error::new(
+            param.span(),
+            format!("`{owner}` 最多支持一个 allocator 泛型参数 `B`"),
+        ));
+    }
+    if param.ident != "B" {
+        return Result::Err(syn::Error::new(
+            param.ident.span(),
+            format!("`{owner}` 的 allocator 泛型参数必须命名为 `B`"),
+        ));
+    }
+    if param.default.is_some() {
+        return Result::Err(syn::Error::new(
+            param.span(),
+            format!("`{owner}` 的 allocator 泛型参数 `B` 不支持默认类型"),
+        ));
+    }
+    let bound_idents: Vec<String> = param
+        .bounds
+        .iter()
+        .filter_map(|bound| match bound {
+            TypeParamBound::Trait(trait_bound) => trait_bound
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string()),
+            _ => Option::None,
+        })
+        .collect();
+    if !bound_idents.iter().any(|ident| ident == "TrBumpListAlloc") {
+        return Result::Err(syn::Error::new(
+            param.span(),
+            format!("`{owner}` 的 allocator 泛型参数 `B` 必须带 `TrBumpListAlloc` 约束"),
+        ));
+    }
+    if !bound_idents
+        .iter()
+        .any(|ident| ident == "Allocator" || ident == "AllocatorClone")
+    {
+        return Result::Err(syn::Error::new(
+            param.span(),
+            format!(
+                "`{owner}` 的 allocator 泛型参数 `B` 还必须带 `Allocator` 或 \
+                 `AllocatorClone` 约束（denco 用它识别 allocator 参数；`BumpListAlloc` 满足 \
+                 `AllocatorClone`）"
+            ),
+        ));
+    }
+    Result::Ok(Option::Some(AllocGeneric_ {
+        ident_: param.ident.clone(),
+        param_: param,
+    }))
+}
+
 /// 分析一个 controller impl 块。
 ///
 /// 每个带 `#[rpc(call/view/head/... = "path")]` 的方法是一个端点；不带该属性的方法原样
@@ -337,18 +428,7 @@ pub(crate) fn analyze_controller_(
              不支持 trait impl",
         ));
     }
-    if !item.generics.params.is_empty() {
-        return Result::Err(syn::Error::new(
-            item.generics.span(),
-            "`#[rpc(controller = \"...\")]` 暂不支持泛型 impl",
-        ));
-    }
-    if let Some(where_clause) = &item.generics.where_clause {
-        return Result::Err(syn::Error::new(
-            where_clause.span(),
-            "`#[rpc(controller = \"...\")]` 暂不支持 impl 级 where 子句",
-        ));
-    }
+    let alloc_generic = parse_alloc_generic_(&item.generics, "controller impl")?;
 
     let self_ty = (*item.self_ty).clone();
 
@@ -411,6 +491,7 @@ pub(crate) fn analyze_controller_(
         controller_: controller,
         methods_: methods,
         middlewares_: middlewares,
+        alloc_generic_: alloc_generic,
     })
 }
 
@@ -994,18 +1075,7 @@ pub(crate) fn analyze_service_(
             "`#[rpc(service = \"...\", api = X)]` 不支持 auto trait",
         ));
     }
-    if !item.generics.params.is_empty() {
-        return Result::Err(syn::Error::new(
-            item.generics.span(),
-            "`#[rpc(service = \"...\", api = X)]` 暂不支持泛型 trait",
-        ));
-    }
-    if let Option::Some(where_clause) = &item.generics.where_clause {
-        return Result::Err(syn::Error::new(
-            where_clause.span(),
-            "`#[rpc(service = \"...\", api = X)]` 暂不支持 trait 级 where 子句",
-        ));
-    }
+    let alloc_generic = parse_alloc_generic_(&item.generics, "Call service trait")?;
 
     let mut methods = Vec::new();
     for trait_item in &item.items {
@@ -1043,6 +1113,7 @@ pub(crate) fn analyze_service_(
         api_: api,
         call_enum_ident_: call_enum_ident,
         methods_: methods,
+        alloc_generic_: alloc_generic,
     })
 }
 
@@ -1066,18 +1137,7 @@ pub(crate) fn analyze_impl_of_(item: &ItemImpl, api: Path) -> syn::Result<ImplOf
             "`#[rpc(impl_of(X))]` 只能用于 trait impl（`impl RoomService for RoomServiceImpl`）",
         ));
     };
-    if !item.generics.params.is_empty() {
-        return Result::Err(syn::Error::new(
-            item.generics.span(),
-            "`#[rpc(impl_of(X))]` 暂不支持泛型 impl",
-        ));
-    }
-    if let Option::Some(where_clause) = &item.generics.where_clause {
-        return Result::Err(syn::Error::new(
-            where_clause.span(),
-            "`#[rpc(impl_of(X))]` 暂不支持 impl 级 where 子句",
-        ));
-    }
+    let alloc_generic = parse_alloc_generic_(&item.generics, "impl_of")?;
 
     let self_ty = (*item.self_ty).clone();
     let Some(self_ident) = simple_type_ident_(&self_ty) else {
@@ -1122,6 +1182,7 @@ pub(crate) fn analyze_impl_of_(item: &ItemImpl, api: Path) -> syn::Result<ImplOf
         api_path_: api,
         api_ident_: api_ident,
         methods_: methods,
+        alloc_generic_: alloc_generic,
     })
 }
 

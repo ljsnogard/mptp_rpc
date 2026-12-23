@@ -93,7 +93,8 @@ impl TrEndpointHandler<SrvCfg> for EchoHandler_ {
         'f: 'x,
     {
         async move {
-            let text: String = rpc_core_v1::serving::decode_body_async(ctx.session_mut()).await?;
+            let text: String =
+                rpc_core_v1::serving::decode_body_async(ctx.session_mut(), Global).await?;
             let reply = format!("echo:{text}");
             let bytes = reply.into_bytes();
             let mut reader = SliceBuffRead::new(&bytes[..]);

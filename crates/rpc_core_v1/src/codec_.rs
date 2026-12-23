@@ -19,7 +19,7 @@
 //! [`TrEncode`] / [`TrDecode`] directly; this module only pins the RPC MessagePack format
 //! configuration and adapts those traits to `mp_denco` and the buffex async drivers.
 
-use alloc::{alloc::Global, string::String};
+use alloc::string::String;
 use core::fmt;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
@@ -83,17 +83,23 @@ where
     Result::Ok(())
 }
 
-/// 从读口解出一个业务值。
+/// 从读口解出一个业务值，并用调用者传入的 arena 承载分配。
 ///
-/// 解码使用 denco 的 [`TrDecode`] 与 `Global` allocator；RPC body 的业务值当前按
-/// owned 值收发，不接入借用 arena。
-pub(crate) async fn decode_from_async_<V, R, K>(rx: &mut R, cancel: K) -> Result<V, CodecError>
+/// `V::Alloc` 由 denco 的 [`TrDecode`] 决定：0 个 allocator 参数的 DTO 是 `Global`，
+/// 带一个 allocator 参数的 DTO 是调用者选择的 `B`（例如 `BumpListAlloc`）。这里不再
+/// 硬编码 `Global`，而是以 [`DecodeCtx::value`] 把 `alloc` 交给 decoder。
+pub(crate) async fn decode_from_async_<V, R, K>(
+    rx: &mut R,
+    alloc: V::Alloc,
+    cancel: K,
+) -> Result<V, CodecError>
 where
-    V: TrDecode<Alloc = Global>,
+    V: TrDecode,
+    V::Alloc: Clone,
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
-    let ctx = DecodeCtx::<Global, _>::default_alloc(K_BODY_MESSAGE);
+    let ctx = DecodeCtx::value(K_BODY_MESSAGE, alloc);
     let decoder = MpDecoder::new(<V as TrDecode>::decoder_with_ctx(ctx), K_BODY_FORMAT);
     rx.decode_async(decoder)
         .may_cancel_with(cancel)

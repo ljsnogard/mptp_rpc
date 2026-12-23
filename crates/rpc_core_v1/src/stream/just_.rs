@@ -142,12 +142,18 @@ impl<T> Drop for Just<'_, T> {
 ///     Ok(())
 /// }
 /// ```
-pub struct TypedJustFlux<'f, R, T> {
+pub struct TypedJustFlux<'f, R, T>
+where
+    T: TrDecode,
+{
     /// 底层读口；守卫推进后放回。
     reader_: Rc<RefCell<Option<R>>>,
 
     /// 共享守卫状态。
     state_: SharedState_,
+
+    /// 本 flux 逐项解码时使用的 arena；每个 item 从它分配。
+    alloc_: T::Alloc,
 
     /// 生命周期与 `T` 的动量标记。
     _marker_: super::Marker_<'f, T>,
@@ -156,13 +162,19 @@ pub struct TypedJustFlux<'f, R, T> {
 impl<'f, R, T> TypedJustFlux<'f, R, T>
 where
     R: 'f,
-    T: 'f,
+    T: TrDecode + 'f,
+    T::Alloc: Clone,
 {
-    /// 在给定读口上构造 flux。
-    pub fn new(reader: R) -> Self {
+    /// 在给定读口上构造 flux，并把每个 item 解码进 `alloc` 指定的 arena。
+    ///
+    /// 这是带 allocator 泛型 DTO 的入口：`T::Alloc` 是 DTO 自己的 allocator 类型
+    /// （例如 `BumpListAlloc`），flux 会为每个 item 克隆这个句柄并交给 denco 的
+    /// `DecodeCtx::value`。只需要 `Global` 的旧 DTO 用 [`new`](Self::new)。
+    pub fn new_in(reader: R, alloc: T::Alloc) -> Self {
         TypedJustFlux {
             reader_: Rc::new(RefCell::new(Option::Some(reader))),
             state_: Rc::new(RefCell::new(GuardState_::default())),
+            alloc_: alloc,
             _marker_: PhantomData,
         }
     }
@@ -174,10 +186,30 @@ where
     }
 }
 
+impl<'f, R, T> TypedJustFlux<'f, R, T>
+where
+    R: 'f,
+    T: TrDecode<Alloc = Global> + 'f,
+{
+    /// 在给定读口上构造 `Global` 解码的 flux。
+    ///
+    /// 这是旧 DTO（`TrDecode::Alloc = Global`）的兼容入口；需要自定义 arena 时用
+    /// [`new_in`](Self::new_in)。
+    pub fn new(reader: R) -> Self {
+        TypedJustFlux {
+            reader_: Rc::new(RefCell::new(Option::Some(reader))),
+            state_: Rc::new(RefCell::new(GuardState_::default())),
+            alloc_: Global,
+            _marker_: PhantomData,
+        }
+    }
+}
+
 impl<'f, R, T> TrFlux<Just<'f, T>> for TypedJustFlux<'f, R, T>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrDecode<Alloc = Global> + 'f,
+    T: TrDecode + 'f,
+    T::Alloc: Clone + 'f,
 {
     type Iter<'x>
         = JustIter<'f, R, T>
@@ -193,18 +225,25 @@ where
         ready(JustIter {
             reader_: Rc::clone(&self.reader_),
             state_: Rc::clone(&self.state_),
+            alloc_: self.alloc_.clone(),
             _marker_: PhantomData,
         })
     }
 }
 
 /// [`TypedJustFlux`] 的迭代器：每条 `next_async` 解出一个值并交出 [`Just`]。
-pub struct JustIter<'f, R, T> {
+pub struct JustIter<'f, R, T>
+where
+    T: TrDecode,
+{
     /// 与 flux 共享的读口。
     reader_: Rc<RefCell<Option<R>>>,
 
     /// 与 flux 共享的守卫状态。
     state_: SharedState_,
+
+    /// 逐项解码使用的 arena 句柄。
+    alloc_: T::Alloc,
 
     /// 生命周期与 `T` 的动量标记。
     _marker_: super::Marker_<'f, T>,
@@ -213,7 +252,8 @@ pub struct JustIter<'f, R, T> {
 impl<'f, R, T> TrAsyncIterator for JustIter<'f, R, T>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrDecode<Alloc = Global> + 'f,
+    T: TrDecode + 'f,
+    T::Alloc: Clone + 'f,
 {
     type Item = Just<'f, T>;
 
@@ -227,7 +267,8 @@ where
     fn next_async(&mut self) -> Self::NextAsync<'_> {
         let reader = Rc::clone(&self.reader_);
         let state = Rc::clone(&self.state_);
-        StreamFuture::new(async move { just_next_async_(reader, state).await })
+        let alloc = self.alloc_.clone();
+        StreamFuture::new(async move { just_next_async_(reader, state, alloc).await })
     }
 }
 
@@ -252,10 +293,12 @@ impl Drop for AbortOnDrop_ {
 async fn just_next_async_<'f, R, T>(
     reader_: Rc<RefCell<Option<R>>>,
     state: SharedState_,
+    alloc: T::Alloc,
 ) -> Result<Just<'f, T>, StreamError>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrDecode<Alloc = Global> + 'f,
+    T: TrDecode + 'f,
+    T::Alloc: Clone,
 {
     {
         let guard = state.borrow();
@@ -279,7 +322,8 @@ where
         armed_: true,
     };
 
-    let decoded = crate::codec_::decode_from_async_(&mut reader, NonCancellableToken::new()).await;
+    let decoded =
+        crate::codec_::decode_from_async_(&mut reader, alloc, NonCancellableToken::new()).await;
     let value = match decoded {
         Result::Ok(value) => value,
         Result::Err(err) => {

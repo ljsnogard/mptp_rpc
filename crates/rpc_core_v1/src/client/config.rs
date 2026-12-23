@@ -22,8 +22,17 @@ use crate::x_deps::{abs_mm, abs_mptp, abs_smux, mptp_smux};
 
 /// 一个 MPTP RPC 客户端所需的配置。
 ///
-/// 它只补 `mptp_smux` 没有回答的那一块：本端的内存分配约定。
-pub trait TrRpcClientConfig: mptp_smux::client::config::TrConfig + Sized {
+/// 泛型参数 `B` 是客户端的 arena 类型（默认 `mptp_smux::DefaultBump`，与
+/// `PluggableMptpClient<C, P, B>` 一致）；它只补 `mptp_smux` 没有回答的那一块：本端的
+/// 内存分配约定。
+pub trait TrRpcClientConfig<B = mptp_smux::DefaultBump>:
+    mptp_smux::client::config::TrConfig<B> + Sized
+where
+    B: mptp_smux::x_deps::bumplist_alloc::TrBumpListAlloc
+        + core::alloc::AllocatorClone
+        + Send
+        + Sync,
+{
     /// 本端的内存分配约定（共享连接对象与子流 ring 各自的分配器）。
     type AllocCfg: TrRpcClientAllocConfig;
 }

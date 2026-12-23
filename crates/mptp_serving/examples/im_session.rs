@@ -45,9 +45,8 @@ use abs_buff::{TrBuffRead, TrBuffWrite, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use mptp_serving::{
-    AppServices, DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture,
-    MptpContext, NextFn, RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware,
-    bump_future_,
+    AppServices, DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture, MptpContext,
+    NextFn, RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, bump_future_,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -152,7 +151,7 @@ where
         'f: 'x,
     {
         async move {
-            let name: String = decode_body_async(ctx.session_mut()).await?;
+            let name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let user = format!("user:{name}");
             write_ok_async(ctx.session_mut(), &user).await?;
             Result::Ok(())
