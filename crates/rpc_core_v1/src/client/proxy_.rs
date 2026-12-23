@@ -22,6 +22,7 @@ use alloc::{
 use core::{borrow::Borrow, marker::PhantomData, mem::MaybeUninit};
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
+use abs_denco::message::{TrDecode, TrEncode};
 use abs_mptp::{
     client::{TrMptpClient, TrRoundtripSession},
     spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
@@ -33,7 +34,6 @@ use mptp_wire::{Headers, RequestPrefix};
 
 use crate::{
     client as rpc_client,
-    codec_::TrBodyCodec,
     messaging::body_::{
         BodyRing_, K_BODY_RING_CAP_, decode_from_async_, encode_into_async_, read_body_async_,
     },
@@ -186,8 +186,8 @@ where
     C: rpc_client::TrRpcClientConfig,
     P: TrMptpPluginsManager,
     I: TrRpcInterface,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
     TyTok: TrCancellationToken,
 {
     let client = proxy.client();
@@ -276,7 +276,7 @@ pub fn call_endpoint_no_body_async<'f, C, P, Req>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
 {
     EndpointCallNoBodyAsync::new(client, method, path.to_string(), request, Option::None)
 }
@@ -300,7 +300,7 @@ pub fn call_endpoint_no_body_with_headers_async<'f, C, P, Req>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
 {
     EndpointCallNoBodyAsync::new(client, method, location, request, extra_headers)
 }
@@ -319,7 +319,7 @@ async fn endpoint_call_no_body_async_<'f, C, P, Req, K>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
     K: TrCancellationToken,
 {
     let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
@@ -408,8 +408,8 @@ pub fn call_endpoint_typed_async<'f, C, P, Req, Rep>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
 {
     call_endpoint_typed_with_headers_async::<C, P, Req, Rep>(
         client,
@@ -445,8 +445,8 @@ pub fn call_endpoint_typed_with_headers_async<'f, C, P, Req, Rep>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
 {
     EndpointCallTypedAsync::<'f, 'f, C, P, Req, Rep>::new(
         client,
@@ -479,8 +479,8 @@ pub fn call_endpoint_typed_with_owned_location_async<'f, C, P, Req, Rep>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
 {
     EndpointCallTypedAsync::<'f, 'f, C, P, Req, Rep>::new(
         client,
@@ -507,8 +507,8 @@ async fn endpoint_call_typed_async_<'f, C, P, Req, Rep, K>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
     K: TrCancellationToken,
 {
     let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
@@ -606,8 +606,8 @@ where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
     I: TrRpcInterface + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
 {
     UnaryCallAsync::<'a, 'f, 'f, C, P, I, Req, Rep>::new(proxy, service, request)
 }
@@ -632,8 +632,8 @@ pub fn call_endpoint_async<'f, C, P, Req, Rep>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
 {
     EndpointCallAsync::new(client, method, path.to_string(), request)
 }
@@ -651,8 +651,8 @@ async fn endpoint_call_async_<'f, C, P, Req, Rep, K>(
 where
     C: crate::client::TrRpcClientConfig + 'f,
     P: TrMptpPluginsManager + 'f,
-    Req: TrBodyCodec + 'f,
-    Rep: TrBodyCodec + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
     K: TrCancellationToken,
 {
     let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();

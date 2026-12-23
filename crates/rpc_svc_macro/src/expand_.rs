@@ -1561,8 +1561,6 @@ fn payload_struct_(method: &CallMethodModel_) -> ::zyn::TokenStream {
         pub struct #ident {
             #(#fields)*
         }
-
-        ::rpc_core_v1::impl_body_codec!(#ident);
     }
 }
 
@@ -1601,8 +1599,6 @@ fn service_call_enum_(model: &ServiceModel_) -> ::zyn::TokenStream {
         #vis enum #enum_ident {
             #(#variants)*
         }
-
-        ::rpc_core_v1::impl_body_codec!(#enum_ident);
     }
 }
 
@@ -1850,7 +1846,7 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
             where
                 C: TrConfig<B>,
                 B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-                T: ::rpc_core_v1::TrBodyCodec,
+                T: ::rpc_core_v1::x_deps::abs_denco::message::TrEncode,
             {
                 match result {
                     Result::Ok(value) => {

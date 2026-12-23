@@ -125,8 +125,6 @@ struct PushItem {
     text: String,
 }
 
-rpc_core_v1::impl_body_codec!(PushItem);
-
 /// 服务端共享的测试状态：命中次数与最近一次验证到的凭据。
 struct TestState {
     /// `/public` handler 命中次数。

@@ -41,7 +41,7 @@ It re-exports the configuration types, client proxy traits, `MptpClient` / `Mptp
 cancellation traits, `Shared` / `CoreAlloc` / `TrConnection`, the unified error / result
 types, the typed-stream guards and type-id contract (plus denco's `TrHasTypeId` /
 `denco_type_ids!` / `check_unique` when `type-id` is on), and the
-`gen_may_cancel_future` / `TrEncodable` / `TrDecodable` macros. Re-exports only; no
+`gen_may_cancel_future` / `Encode` / `Decode` macros. Re-exports only; no
 visibility or behavior changes.
 
 ## Typed Pull / Push
@@ -114,9 +114,9 @@ headers, never mismatches.
 **denco's structured type fingerprint**, not allocated by hand:
 
 ```rust
-use denco_macro::{TrDecodable, TrEncodable, TrHasTypeId};
+use denco_macro::{Decode, Encode, TrHasTypeId};
 
-#[derive(TrDecodable, TrEncodable, TrHasTypeId)]
+#[derive(Decode, Encode, TrHasTypeId)]
 pub struct ChatMessage {
     pub text: String,
 }

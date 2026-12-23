@@ -8,11 +8,16 @@
 //! The cases use only the public `rpc_core_v1` API over in-memory readers/writers; no
 //! real TCP is involved. Transport adapters are covered by their own crate tests.
 
-use abs_denco::driver::buffex::{XtBuffReadDecode, XtBuffWriteEncode};
+use std::alloc::Global;
+
+use abs_denco::{
+    driver::buffex::{XtBuffReadDecode, XtBuffWriteEncode},
+    message::{DecodeCtx, TrDecode, TrEncode},
+};
 use futures::executor::block_on;
 use mp_denco::message::{MpDecoder, MpEncoder};
 use rpc_core_v1::{
-    codec_::{K_BODY_FORMAT, TrBodyCodec},
+    codec_::{K_BODY_FORMAT, K_BODY_MESSAGE},
     stream::{
         Just, StreamError, StreamFuture, TrSuffixFinish, TrSuffixWrite, TypedJustFlux,
         TypedSlotFlux,
@@ -34,8 +39,11 @@ async fn encode_two_(a: &str, b: &str) -> Vec<u8> {
         let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         for text in [a, b] {
             let value = text.to_string();
-            let mut encoder = MpEncoder::new(value.body_encoder(), K_BODY_FORMAT);
-            sink.encode_async::<_, str>(&mut encoder)
+            let mut encoder = MpEncoder::new(
+                TrEncode::encoder_with_ctx(&value, K_BODY_MESSAGE),
+                K_BODY_FORMAT,
+            );
+            sink.encode_async::<_, String>(&mut encoder)
                 .may_cancel_with(NonCancellableToken::new())
                 .await
                 .expect("编码值");
@@ -51,12 +59,22 @@ async fn encode_two_(a: &str, b: &str) -> Vec<u8> {
 async fn decode_two_(bytes: &[u8]) -> (String, String) {
     let mut src = SliceBuffRead::new(bytes);
     let first = src
-        .decode_async(MpDecoder::new(String::body_decoder(), K_BODY_FORMAT))
+        .decode_async(MpDecoder::new(
+            <String as TrDecode>::decoder_with_ctx(DecodeCtx::<Global, _>::default_alloc(
+                K_BODY_MESSAGE,
+            )),
+            K_BODY_FORMAT,
+        ))
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("解第一个值");
     let second = src
-        .decode_async(MpDecoder::new(String::body_decoder(), K_BODY_FORMAT))
+        .decode_async(MpDecoder::new(
+            <String as TrDecode>::decoder_with_ctx(DecodeCtx::<Global, _>::default_alloc(
+                K_BODY_MESSAGE,
+            )),
+            K_BODY_FORMAT,
+        ))
         .may_cancel_with(NonCancellableToken::new())
         .await
         .expect("解第二个值");

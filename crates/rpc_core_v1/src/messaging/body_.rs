@@ -13,7 +13,7 @@
 //! `send_req_body_async` drains the other half; the ring is only a bounded concurrency
 //! window, not a size limit. Decoding reads directly through a limited / chunked view.
 
-use alloc::{format, string::ToString, vec, vec::Vec};
+use alloc::{alloc::Global, format, string::ToString, vec, vec::Vec};
 use core::mem::MaybeUninit;
 
 #[cfg(test)]
@@ -24,13 +24,14 @@ use abs_buff::{
     error::{ReadErrTag, TrTaggedError},
 };
 use abs_cancel::{TrCancellationToken, TrMayCancel};
+use abs_denco::message::{TrDecode, TrEncode};
 use buffex::ring::Ring;
 #[cfg(test)]
 use mptp_wire::chunked::ChunkedReader;
 use mptp_wire::limited::LimitedReader;
 
 use super::error_::{RpcError, RpcResult};
-use crate::codec_::{CodecError, TrBodyCodec};
+use crate::codec_::CodecError;
 use crate::x_deps::{abs_buff, abs_cancel};
 
 /// 编码 / 发送之间的 ring 窗口（字节）。
@@ -53,7 +54,7 @@ pub(crate) type BodyRing_ = Ring<[MaybeUninit<u8>; K_BODY_RING_CAP_]>;
 /// 业务值无法编码，或写口报错时返回 [`RpcError::Encode`]。
 pub(crate) async fn encode_into_async_<V, T, K>(value: &V, tx: &mut T, cancel: K) -> RpcResult<()>
 where
-    V: TrBodyCodec,
+    V: TrEncode,
     T: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
@@ -72,7 +73,7 @@ where
 /// 字节不是合法编码或 schema 不匹配时返回 [`RpcError::Decode`]。
 pub(crate) async fn decode_from_async_<V, R, K>(rx: &mut R, cancel: K) -> RpcResult<V>
 where
-    V: TrBodyCodec,
+    V: TrDecode<Alloc = Global>,
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
@@ -93,7 +94,7 @@ pub(crate) async fn decode_body_from_async_<V, R, K>(
     cancel: K,
 ) -> RpcResult<V>
 where
-    V: TrBodyCodec,
+    V: TrDecode<Alloc = Global>,
     R: TrBuffRead<u8> + TrConsumerState,
     K: TrCancellationToken,
 {
@@ -185,7 +186,7 @@ where
 #[cfg(test)]
 pub(crate) async fn decode_slice_async_<T>(bytes: &[u8]) -> RpcResult<T>
 where
-    T: TrBodyCodec,
+    T: TrDecode<Alloc = Global>,
 {
     let mut slice = crate::x_deps::abs_buff::SliceBuffRead::new(bytes);
     decode_from_async_::<T, _, _>(&mut slice, abs_cancel::NonCancellableToken::new()).await
@@ -227,7 +228,7 @@ mod tests_ {
     /// 把一个值经栈上 ring 边编码边读出。
     fn encode_via_ring_<T>(value: &T) -> Vec<u8>
     where
-        T: TrBodyCodec,
+        T: TrEncode,
     {
         let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
         let (mut writer, mut reader) = BodyRing_::split(&mut ring);

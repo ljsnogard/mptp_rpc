@@ -31,8 +31,6 @@ pub struct EchoReply {
     pub text: String,
 }
 
-rpc_core_v1::impl_body_codec!(EchoReply);
-
 /// 使用借用参数的 service 契约。
 #[rpc(service = "no-std/probe", api = ProbeSvc)]
 pub trait ProbeService {

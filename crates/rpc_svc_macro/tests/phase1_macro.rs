@@ -55,10 +55,6 @@ pub struct Message {
     pub text: String,
 }
 
-rpc_core_v1::impl_body_codec!(RoomSummary);
-rpc_core_v1::impl_body_codec!(RoomSnapshot);
-rpc_core_v1::impl_body_codec!(Message);
-
 /// 房间服务：0 参 / 1 参 / 多参 / 借用参数各一个方法。
 #[rpc(service = "im/v1/room", api = RoomSvc)]
 pub trait RoomService {
@@ -143,7 +139,6 @@ pub struct JoinRequest {
     /// 期望显示名。
     pub name: String,
 }
-rpc_core_v1::impl_body_codec!(JoinRequest);
 
 /// 场景响应。
 #[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
@@ -154,7 +149,6 @@ pub struct PlanetDescriptor {
     /// 行星名。
     pub name: String,
 }
-rpc_core_v1::impl_body_codec!(PlanetDescriptor);
 
 /// 场景业务错误。
 #[derive(Debug)]

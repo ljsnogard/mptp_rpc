@@ -51,7 +51,6 @@ pub mod codec_;
 mod config_;
 pub mod prep;
 
-pub use codec_::TrBodyCodec;
 pub use config_::{ClientConfig, ServingConfig, TrDefaultDock, TrUserConn};
 
 /// 本 crate 依赖的外部 crate 转出，供下游与宏生成代码不必逐条声明版本。

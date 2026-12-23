@@ -9,7 +9,7 @@
 //! `next_async` decodes the current value and hands out a one-shot guard. The next item is
 //! rejected until the guard is taken; dropping an untaken guard aborts the whole stream.
 
-use alloc::{rc::Rc, string::ToString};
+use alloc::{alloc::Global, rc::Rc, string::ToString};
 use core::{
     cell::RefCell,
     future::{Ready, ready},
@@ -19,10 +19,10 @@ use core::{
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::NonCancellableToken;
+use abs_denco::message::TrDecode;
 
 use super::error_::ready_async_;
 use crate::{
-    codec_::TrBodyCodec,
     stream::{StreamError, StreamFuture},
     x_deps::{abs_async_iter, abs_buff, abs_cancel},
 };
@@ -177,7 +177,7 @@ where
 impl<'f, R, T> TrFlux<Just<'f, T>> for TypedJustFlux<'f, R, T>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrDecode<Alloc = Global> + 'f,
 {
     type Iter<'x>
         = JustIter<'f, R, T>
@@ -213,7 +213,7 @@ pub struct JustIter<'f, R, T> {
 impl<'f, R, T> TrAsyncIterator for JustIter<'f, R, T>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrDecode<Alloc = Global> + 'f,
 {
     type Item = Just<'f, T>;
 
@@ -255,7 +255,7 @@ async fn just_next_async_<'f, R, T>(
 ) -> Result<Just<'f, T>, StreamError>
 where
     R: TrBuffRead<u8> + TrConsumerState + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrDecode<Alloc = Global> + 'f,
 {
     {
         let guard = state.borrow();

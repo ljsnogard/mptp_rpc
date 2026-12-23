@@ -10,11 +10,12 @@
 //! typed flux. They run through the standard pluggable client request lifecycle; the
 //! transport stays byte-only.
 
-use alloc::format;
+use alloc::{alloc::Global, format};
 use core::borrow::Borrow;
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
+use abs_denco::message::{TrDecode, TrEncode};
 use abs_mptp::{
     client::{TrMptpClient, TrRoundtripSession},
     spec::{Status, access_method::AccessMethod},
@@ -29,7 +30,6 @@ use mptp_wire::{Headers, RequestPrefix};
 
 use crate::{
     client::TrRpcClientConfig,
-    codec_::TrBodyCodec,
     messaging::{RpcError, RpcResult, body_::read_body_async_},
     stream::{
         AcceptType, RpcDataTypeInfo, TypedJustFlux, TypedSlotFlux, apply_request_type_headers,
@@ -61,7 +61,7 @@ where
     C: TrRpcClientConfig + 'static,
     P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrBodyCodec + 'static,
+    T: TrDecode<Alloc = Global> + 'static,
 {
     OpenPullAsync::new(client, path, info)
 }
@@ -79,7 +79,7 @@ where
     C: TrRpcClientConfig + 'static,
     P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrBodyCodec + 'static,
+    T: TrDecode<Alloc = Global> + 'static,
     K: TrCancellationToken,
 {
     let accept = info
@@ -165,7 +165,7 @@ where
     C: TrRpcClientConfig + 'static,
     P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrBodyCodec + 'static,
+    T: TrEncode + 'static,
 {
     OpenPushAsync::new(client, path, info)
 }
@@ -183,7 +183,7 @@ where
     C: TrRpcClientConfig + 'static,
     P: TrMptpPluginsManager + 'f,
     ChannelRx<C>: TrBuffRead<u8> + TrConsumerState + 'static,
-    T: TrBodyCodec + 'static,
+    T: TrEncode + 'static,
     K: TrCancellationToken,
 {
     let Some(_id) = info.request_suffix() else {

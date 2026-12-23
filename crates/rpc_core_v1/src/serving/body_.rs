@@ -19,10 +19,14 @@
 //! Bodies are MessagePack. Replies stream through a small stack ring exactly like request
 //! bodies: the ring is a concurrency window, never a message-size limit.
 
-use alloc::string::{String, ToString};
+use alloc::{
+    alloc::Global,
+    string::{String, ToString},
+};
 use core::{alloc::AllocatorClone, mem::MaybeUninit};
 
 use abs_cancel::NonCancellableToken;
+use abs_denco::message::{TrDecode, TrEncode};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use futures::future::join;
 use mptp_smux::{
@@ -32,7 +36,6 @@ use mptp_smux::{
 };
 
 use crate::{
-    codec_::TrBodyCodec,
     messaging::body_::{BodyRing_, K_BODY_RING_CAP_, encode_into_async_},
     serving::types_::{RpcDataTypeInfo, typed_response},
     x_deps::{abs_cancel, abs_mptp},
@@ -60,7 +63,7 @@ pub async fn decode_body_async<C, B, T>(session: &mut ServingSession<C, B>) -> R
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    T: TrBodyCodec,
+    T: TrDecode<Alloc = Global>,
 {
     let mut body = session.req_body_async().await?;
     let value = crate::codec_::decode_from_async_(&mut body, NonCancellableToken::new())
@@ -84,7 +87,7 @@ pub async fn write_ok_async<C, B, T>(
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    T: TrBodyCodec,
+    T: TrEncode,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -143,7 +146,7 @@ pub async fn write_typed_value_async<C, B, T>(
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    T: TrBodyCodec,
+    T: TrEncode,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -200,7 +203,7 @@ pub async fn write_stream_item_async<'b, C, B, T>(
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-    T: TrBodyCodec,
+    T: TrEncode,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);

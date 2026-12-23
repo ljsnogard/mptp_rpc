@@ -39,7 +39,7 @@ let servlet = mptp_smux::serving::MptpServlet::<ServingCfg, _>::new(router);
 ```
 
 `root` 是 `RadixRouter` 的兜底端点（未命中时由它响应）。上面的 `HelloRequest` /
-`HelloReply` 需要 denco 的 `TrEncodable` / `TrDecodable`（并实现 `TrDataTypeId` 以写
+`HelloReply` 需要 denco 的 `Encode` / `Decode`（并实现 `TrDataTypeId` 以写
 类型头），`GreetError` 需要实现 `rpc_core_v1::serving::TrReplyError`。
 
 ## 组织服务端代码的六种方式
@@ -276,7 +276,8 @@ let reply: HelloReply = proxy.hello(req).may_cancel_with(token).await?;
 - 尾参令牌：唯一泛型类型参数 + 最后一个参数 + `TrCancellationToken` 约束；
 - 自由函数：路径取完整值（无 `interface` 前缀）、不生成客户端代理、端点声明写在
   `#[rpc(方法 = "完整路径")]` 上；
-- 业务类型需要 denco 的 `TrEncodable` / `TrDecodable`；
+- 业务类型需要 denco 的 `Encode` / `Decode`；body 类型解码按 denco
+  `TrDecode<Alloc = Global>` 处理（RPC 层不再定义 body codec trait）；
 - 生成代码会调用 `gen_mcf2`，controller / Pull 形态的协议 crate 需要
   `#![feature(impl_trait_in_assoc_type)]`；
 - Call service trait 形态另需 `#![feature(associated_type_defaults)]`（隐藏关联类型带

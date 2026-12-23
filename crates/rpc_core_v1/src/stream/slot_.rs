@@ -21,6 +21,7 @@ use core::{
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffFlush, TrBuffWrite};
 use abs_cancel::{NonCancellableToken, TrMayCancel};
+use abs_denco::message::TrEncode;
 use mptp_smux::{
     client::{
         RequestSuffixStream, RequestSuffixWriter, Response,
@@ -33,7 +34,6 @@ use mptp_smux::{
 };
 
 use crate::{
-    codec_::TrBodyCodec,
     stream::{StreamError, StreamFuture},
     x_deps::{abs_async_iter, abs_buff, abs_cancel, mptp_smux},
 };
@@ -169,7 +169,7 @@ pub struct Slot<'f, T, W> {
 
 impl<'f, T, W> Slot<'f, T, W>
 where
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
     W: TrSuffixWrite + 'f,
 {
     /// 把 `value` 直接编码进底层 suffix 的写 buff。
@@ -313,7 +313,7 @@ where
 impl<'f, W, T> TrFlux<Slot<'f, T, W>> for TypedSlotFlux<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
 {
     type Iter<'x>
         = SlotIter<'f, W, T>
@@ -349,7 +349,7 @@ pub struct SlotIter<'f, W, T> {
 impl<'f, W, T> SlotIter<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
 {
     /// 结束写流：半关闭 writer 并完成收尾（客户端读回复 / 服务端 `finish`）。
     ///
@@ -377,7 +377,7 @@ where
 impl<'f, W, T> TrAsyncIterator for SlotIter<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
 {
     type Item = Slot<'f, T, W>;
 
