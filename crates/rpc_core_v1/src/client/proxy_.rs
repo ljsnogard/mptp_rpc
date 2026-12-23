@@ -638,6 +638,33 @@ where
     EndpointCallAsync::new(client, method, path.to_string(), request)
 }
 
+/// 发起一次按指定访问方法与**运行期 location** 的 unary 调用。
+///
+/// 与 [`call_endpoint_async`] 的区别只在路径不需要是 `&'static str`：适用 controller
+/// 形态中由路径参数拼出的动态 location（例如 `/im/v1/rooms/3/channels/7/join`）。
+/// 不使用方法级类型头（由服务端 `TypePolicy::Optional` 放行缺省类型头），因此调用方
+/// 不需要持有服务端 controller 生成的 `RpcDataTypeInfo` 常量。
+///
+/// # Errors
+///
+/// 同 [`call_endpoint_async`]：传输 / 编解码 / 远端非 `200` 状态分别映射成对应的
+/// [`RpcError`]。
+#[allow(clippy::needless_lifetimes)]
+pub fn call_endpoint_with_owned_location_async<'f, C, P, Req, Rep>(
+    client: &'f PluggableMptpClient<C, P>,
+    method: AccessMethod,
+    location: String,
+    request: Req,
+) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
+where
+    C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
+    Req: TrEncode + 'f,
+    Rep: TrDecode<Alloc = Global> + 'f,
+{
+    EndpointCallAsync::new(client, method, location, request)
+}
+
 /// [`call_endpoint_async`] 的 step 函数。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(EndpointCall, pub(crate), new(pub(crate)))]

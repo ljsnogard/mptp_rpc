@@ -54,7 +54,7 @@ use crate::{
 #[allow(clippy::needless_lifetimes)]
 pub fn open_pull_async<'f, C, P, T>(
     client: &'f PluggableMptpClient<C, P>,
-    path: &'static str,
+    path: &'f str,
     info: RpcDataTypeInfo,
 ) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedJustFlux<'static, ChannelRx<C>, T>>> + 'f
 where
@@ -71,7 +71,7 @@ where
 #[gen_may_cancel_future(OpenPull, new(pub(crate)))]
 async fn open_pull_async_<'f, C, P, T, K>(
     client: &'f PluggableMptpClient<C, P>,
-    path: &'static str,
+    path: &'f str,
     info: RpcDataTypeInfo,
     cancel: K,
 ) -> RpcResult<TypedJustFlux<'static, ChannelRx<C>, T>>
@@ -158,9 +158,9 @@ where
 #[allow(clippy::needless_lifetimes)]
 pub fn open_push_async<'f, C, P, T>(
     client: &'f PluggableMptpClient<C, P>,
-    path: &'static str,
+    path: &'f str,
     info: RpcDataTypeInfo,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedSlotFlux<'f, RequestSuffixStream<C>, T>>> + 'f
+) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<TypedSlotFlux<'static, RequestSuffixStream<C>, T>>> + 'f
 where
     C: TrRpcClientConfig + 'static,
     P: TrMptpPluginsManager + 'f,
@@ -175,10 +175,10 @@ where
 #[gen_may_cancel_future(OpenPush, new(pub(crate)))]
 async fn open_push_async_<'f, C, P, T, K>(
     client: &'f PluggableMptpClient<C, P>,
-    path: &'static str,
+    path: &'f str,
     info: RpcDataTypeInfo,
     cancel: K,
-) -> RpcResult<TypedSlotFlux<'f, RequestSuffixStream<C>, T>>
+) -> RpcResult<TypedSlotFlux<'static, RequestSuffixStream<C>, T>>
 where
     C: TrRpcClientConfig + 'static,
     P: TrMptpPluginsManager + 'f,
