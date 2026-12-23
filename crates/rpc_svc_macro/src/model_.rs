@@ -94,6 +94,9 @@ pub(crate) struct ControllerModel_ {
 
     /// 全部端点方法。
     pub(crate) methods_: Vec<EndpointMethodModel_>,
+
+    /// controller 安装时需要追加到 router 的中间件表达式（按声明顺序）。
+    pub(crate) middlewares_: Vec<syn::Path>,
 }
 
 /// 一个端点方法的模型。
@@ -116,6 +119,44 @@ pub(crate) struct EndpointMethodModel_ {
 
     /// 用户显式声明的尾参取消令牌（`K: TrCancellationToken`）；`None` 表示由宏注入 `__C`。
     pub(crate) token_param_: Option<TokenParam_>,
+
+    /// 端点业务参数及其请求来源（path / header / body / parts）。
+    pub(crate) params_: Vec<EndpointParam_>,
+}
+
+/// 一个端点业务参数的请求来源。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ParamSource_ {
+    /// 来自路由模式捕获（例如 `{room_id}`）。
+    Path,
+
+    /// 来自请求头。
+    Header,
+
+    /// 来自请求体（最多一个参数）。
+    Body,
+
+    /// 来自 [`mptp_serving::TrFromRequestParts`] 提取器。
+    Parts,
+}
+
+/// 一个端点业务参数：名字、类型与请求来源。
+#[allow(dead_code)]
+pub(crate) struct EndpointParam_ {
+    /// 参数名（业务方法形参名）。
+    pub(crate) ident_: syn::Ident,
+
+    /// 参数类型。
+    pub(crate) ty_: syn::Type,
+
+    /// 参数来源。
+    pub(crate) source_: ParamSource_,
+
+    /// 线上名字：路径占位名或请求头名。
+    ///
+    /// `Body` / `Parts` 为 `None`；路径默认取参数名，请求头默认取参数名的
+    /// snake_case → kebab-case 形式。
+    pub(crate) wire_name_: Option<String>,
 }
 
 /// 一个 Call service trait 的完整模型。

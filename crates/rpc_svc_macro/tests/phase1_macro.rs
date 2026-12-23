@@ -19,6 +19,7 @@ extern crate alloc;
 
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
 use gen_mcf2::gen_may_cancel_future;
+use mptp_serving::AuthIdentity;
 use rpc_core_v1::{
     client::{PluggableMptpClient, TrMptpPluginsManager, TrRpcClientConfig, TrRpcClientExt},
     messaging::{RpcResult, TrRpcInterface},
@@ -166,6 +167,55 @@ impl TrReplyError for SceneError {
 
     fn message(&self) -> String {
         String::from("scene error")
+    }
+}
+
+/// 只做放行的测试中间件：验证 `middleware = ...` 属性能进入生成的 installer。
+struct PassThrough_;
+
+impl<C, B> mptp_serving::TrMiddleware<C, B> for PassThrough_
+where
+    C: mptp_serving::x_deps::mptp_smux::serving::config::TrConfig<B> + 'static,
+    B: mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc
+        + core::alloc::AllocatorClone
+        + Send
+        + Sync
+        + 'static,
+{
+    fn call<'x, 'f>(
+        &'x self,
+        _endpoint: &'x mptp_serving::Endpoint<C, B>,
+        ctx: &'x mut mptp_serving::MptpContext<'f, C, B>,
+        next: &'x mut mptp_serving::NextFn<'x, 'f, C, B>,
+    ) -> mptp_serving::MiddlewareFuture<'x, B>
+    where
+        'f: 'x,
+    {
+        let bump = ctx.bump_clone();
+        mptp_serving::bump_future_(bump, async move { next(ctx).await })
+    }
+}
+
+/// 检查全部请求来源与 controller 中间件声明的测试 controller。
+struct InspectController;
+
+#[rpc(interface = "inspect", middleware = PassThrough_)]
+impl InspectController {
+    /// View `/inspect/items/{item_id}`：path + header + body + parts 组合。
+    #[rpc(view = "items/{item_id}")]
+    #[allow(dead_code)]
+    async fn inspect_item(
+        &self,
+        item_id: u64,
+        #[rpc(from = "header", param = "X-Trace-Id")] trace_id: String,
+        #[rpc(from = "body")] req: JoinRequest,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<PlanetDescriptor, SceneError> {
+        let _ = caller;
+        Ok(PlanetDescriptor {
+            id: item_id,
+            name: format!("{}:{trace_id}", req.name),
+        })
     }
 }
 
@@ -336,6 +386,43 @@ fn installers_use_current_router_and_shared_shape_() {
             + 'static,
     {
         let _ = __rpc_handler_ping::install_into::<C, B>;
+    }
+}
+
+/// 测试 controller 公共契约常量、类型头与 `TrController` 实现可被引用。
+/// Test that the controller contract constants, type info and `TrController` impl are
+/// referenceable.
+///
+/// - 手段：读取生成的契约常量并检查 path/header/body 组合端点的类型头。
+/// - 判断：interface 与完整 pattern 正确，请求/响应类型头都存在；`TrController` 约束
+///   在泛型函数中成立。
+///
+/// - Means: read generated contract constants and inspect the type info of the combined
+///   path/header/body endpoint.
+/// - Verdict: interface and pattern are right, request/response type info are present,
+///   and the `TrController` bound holds in a generic function.
+#[test]
+fn controller_contract_and_trait_are_usable_() {
+    assert_eq!(InspectControllerContract::INTERFACE, "inspect");
+    assert_eq!(
+        InspectControllerContract::INSPECT_ITEM_PATTERN,
+        "inspect/items/{item_id}"
+    );
+    let info = InspectControllerContract::INSPECT_ITEM_INFO;
+    assert!(info.request_body().is_some());
+    assert!(info.response_body().is_some());
+
+    #[allow(dead_code)]
+    fn assert_controller<C, B>()
+    where
+        C: mptp_serving::x_deps::mptp_smux::serving::config::TrConfig<B> + 'static,
+        B: mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc
+            + core::alloc::AllocatorClone
+            + Send
+            + Sync
+            + 'static,
+        InspectController: mptp_serving::TrController<C, B>,
+    {
     }
 }
 

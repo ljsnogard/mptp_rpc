@@ -33,6 +33,11 @@
 //! - 显式的应用 / 连接 / 请求作用域：共享服务放在 [`AppServices`] /
 //!   [`ConnectionServices`]，请求状态放在 [`RequestState`]，经 [`MptpContext`] 访问；
 //! - 请求组件提取器 [`TrFromRequestParts`]，把请求作用域事实转成 handler / service 参数；
+//! - controller 的公共基础：[`ControllerBase`] 收拢每请求的 method / location / route /
+//!   header / auth identity / cancel / 待写响应头；[`TrController`] 是宏生成的装配期契约
+//!   （interface / patterns / installer / 中间件装配）；
+//! - 请求头参数解析 [`TrFromHeaderParam`]，配合 controller 的
+//!   `#[rpc(param = "...", from = "header")]`；
 //! - 请求级取消句柄 [`RequestCancel`]（经 [`MptpContext::cancel`] 注入，复用 `cantok_rs`
 //!   的 `Copy` 令牌）；
 //! - 请求 / 回复一级 helper（[`MptpContext::headers_mut`]、
@@ -53,9 +58,11 @@ extern crate alloc;
 pub mod auth;
 mod bump_future_;
 mod context_;
+mod controller_;
 mod endpoint_;
 mod extract_;
 mod handler_;
+mod header_param_;
 mod metadata_;
 mod middleware_;
 mod req_handler_target_;
@@ -85,11 +92,11 @@ pub use auth::{
 pub use cantok_rs::CancellationToken as RequestCancel;
 pub use cantok_rs::{CancellationFuture, CancellationSource};
 pub use context_::MptpContext;
+pub use controller_::{ControllerBase, TrController, TrControllerContext};
 pub use endpoint_::Endpoint;
-pub use extract_::{
-    App, Conn, ExtractionError, TrExtractionRejection, TrFromRequestParts,
-};
+pub use extract_::{App, Conn, ExtractionError, TrExtractionRejection, TrFromRequestParts};
 pub use handler_::{HandlerFuture, TrEndpointHandler, TrEndpointHandlerBumpExt};
+pub use header_param_::{HeaderParamError, TrFromHeaderParam};
 pub use metadata_::EndpointMetadata;
 pub use middleware_::{MiddlewareFuture, NextFn, Pipeline, TrMiddleware};
 /// 访问方法集合：来自 [`mptp_smux`]，本 crate 不重复定义。

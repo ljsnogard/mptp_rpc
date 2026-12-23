@@ -35,6 +35,11 @@ mptp_wire / abs_mptp / smux_v1
   连接作用域；状态按类型读取，不再作为 router / middleware / endpoint 的类型参数；
 - [`TrFromRequestParts`]：把认证身份、请求作用域事实与可克隆共享服务提取成业务方法参数，
   另有 [`App`] / [`Conn`] 作用域句柄；
+- [`ControllerBase`] 与 [`TrController`]：controller 的每请求基础视图（method / location /
+  route / header / auth identity / cancel / 待写响应头）与装配期契约（interface /
+  patterns / installer / 中间件装配）；
+- [`TrFromHeaderParam`]：把请求头文本解析成业务类型，配合宏的
+  `#[rpc(param = "...", from = "header")]`；
 - [`TrMiddleware`] + [`Pipeline`]：线性“前置”中间件链，按 [`EndpointMetadata`] 短路；
 - [`RequestCancel`]：对象安全的取消句柄（擦除 `abs_cancel::TrCancellationToken`）；
 - [`RouteParams`]：零拷贝路径参数（参数名借路由表、值借 `location`）；
@@ -46,8 +51,8 @@ mptp_wire / abs_mptp / smux_v1
 
 **尚未实施**（后续 round）：运行期增删（`remove_route`，需 no_std 读多写少锁）、
 `TrRouter` 注册契约与 `TrRouterExt` 扩展 trait、类型化路径参数（`TrRouteParams` + derive
-编译期校验）、异步请求体提取器与宏参数绑定、demo 迁移、`!Send`（compio）传输的非
-`Send` handler 变体。
+编译期校验）、异步请求体/上传提取器、可选缺省值与统一结果类型、`!Send`（compio）传输的
+非 `Send` handler 变体。
 
 ## 示例
 
@@ -81,5 +86,8 @@ mptp_wire / abs_mptp / smux_v1
 [`ConnectionServices`]: crate::ConnectionServices
 [`RequestState`]: crate::RequestState
 [`TrFromRequestParts`]: crate::TrFromRequestParts
+[`TrFromHeaderParam`]: crate::TrFromHeaderParam
+[`ControllerBase`]: crate::ControllerBase
+[`TrController`]: crate::TrController
 [`App`]: crate::App
 [`Conn`]: crate::Conn

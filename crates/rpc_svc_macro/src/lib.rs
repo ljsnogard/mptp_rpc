@@ -10,6 +10,10 @@
 //! - 每个 `Pull` 端点一个流处理器（解码路径参数 → 调方法取迭代器 → 逐项写后缀流）；
 //! - 一个 `install_into`，把这些处理器登记进 `mptp_serving::RadixRouter`；
 //! - controller 形态另生成一个类型化客户端代理 `{Self}Rpc`（unary 端点的方法糖）；
+//! - controller 另生成公共契约 `{Self}Contract`（`INTERFACE` / `PATTERNS` / 每端点
+//!   `*_PATTERN` / `*_INFO`），并实现 `mptp_serving::TrController`；
+//! - controller 端点按参数来源（path / header / body / parts）在业务方法前提取并校验；
+//! - controller 可在 `interface` 属性里声明安装时接入 router 的共享中间件；
 //! - Call service trait 形态生成 marker、请求枚举、方法级类型头、`ClientProxy` 的 trait
 //!   impl；对应的 `impl_of` 生成 `CALL /<prefix>` service dispatcher 与 installer。
 //!
@@ -65,8 +69,9 @@
 //!
 //! ## 4. Pull 流端点：后缀流
 //!
-//! `Pull` 是普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；宏解码路径参数后
-//! 逐项把 item 写进回复后缀流。controller 方法与自由函数都支持。
+//! `Pull` 是普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；宏先按参数来源
+//! 提取 path / header / parts，再逐项把 item 写进回复后缀流。controller 方法与自由函数
+//! 都支持。
 //!
 //! ## 5. 手写 `TrEndpointHandler`：完全控制（逃生口）
 //!
@@ -129,6 +134,49 @@
 //!   并打开 `rpc_core_v1` 的 `type-id` feature（方法级 `Data_Type_Id` 来自 denco 指纹）；
 //! - 生成的载荷结构体 derive denco，因此调用方需要直接依赖 `abs_denco`。
 //!
+//! # controller 参数来源与公共契约
+//!
+//! 端点方法参数的来源用参数上的 `#[rpc(...)]` 声明（与 ASP.NET Core 的
+//! `[FromRoute]` / `[FromHeader]`、FastAPI 的 `Path` / `Header` 对应，但使用 Rust 属性）：
+//!
+//! ```text
+//! #[rpc(view = "rooms/{room_id}")]
+//! async fn get_room(
+//!     &self,
+//!     // 与 pattern 占位同名，自动推断为 path；也可写 from = "path"
+//!     room_id: RoomId,
+//!     // 请求头必须显式声明；param 缺省时参数名的下划线转连字符
+//!     #[rpc(param = "X-Trace-Id", from = "header")] trace_id: String,
+//!     #[rpc(from = "body")] request: QueryRoom,
+//!     #[rpc(from = "parts")] caller: AuthIdentity,
+//! ) -> Result<RoomInfo, RoomError> { ... }
+//! ```
+//!
+//! - `path`：未标注且名字命中 `{name}` 占位时自动绑定；类型经 `TrFromRouteParam` 解析；
+//! - `header`：显式 `from = "header"`；头名大小写不敏感，类型经 `TrFromHeaderParam`；
+//! - `body`：unary 最多一个；唯一未标注的非 path 参数兼容推断为 body；`Head` / `Pull`
+//!   不接受 body；
+//! - `parts`：经 `TrFromRequestParts` 提取 `AuthIdentity` / `App<T>` / `Conn<T>` 等；
+//! - 提取/解析失败在业务方法前短路成状态回复（通常 400），不执行副作用；
+//! - `Push` 宏入口被明确拒绝：Push 要读请求 suffix 流，需手写 `TrEndpointHandler`。
+//!
+//! controller 的业务方法优先使用强类型参数；需要原始请求事实或写待写响应头时，手写
+//! handler 可使用 `mptp_serving::ControllerBase`。controller 的装配契约是
+//! `mptp_serving::TrController`（宏自动实现），并生成 `{Self}Contract` 常量（路径与
+//! `RpcDataTypeInfo`），装配点不必知道隐藏模块名：
+//!
+//! ```text
+//! #[rpc(interface = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
+//! impl RoomsController { /* ... */ }
+//!
+//! use mptp_serving::TrController;
+//! let router = RoomsController::install_into(router, svc)?;
+//! ```
+//!
+//! `middleware = Type` 要求该类型实现 `TrMiddleware<C, B>`；installer 按声明顺序把它追加
+//! 到 router 的共享管线。router 只有一条管线，这不是 controller 级隔离作用域；具体策略
+//! 语义仍由中间件实现决定。
+//!
 //! # 如何选择
 //!
 //! | 需求 | 选哪种 |
@@ -152,9 +200,13 @@
 //!
 //! - controller 是固有 impl 块，暂不支持泛型 impl 或 impl 级 where 子句；
 //! - 每个端点方法用 `#[rpc(方法 = "路径")]` 声明访问方法与相对路径，支持
-//!   call / view / head / post / drop / push / pull；
+//!   call / view / head / post / drop / pull；`push` 明确拒绝（流式端点手写逃生口）；
 //! - unary 端点是 `async fn`，返回 `Result<T, E>`（`E` 实现 `TrReplyError`）；
 //! - `Pull` 端点是普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；
+//! - 参数来源用 `#[rpc(from = "path|header|body|parts", param = "...")]` 声明；未标注的
+//!   path 占位同名参数自动推断为 path，unary 唯一未标注的非 path 参数兼容推断为 body；
+//! - controller 可在 `interface` 属性里追加 `middleware = Type`（类型需实现
+//!   `TrMiddleware<C, B>`）；
 //! - 生成代码会调用 `gen_mcf2`，协议 crate 需要打开
 //!   `#![feature(impl_trait_in_assoc_type)]`。
 //!
@@ -162,7 +214,10 @@
 //!
 //! The macro turns a controller `impl` block (or a free `async fn`) into per-endpoint
 //! `TrEndpointHandler`s, a `RadixRouter` registration helper, and — for controllers — a typed
-//! client proxy. Unary endpoints may take the request cancel token as a trailing parameter.
+//! client proxy plus a public contract (`{Self}Contract` / `TrController`). Endpoint
+//! parameters may come from path, header, body or request-part extractors; controllers may
+//! declare shared middleware through the `interface` attribute. Unary endpoints may take
+//! the request cancel token as a trailing parameter. `push` is rejected by the macro.
 //! Closures are deliberately unsupported (see above); free functions and controller methods
 //! cover the ergonomic cases, and hand-written `TrEndpointHandler` covers full control.
 
@@ -242,8 +297,11 @@ fn rpc(#[zyn(input)] item: syn::Item, args: zyn::Args) -> zyn::TokenStream {
                     let model = analyze_::analyze_impl_of_(item_impl, api)?;
                     expand_::expand_impl_of_(&model)
                 }
-                analyze_::RpcArgs_::Controller { interface } => {
-                    let model = analyze_::analyze_controller_(item_impl, interface)?;
+                analyze_::RpcArgs_::Controller {
+                    interface,
+                    middlewares,
+                } => {
+                    let model = analyze_::analyze_controller_(item_impl, interface, middlewares)?;
                     expand_::expand_controller_(&model)
                 }
                 analyze_::RpcArgs_::Service { prefix, .. } => Result::Err(syn::Error::new(

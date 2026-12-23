@@ -33,8 +33,8 @@ use zyn::{
 
 use crate::model_::{
     BorrowMode_, CallMethodModel_, CallParam_, ControllerModel_, EndpointMethodModel_,
-    EndpointSpec_, FreeFnModel_, ImplOfModel_, MethodKind_, PayloadShape_, ServiceModel_,
-    TokenParam_,
+    EndpointParam_, EndpointSpec_, FreeFnModel_, ImplOfModel_, MethodKind_, ParamSource_,
+    PayloadShape_, ServiceModel_, TokenParam_, raw_ident_name_,
 };
 
 /// `#[rpc]` 的参数形态。
@@ -43,6 +43,9 @@ pub(crate) enum RpcArgs_ {
     Controller {
         /// interface 路径前缀。
         interface: String,
+
+        /// 安装 controller 时要追加到 router 的中间件表达式。
+        middlewares: Vec<Path>,
     },
 
     /// `#[rpc(service = "...", api = X)]`：Call service trait。
@@ -64,6 +67,7 @@ pub(crate) enum RpcArgs_ {
 /// 解析 `#[rpc]` 属性参数。
 pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
     let mut controller_interface: Option<(String, proc_macro2::Span)> = Option::None;
+    let mut middlewares: Vec<Path> = Vec::new();
     let mut service_prefix: Option<(String, proc_macro2::Span)> = Option::None;
     let mut api: Option<syn::Ident> = Option::None;
     let mut impl_of: Option<Path> = Option::None;
@@ -101,6 +105,22 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
                 }
                 impl_of = Option::Some(impl_of_arg_(arg)?);
             }
+            Some("middleware") => {
+                let Arg::Expr(_, Expr::Path(expr_path)) = arg else {
+                    return Result::Err(syn::Error::new(
+                        arg_span_(arg),
+                        "`middleware = ...` 需要一个中间件类型路径（单元结构体 / 常量构造），\
+                         例如 `middleware = TypeCheckMiddleware_`",
+                    ));
+                };
+                if expr_path.qself.is_some() {
+                    return Result::Err(syn::Error::new(
+                        expr_path.span(),
+                        "`middleware` 需要是类型路径，例如 `middleware = TypeCheckMiddleware_`",
+                    ));
+                }
+                middlewares.push(expr_path.path.clone());
+            }
             Some(other) => {
                 return Result::Err(syn::Error::new(
                     arg_span_(arg),
@@ -127,6 +147,12 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
                 "`impl_of` 不能与 `interface` / `service` / `api` 同时出现",
             ));
         }
+        if !middlewares.is_empty() {
+            return Result::Err(syn::Error::new(
+                api_path.span(),
+                "`middleware` 目前只用于 controller；`impl_of` 的中间件请由应用装配处理",
+            ));
+        }
         return Result::Ok(RpcArgs_::ImplOf { api: api_path });
     }
 
@@ -136,6 +162,13 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
                 return Result::Err(syn::Error::new(
                     proc_macro2::Span::call_site(),
                     "`service` / `api` 不能与 `interface` 同时出现",
+                ));
+            }
+            if !middlewares.is_empty() {
+                return Result::Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    "`middleware` 目前只用于 controller 的 `#[rpc(interface = ...)]`；Call service \
+                     请由应用装配或 controller 安装的共享中间件处理",
                 ));
             }
             return Result::Ok(RpcArgs_::Service { prefix, api });
@@ -156,7 +189,10 @@ pub(crate) fn parse_rpc_args_(args: &zyn::Args) -> syn::Result<RpcArgs_> {
     }
 
     match controller_interface {
-        Option::Some((interface, _)) => Result::Ok(RpcArgs_::Controller { interface }),
+        Option::Some((interface, _)) => Result::Ok(RpcArgs_::Controller {
+            interface,
+            middlewares,
+        }),
         Option::None => Result::Err(syn::Error::new(
             proc_macro2::Span::call_site(),
             "缺少 `#[rpc]` 参数；controller 用 `#[rpc(interface = \"...\")]`，Call service 用 \
@@ -274,6 +310,7 @@ fn validate_path_(path: &str, span: proc_macro2::Span, kind: &str) -> syn::Resul
 pub(crate) fn analyze_controller_(
     item: &ItemImpl,
     interface: String,
+    middlewares: Vec<Path>,
 ) -> syn::Result<ControllerModel_> {
     if item.unsafety.is_some() {
         return Result::Err(syn::Error::new(
@@ -319,6 +356,13 @@ pub(crate) fn analyze_controller_(
             // 非端点方法：原样保留，不进入端点列表。
             continue;
         };
+        if matches!(endpoint.method_, MethodKind_::Push) {
+            return Result::Err(syn::Error::new(
+                method.sig.ident.span(),
+                "`#[rpc(push = \"...\")]` 暂不支持：Push 需要读取请求后缀流，宏不能生成 \
+                 unary body 端点；请用手写 `TrEndpointHandler` 作为 Push 逃生口",
+            ));
+        }
         if method.sig.asyncness.is_none() && !matches!(endpoint.method_, MethodKind_::Pull) {
             return Result::Err(syn::Error::new(
                 method.sig.ident.span(),
@@ -335,13 +379,21 @@ pub(crate) fn analyze_controller_(
         } else {
             split_token_param_(&method.sig)?
         };
+        let params = analyze_endpoint_params_(
+            &method.sig,
+            &endpoint,
+            token_param.as_ref().map(|token| &token.param_ident_),
+        )?;
+        strip_param_rpc_attrs_(&mut method.sig);
         // 剥离端点声明属性；其余属性（文档、`#[cfg]` 等）保留。
         method.attrs.retain(|attr| !attr.path().is_ident("rpc"));
+        ensure_allow_dead_code_(&mut method.attrs);
         methods.push(EndpointMethodModel_ {
             ident_: method.sig.ident.clone(),
             sig_: method.sig.clone(),
             block_: method.block.clone(),
             attrs_: cfg_attrs_(&method.attrs),
+            params_: params,
             endpoint_: endpoint,
             token_param_: token_param,
         });
@@ -352,6 +404,7 @@ pub(crate) fn analyze_controller_(
         impl_item_: impl_item,
         path_: interface,
         methods_: methods,
+        middlewares_: middlewares,
     })
 }
 
@@ -505,6 +558,327 @@ fn split_token_param_(sig: &Signature) -> syn::Result<Option<TokenParam_>> {
     }))
 }
 
+/// 分析端点方法的业务参数来源。
+///
+/// 支持 `#[rpc(from = "path|header|body|parts", param = "...")]`；未标注的参数若名字
+/// 命中路径占位则推断为 path，否则在 unary 端点中唯一的未标注参数推断为 body。
+fn analyze_endpoint_params_(
+    sig: &Signature,
+    endpoint: &EndpointSpec_,
+    token_ident: Option<&syn::Ident>,
+) -> syn::Result<Vec<EndpointParam_>> {
+    struct RawParam_ {
+        ident_: syn::Ident,
+        ty_: syn::Type,
+        from_: Option<ParamSource_>,
+        param_: Option<String>,
+    }
+
+    let placeholders = path_placeholders_(&endpoint.path_);
+    let mut raw: Vec<RawParam_> = Vec::new();
+    for input in &sig.inputs {
+        let FnArg::Typed(pat_type) = input else {
+            continue; // `&self` 接收者。
+        };
+        let Pat::Ident(pattern) = &*pat_type.pat else {
+            return Result::Err(syn::Error::new(
+                pat_type.pat.span(),
+                "端点方法参数必须是简单标识符",
+            ));
+        };
+        if token_ident.is_some_and(|token| token == &pattern.ident) {
+            continue; // 尾参取消令牌不是请求参数。
+        }
+        let (from_, param_) = parse_param_rpc_attrs_(&pat_type.attrs)?;
+        raw.push(RawParam_ {
+            ident_: pattern.ident.clone(),
+            ty_: (*pat_type.ty).clone(),
+            from_,
+            param_,
+        });
+    }
+
+    let mut params: Vec<EndpointParam_> = Vec::new();
+    let mut auto_indices: Vec<usize> = Vec::new();
+    let mut explicit_body_count = 0usize;
+
+    for item in raw {
+        let ident_name = raw_ident_name_(&item.ident_);
+        let source = match item.from_ {
+            Option::Some(source) => source,
+            Option::None => {
+                let candidate = item.param_.as_deref().unwrap_or(ident_name.as_str());
+                if placeholders.iter().any(|name| name == candidate) {
+                    ParamSource_::Path
+                } else {
+                    if item.param_.is_some() {
+                        return Result::Err(syn::Error::new(
+                            item.ident_.span(),
+                            "`param = \"...\"` 只能用于 path / header 参数；\
+                             若它应绑定路径占位，请同时写 `from = \"path\"`",
+                        ));
+                    }
+                    auto_indices.push(params.len());
+                    params.push(EndpointParam_ {
+                        ident_: item.ident_,
+                        ty_: item.ty_,
+                        source_: ParamSource_::Body,
+                        wire_name_: Option::None,
+                    });
+                    continue;
+                }
+            }
+        };
+        let wire_name = match source {
+            ParamSource_::Path => {
+                let wire = item.param_.clone().unwrap_or(ident_name);
+                if !placeholders.iter().any(|name| name == &wire) {
+                    return Result::Err(syn::Error::new(
+                        item.ident_.span(),
+                        format!(
+                            "路径参数 `{wire}` 不是端点 pattern `{}` 的占位；请检查 \
+                             `#[rpc(param = \"...\")]` 或路由声明",
+                            endpoint.path_
+                        ),
+                    ));
+                }
+                Option::Some(wire)
+            }
+            ParamSource_::Header => {
+                let wire = item
+                    .param_
+                    .clone()
+                    .unwrap_or_else(|| header_wire_name_(&item.ident_));
+                if wire.is_empty() || wire.chars().any(char::is_whitespace) {
+                    return Result::Err(syn::Error::new(
+                        item.ident_.span(),
+                        "请求头参数名不能为空或包含空白字符",
+                    ));
+                }
+                Option::Some(wire)
+            }
+            ParamSource_::Body => {
+                if item.param_.is_some() {
+                    return Result::Err(syn::Error::new(
+                        item.ident_.span(),
+                        "`from = \"body\"` 不接受 `param = \"...\"`（body 只有一个整体载荷）",
+                    ));
+                }
+                explicit_body_count += 1usize;
+                Option::None
+            }
+            ParamSource_::Parts => {
+                if item.param_.is_some() {
+                    return Result::Err(syn::Error::new(
+                        item.ident_.span(),
+                        "`from = \"parts\"` 不接受 `param = \"...\"`（提取器按类型工作）",
+                    ));
+                }
+                Option::None
+            }
+        };
+        params.push(EndpointParam_ {
+            ident_: item.ident_,
+            ty_: item.ty_,
+            source_: source,
+            wire_name_: wire_name,
+        });
+    }
+
+    match endpoint.method_ {
+        MethodKind_::Pull => {
+            if !auto_indices.is_empty() {
+                return Result::Err(syn::Error::new(
+                    sig.span(),
+                    "`Pull` 端点的参数必须来自 path / header / parts 且写清来源；请用 \
+                     `#[rpc(from = \"header\")]` 等标注非路径参数",
+                ));
+            }
+            if explicit_body_count > 0usize
+                || matches!(
+                    params
+                        .iter()
+                        .find(|param| param.source_ == ParamSource_::Body),
+                    Option::Some(_)
+                )
+            {
+                return Result::Err(syn::Error::new(
+                    sig.span(),
+                    "`Pull` 端点不接受请求 body 参数；它使用请求后缀流",
+                ));
+            }
+        }
+        MethodKind_::Head => {
+            if explicit_body_count > 0usize
+                || matches!(
+                    params
+                        .iter()
+                        .find(|param| param.source_ == ParamSource_::Body),
+                    Option::Some(_)
+                )
+            {
+                return Result::Err(syn::Error::new(
+                    sig.span(),
+                    "`Head` 端点不接受请求 body 参数",
+                ));
+            }
+        }
+        _ => {
+            if auto_indices.len() > 1usize {
+                return Result::Err(syn::Error::new(
+                    sig.span(),
+                    "多个未标注参数无法推断来源；请用 \
+                     `#[rpc(from = \"header\", param = \"...\")]` / `from = \"body\"` 标注（最多一个 body）",
+                ));
+            }
+            if auto_indices.len() == 1usize {
+                if explicit_body_count > 0usize {
+                    return Result::Err(syn::Error::new(
+                        sig.span(),
+                        "端点只能有一个 body 参数；请为其余参数标注 `from = \"header\"` / \
+                         `from = \"parts\"` 或绑定路径占位",
+                    ));
+                }
+                let index = auto_indices[0];
+                if params[index].wire_name_.is_some() {
+                    return Result::Err(syn::Error::new(
+                        params[index].ident_.span(),
+                        "`param = \"...\"` 只能用于 path / header 参数",
+                    ));
+                }
+                params[index].source_ = ParamSource_::Body;
+            }
+            if explicit_body_count > 1usize {
+                return Result::Err(syn::Error::new(
+                    sig.span(),
+                    "端点最多只能有一个 `from = \"body\"` 参数",
+                ));
+            }
+        }
+    }
+
+    Result::Ok(params)
+}
+
+/// 解析一个参数上的 `#[rpc(from = "...", param = "...")]` 属性。
+fn parse_param_rpc_attrs_(
+    attrs: &[Attribute],
+) -> syn::Result<(Option<ParamSource_>, Option<String>)> {
+    let mut from_ = Option::None;
+    let mut param_ = Option::None;
+    for attr in attrs {
+        if !attr.path().is_ident("rpc") {
+            continue;
+        }
+        let Meta::List(list) = &attr.meta else {
+            return Result::Err(syn::Error::new(
+                attr.span(),
+                "参数上的 `#[rpc]` 需要写成 `#[rpc(from = \"header\", param = \"X-Name\")]`",
+            ));
+        };
+        let metas = list
+            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+            .map_err(|err| syn::Error::new(err.span(), format!("解析参数来源失败：{err}")))?;
+        for meta in metas {
+            let Meta::NameValue(name_value) = meta else {
+                return Result::Err(syn::Error::new(
+                    meta.span(),
+                    "参数来源的每一项都要写成 `from = \"...\"` / `param = \"...\"`",
+                ));
+            };
+            let Option::Some(name) = name_value.path.get_ident() else {
+                return Result::Err(syn::Error::new(
+                    name_value.path.span(),
+                    "参数来源键必须是 `from` 或 `param`",
+                ));
+            };
+            let Expr::Lit(expr_lit) = name_value.value else {
+                return Result::Err(syn::Error::new(
+                    name_value.value.span(),
+                    "`from` / `param` 的值需要是字符串字面量",
+                ));
+            };
+            let Lit::Str(lit_str) = expr_lit.lit else {
+                return Result::Err(syn::Error::new(
+                    expr_lit.lit.span(),
+                    "`from` / `param` 的值需要是字符串字面量",
+                ));
+            };
+            match name.to_string().as_str() {
+                "from" => {
+                    if from_.is_some() {
+                        return Result::Err(syn::Error::new(name.span(), "`from` 只能写一次"));
+                    }
+                    from_ = Option::Some(parse_param_source_(&lit_str.value(), lit_str.span())?);
+                }
+                "param" => {
+                    if param_.is_some() {
+                        return Result::Err(syn::Error::new(name.span(), "`param` 只能写一次"));
+                    }
+                    param_ = Option::Some(lit_str.value());
+                }
+                other => {
+                    return Result::Err(syn::Error::new(
+                        name.span(),
+                        format!("不认识的参数属性 `{other}`；支持 `from` 与 `param`"),
+                    ));
+                }
+            }
+        }
+    }
+    Result::Ok((from_, param_))
+}
+
+/// `from = "..."` 文本 → 参数来源。
+fn parse_param_source_(value: &str, span: proc_macro2::Span) -> syn::Result<ParamSource_> {
+    match value {
+        "path" => Result::Ok(ParamSource_::Path),
+        "header" => Result::Ok(ParamSource_::Header),
+        "body" => Result::Ok(ParamSource_::Body),
+        "parts" => Result::Ok(ParamSource_::Parts),
+        other => Result::Err(syn::Error::new(
+            span,
+            format!("不认识的参数来源 `{other}`；支持 path / header / body / parts"),
+        )),
+    }
+}
+
+/// 从路由模式里取出 `{name}` 占位名（忽略 `{{` / `}}` 转义和 `{*rest}` 的前导 `*`）。
+fn path_placeholders_(path: &str) -> Vec<String> {
+    let chars: Vec<char> = path.chars().collect();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '{' {
+            if chars.get(index + 1) == Option::Some(&'{') {
+                index += 2usize;
+                continue;
+            }
+            let mut end = index + 1usize;
+            let mut name = String::new();
+            while end < chars.len() && chars[end] != '}' {
+                name.push(chars[end]);
+                end += 1usize;
+            }
+            if end < chars.len() {
+                let name = name.trim().trim_start_matches('*');
+                if !name.is_empty() {
+                    out.push(name.to_string());
+                }
+                index = end + 1usize;
+                continue;
+            }
+        }
+        index += 1usize;
+    }
+    out
+}
+
+/// 未显式写 `param = "..."` 时的请求头名：参数名 snake_case → kebab-case。
+fn header_wire_name_(ident: &syn::Ident) -> String {
+    raw_ident_name_(ident).replace('_', "-")
+}
+
 /// `Pull` 端点方法不允许泛型（它是普通 `fn`，不参与 `gen_mcf2` 的取消令牌协议）。
 fn reject_pull_generics_(method: &ImplItemFn) -> syn::Result<()> {
     if !method.sig.generics.params.is_empty() {
@@ -536,6 +910,13 @@ pub(crate) fn analyze_free_fn_(
         method_: method,
         path_: path,
     };
+    if matches!(endpoint.method_, MethodKind_::Push) {
+        return Result::Err(syn::Error::new(
+            item.sig.ident.span(),
+            "`#[rpc(push = \"...\")]` 暂不支持：Push 需要读取请求后缀流，宏不能生成 \
+             unary body 端点；请用手写 `TrEndpointHandler` 作为 Push 逃生口",
+        ));
+    }
     if item.sig.asyncness.is_none() && !matches!(endpoint.method_, MethodKind_::Pull) {
         return Result::Err(syn::Error::new(
             item.sig.ident.span(),
@@ -560,14 +941,22 @@ pub(crate) fn analyze_free_fn_(
     } else {
         split_token_param_(&item.sig)?
     };
+    let params = analyze_endpoint_params_(
+        &item.sig,
+        &endpoint,
+        token_param.as_ref().map(|token| &token.param_ident_),
+    )?;
 
     let mut fn_item = item.clone();
     fn_item.attrs.retain(|attr| !attr.path().is_ident("rpc"));
+    ensure_allow_dead_code_(&mut fn_item.attrs);
+    strip_param_rpc_attrs_(&mut fn_item.sig);
     let method = EndpointMethodModel_ {
-        ident_: item.sig.ident.clone(),
-        sig_: item.sig.clone(),
+        ident_: fn_item.sig.ident.clone(),
+        sig_: fn_item.sig.clone(),
         block_: (*item.block).clone(),
         attrs_: cfg_attrs_(&fn_item.attrs),
+        params_: params,
         endpoint_: endpoint,
         token_param_: token_param,
     };
@@ -887,15 +1276,18 @@ fn owned_payload_ty_(ty: &Type) -> syn::Result<(Type, BorrowMode_)> {
         }
         let elem = &*reference.elem;
         if is_path_ident_(elem, "str") {
-            return Result::Ok((syn::parse_quote!(String), BorrowMode_::Str));
+            return Result::Ok((syn::parse_quote!(::alloc::string::String), BorrowMode_::Str));
         }
         if let Type::Slice(slice) = elem
             && is_path_ident_(&slice.elem, "u8")
         {
-            return Result::Ok((syn::parse_quote!(::std::vec::Vec<u8>), BorrowMode_::Bytes));
+            return Result::Ok((syn::parse_quote!(::alloc::vec::Vec<u8>), BorrowMode_::Bytes));
         }
         if is_path_ident_(elem, "String") {
-            return Result::Ok((syn::parse_quote!(String), BorrowMode_::Clone));
+            return Result::Ok((
+                syn::parse_quote!(::alloc::string::String),
+                BorrowMode_::Clone,
+            ));
         }
         if let Type::Path(type_path) = elem
             && let Some(segment) = type_path.path.segments.last()
@@ -904,7 +1296,7 @@ fn owned_payload_ty_(ty: &Type) -> syn::Result<(Type, BorrowMode_)> {
             && args.args.len() == 1usize
             && matches!(args.args.first(), Option::Some(syn::GenericArgument::Type(inner)) if is_path_ident_(inner, "u8"))
         {
-            return Result::Ok((syn::parse_quote!(::std::vec::Vec<u8>), BorrowMode_::Clone));
+            return Result::Ok((syn::parse_quote!(::alloc::vec::Vec<u8>), BorrowMode_::Clone));
         }
         if let Type::Path(type_path) = elem
             && type_path.qself.is_none()
@@ -1212,6 +1604,29 @@ pub(crate) fn cfg_attrs_(attrs: &[Attribute]) -> Vec<Attribute> {
         .collect()
 }
 
+/// 去掉端点方法参数上的 `#[rpc(...)]` 参数来源属性，避免保留在用户 impl / 生成代码里。
+fn strip_param_rpc_attrs_(sig: &mut Signature) {
+    for input in &mut sig.inputs {
+        if let FnArg::Typed(pat_type) = input {
+            pat_type.attrs.retain(|attr| !attr.path().is_ident("rpc"));
+        }
+    }
+}
+
+/// 端点原始方法/函数保留在用户代码中供文档与其它调用方引用，但宏生成的是复制其函数体
+/// 的 step 函数；自动补 `#[allow(dead_code)]`，避免用户为纯端点必须重复手写该属性。
+fn ensure_allow_dead_code_(attrs: &mut Vec<Attribute>) {
+    let has_allow = attrs.iter().any(|attr| {
+        attr.path().is_ident("allow")
+            && zyn::quote::ToTokens::to_token_stream(&attr.meta)
+                .to_string()
+                .contains("dead_code")
+    });
+    if !has_allow {
+        attrs.push(syn::parse_quote!(#[allow(dead_code)]));
+    }
+}
+
 #[cfg(test)]
 mod tests_ {
     use zyn::syn::parse_quote;
@@ -1236,14 +1651,93 @@ mod tests_ {
                 fn helper_(&self) {}
             }
         );
-        let model =
-            analyze_controller_(&item, "scene".to_string()).expect("controller 应当分析成功");
+        let model = analyze_controller_(&item, "scene".to_string(), Vec::new())
+            .expect("controller 应当分析成功");
 
         assert_eq!(model.path_, "scene");
         assert_eq!(model.methods_.len(), 1usize);
         assert_eq!(model.methods_[0].ident_.to_string(), "join");
         assert_eq!(model.methods_[0].endpoint_.method_, MethodKind_::Call);
         assert_eq!(model.methods_[0].endpoint_.path_, "join");
+    }
+
+    /// 测试 controller 参数来源解析：路径推断、显式 header（含默认/覆盖头名）、body 与 parts。
+    /// Test controller parameter-source analysis: inferred path, explicit headers (both
+    /// default and overridden names), body and parts.
+    ///
+    /// - 手段：解析一个含四类来源的 controller impl，检查模型里的 `source_` 与 `wire_name_`。
+    /// - 判断：顺序与来源正确；header 默认把下划线转为连字符，显式 `param` 保留原样。
+    ///
+    /// - Means: analyze a controller impl with all four source kinds and inspect the
+    ///   `source_` and `wire_name_` fields.
+    /// - Verdict: order and sources are right; the default header name converts underscores
+    ///   to hyphens while an explicit `param` is kept verbatim.
+    #[test]
+    fn analyzes_endpoint_param_sources_() {
+        let item: ItemImpl = parse_quote!(
+            impl SceneService {
+                #[rpc(view = "items/{item_id}")]
+                async fn inspect(
+                    &self,
+                    item_id: u64,
+                    #[rpc(from = "header")] trace_id: String,
+                    #[rpc(from = "header", param = "X-Request-Id")] request_id: String,
+                    #[rpc(from = "body")] body: u64,
+                    #[rpc(from = "parts")] caller: AuthIdentity,
+                ) -> u64 {
+                    item_id
+                }
+            }
+        );
+        let model = analyze_controller_(&item, "scene".to_string(), Vec::new())
+            .expect("controller 参数应当可分析");
+        let params = &model.methods_[0].params_;
+        assert_eq!(params.len(), 5usize);
+        assert_eq!(params[0].source_, ParamSource_::Path);
+        assert_eq!(params[0].wire_name_.as_deref(), Option::Some("item_id"));
+        assert_eq!(params[1].source_, ParamSource_::Header);
+        assert_eq!(params[1].wire_name_.as_deref(), Option::Some("trace-id"));
+        assert_eq!(params[2].source_, ParamSource_::Header);
+        assert_eq!(
+            params[2].wire_name_.as_deref(),
+            Option::Some("X-Request-Id")
+        );
+        assert_eq!(params[3].source_, ParamSource_::Body);
+        assert_eq!(params[4].source_, ParamSource_::Parts);
+    }
+
+    /// 测试 controller 分析拒绝 Push 入口与无法推断的多参数形状。
+    /// Test that controller analysis rejects the Push entry and ambiguous multi-param shapes.
+    ///
+    /// - 手段：分别构造 `#[rpc(push = "...")]` 与两个未标注非路径参数的 impl。
+    /// - 判断：两者都返回 `Err`，错误指向不支持的 Push 或参数来源不清。
+    ///
+    /// - Means: build one impl with `#[rpc(push = "...")]` and one with two unannotated
+    ///   non-path parameters.
+    /// - Verdict: both return `Err` for unsupported Push or ambiguous parameter sources.
+    #[test]
+    fn rejects_push_and_ambiguous_params_() {
+        let push: ItemImpl = parse_quote!(
+            impl SceneService {
+                #[rpc(push = "items/{id}")]
+                async fn push_item(&self, id: u64) -> u64 { id }
+            }
+        );
+        assert!(
+            analyze_controller_(&push, "scene".to_string(), Vec::new()).is_err(),
+            "Push 宏入口应被拒绝"
+        );
+
+        let ambiguous: ItemImpl = parse_quote!(
+            impl SceneService {
+                #[rpc(view = "items/{id}")]
+                async fn inspect(&self, id: u64, first: u64, second: u64) -> u64 { id }
+            }
+        );
+        assert!(
+            analyze_controller_(&ambiguous, "scene".to_string(), Vec::new()).is_err(),
+            "多个未标注参数应被拒绝"
+        );
     }
 
     /// 测试 controller 分析拒绝 trait impl 与泛型 impl。
@@ -1258,7 +1752,7 @@ mod tests_ {
     fn rejects_bad_controller_impls_() {
         let trait_impl: ItemImpl = parse_quote!(impl SomeTrait for SceneService {});
         assert!(
-            analyze_controller_(&trait_impl, "scene".to_string()).is_err(),
+            analyze_controller_(&trait_impl, "scene".to_string(), Vec::new()).is_err(),
             "trait impl 应当被拒绝"
         );
 
@@ -1266,7 +1760,7 @@ mod tests_ {
             impl<T> SceneService<T> {}
         );
         assert!(
-            analyze_controller_(&generic, "scene".to_string()).is_err(),
+            analyze_controller_(&generic, "scene".to_string(), Vec::new()).is_err(),
             "泛型 impl 应当被拒绝"
         );
     }
@@ -1288,7 +1782,7 @@ mod tests_ {
             }
         );
         assert!(
-            analyze_controller_(&unknown, "scene".to_string()).is_err(),
+            analyze_controller_(&unknown, "scene".to_string(), Vec::new()).is_err(),
             "未知访问方法应当被拒绝"
         );
 
@@ -1299,7 +1793,7 @@ mod tests_ {
             }
         );
         assert!(
-            analyze_controller_(&empty, "scene".to_string()).is_err(),
+            analyze_controller_(&empty, "scene".to_string(), Vec::new()).is_err(),
             "空路径应当被拒绝"
         );
     }
@@ -1378,7 +1872,7 @@ mod tests_ {
         assert_eq!(model.methods_[2].params_[1].borrow_, BorrowMode_::Str);
         assert_eq!(
             model.methods_[2].params_[1].owned_ty_,
-            parse_quote!(String),
+            parse_quote!(::alloc::string::String),
             "&str 必须转成 owned String"
         );
     }
@@ -1534,6 +2028,20 @@ mod tests_ {
             parse_rpc_args_(&controller),
             Result::Ok(RpcArgs_::Controller { .. })
         ));
+
+        let with_middleware: zyn::Args =
+            syn::parse_str("interface = \"scene\", middleware = TypeCheckMiddleware_")
+                .expect("解析 controller + middleware 参数");
+        match parse_rpc_args_(&with_middleware) {
+            Result::Ok(RpcArgs_::Controller { middlewares, .. }) => {
+                assert_eq!(middlewares.len(), 1usize);
+                assert_eq!(
+                    zyn::quote::ToTokens::to_token_stream(&middlewares[0]).to_string(),
+                    "TypeCheckMiddleware_"
+                );
+            }
+            _ => panic!("controller + middleware 应当解析成 Controller 形态"),
+        }
 
         let service: zyn::Args =
             syn::parse_str("service = \"im/v1/room\", api = RoomSvc").expect("解析 service 参数");

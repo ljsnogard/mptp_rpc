@@ -23,8 +23,9 @@ use zyn::{
 };
 
 use crate::model_::{
-    BorrowMode_, CallMethodModel_, ControllerModel_, EndpointMethodModel_, FreeFnModel_,
-    ImplOfModel_, MethodKind_, PayloadShape_, ServiceModel_, raw_ident_name_, upper_snake_,
+    BorrowMode_, CallMethodModel_, ControllerModel_, EndpointMethodModel_, EndpointParam_,
+    FreeFnModel_, ImplOfModel_, MethodKind_, ParamSource_, PayloadShape_, ServiceModel_,
+    raw_ident_name_, upper_snake_,
 };
 
 /// 展开一个 controller impl 块。
@@ -34,10 +35,12 @@ use crate::model_::{
 /// [`controller_module_`] 里补齐。
 pub(crate) fn expand_controller_(model: &ControllerModel_) -> syn::Result<zyn::Output> {
     let impl_item = &model.impl_item_;
+    let contract = controller_contract_(model)?;
     let module = controller_module_(model)?;
 
     Result::Ok(zyn::zyn! {
         {{ impl_item }}
+        {{ contract }}
         {{ module }}
     })
 }
@@ -62,6 +65,15 @@ fn free_fn_module_(model: &FreeFnModel_) -> syn::Result<::zyn::TokenStream> {
     let handler_impl = handler_impl_(&names, Option::None, method)?;
     let install = free_install_into_(&names, method)?;
     let module_ident = format_ident!("__rpc_handler_{}", method.ident_);
+    let info_const = if matches!(method.endpoint_.method_, MethodKind_::Pull) {
+        let info_ident = endpoint_info_const_ident_(method);
+        let info_expr = endpoint_info_expr_(method)?;
+        quote! {
+            const #info_ident: RpcDataTypeInfo = #info_expr;
+        }
+    } else {
+        quote!()
+    };
 
     Result::Ok(quote! {
         #[doc(hidden)]
@@ -70,15 +82,24 @@ fn free_fn_module_(model: &FreeFnModel_) -> syn::Result<::zyn::TokenStream> {
             use super::*;
             use ::alloc::sync::Arc;
             use ::core::{alloc::AllocatorClone, future::Future};
-            use ::mptp_serving::{Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler};
+            use ::mptp_serving::{
+                ControllerBase, Endpoint, MethodSet, MptpContext, RadixRouter,
+                TrEndpointHandler, TrExtractionRejection, TrFromHeaderParam,
+                TrFromRequestParts, TrFromRouteParam,
+            };
             use ::mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc;
             use ::mptp_serving::x_deps::mm_ptr::Shared;
             use ::mptp_serving::x_deps::mptp_smux::{ServeError, serving::config::TrConfig};
-            use ::rpc_core_v1::serving::{TrReplyError, decode_body_async, typed_response, write_ok_async, write_status_async, write_stream_item_async};
+            use ::rpc_core_v1::serving::{
+                RpcDataTypeInfo, TrReplyError, decode_body_async, typed_response,
+                write_ok_async, write_status_async, write_stream_item_async,
+                write_typed_value_async,
+            };
             use ::rpc_core_v1::x_deps::abs_async_iter::TrAsyncIterator;
             use ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel;
             use ::rpc_core_v1::x_deps::abs_mptp::spec::{Status, access_method::AccessMethod};
 
+            #info_const
             #step
             #handler_struct
             #handler_impl
@@ -96,9 +117,8 @@ fn free_install_into_(
     let path = syn::LitStr::new(&method.endpoint_.path_, proc_macro2::Span::call_site());
     let method_set = method_set_expr_(method.endpoint_.method_);
     let metadata = if matches!(method.endpoint_.method_, MethodKind_::Pull) {
-        let item_ty = stream_item_ty_(method)?;
-        let info = pull_info_expr_(&item_ty);
-        quote!(.with_metadata(#info))
+        let info_ident = endpoint_info_const_ident_(method);
+        quote!(.with_metadata(#info_ident))
     } else {
         quote!()
     };
@@ -125,6 +145,107 @@ fn free_install_into_(
     })
 }
 
+/// 生成 controller 的公共契约类型与 `TrController` 实现。
+///
+/// 契约类型 `{Self}Contract` 把路径与类型头从隐藏模块提升为可引用的公共常量；服务端与
+/// 同 crate 的客户端/诊断代码不必再手写重复的字符串常量。`TrController` 实现让装配点
+/// 可以只依赖框架契约，而不必知道隐藏模块名。
+fn controller_contract_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStream> {
+    let self_ty = &model.self_ty_;
+    let self_ident = self_type_ident_(self_ty).ok_or_else(|| {
+        syn::Error::new(
+            self_ty.span(),
+            "controller 自身类型必须是简单路径类型，例如 `SceneService`",
+        )
+    })?;
+    let contract_ident = format_ident!("{}Contract", self_ident);
+    let interface = &model.path_;
+    let interface_lit = LitStr::new(interface, proc_macro2::Span::call_site());
+    let module_ident = format_ident!("__rpc_controller_{}", self_ident);
+    let middleware_bounds = model
+        .middlewares_
+        .iter()
+        .map(|middleware| {
+            quote! {
+                #middleware: ::mptp_serving::TrMiddleware<__rpc_c, __rpc_b>,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let mut pattern_lits = Vec::new();
+    let mut consts = Vec::new();
+    for method in &model.methods_ {
+        let full = full_path_lit_(interface, &method.endpoint_.path_);
+        let full_text = full.value();
+        let upper = upper_snake_(&method.ident_);
+        let pattern_ident = format_ident!("{}_PATTERN", upper);
+        let info_ident = format_ident!("{}_INFO", upper);
+        let info_expr = endpoint_info_expr_(method)?;
+        let location_const = if method.endpoint_.path_.contains('{') {
+            quote!()
+        } else {
+            let location_ident = format_ident!("{}_LOCATION", upper);
+            let location = LitStr::new(&format!("/{full_text}"), proc_macro2::Span::call_site());
+            quote! {
+                /// 无路径参数时可直接使用的客户端 location（带前导 `/`）。
+                pub const #location_ident: &'static str = #location;
+            }
+        };
+        pattern_lits.push(full.clone());
+        consts.push(quote! {
+            /// 端点的完整路由 pattern。
+            pub const #pattern_ident: &'static str = #full;
+            /// 端点的类型头元信息。
+            pub const #info_ident: ::rpc_core_v1::stream::RpcDataTypeInfo = #info_expr;
+            #location_const
+        });
+    }
+
+    Result::Ok(quote! {
+        /// controller 的公共契约标记：路径与类型头元信息。
+        #[derive(Clone, Copy, Debug)]
+        pub struct #contract_ident;
+
+        impl #contract_ident {
+            /// interface 前缀（不含首尾 `/`）。
+            pub const INTERFACE: &'static str = #interface_lit;
+            /// 本 controller 全部端点的完整路由 pattern。
+            pub const PATTERNS: &'static [&'static str] = &[#(#pattern_lits),*];
+            #(#consts)*
+        }
+
+        impl<__rpc_c, __rpc_b> ::mptp_serving::TrController<__rpc_c, __rpc_b> for #self_ty
+        where
+            __rpc_c: ::mptp_serving::x_deps::mptp_smux::serving::config::TrConfig<__rpc_b>
+                + 'static,
+            __rpc_b: ::mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc
+                + ::core::alloc::AllocatorClone
+                + Send
+                + Sync
+                + 'static,
+            #(#middleware_bounds)*
+            #self_ty: Send + Sync + 'static,
+        {
+            const INTERFACE: &'static str = #interface_lit;
+            const PATTERNS: &'static [&'static str] = &[#(#pattern_lits),*];
+
+            fn install_into<__rpc_a>(
+                router: ::mptp_serving::RadixRouter<__rpc_c, __rpc_b>,
+                svc: ::mptp_serving::x_deps::mm_ptr::Shared<Self, __rpc_a>,
+            ) -> Result<
+                ::mptp_serving::RadixRouter<__rpc_c, __rpc_b>,
+                ::mptp_serving::x_deps::matchit_route::InsertError,
+            >
+            where
+                __rpc_a: ::core::alloc::AllocatorClone + Send + Sync + 'static,
+                Self: Sized,
+            {
+                #module_ident::install_into(router, svc)
+            }
+        }
+    })
+}
+
 /// 生成 controller 的隐藏模块：step 函数 + 端点处理器 + `install_into`。
 fn controller_module_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStream> {
     let self_ty = &model.self_ty_;
@@ -135,6 +256,17 @@ fn controller_module_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStrea
         )
     })?;
     let module_ident = format_ident!("__rpc_controller_{}", self_ident);
+    let infos = model
+        .methods_
+        .iter()
+        .map(|method| {
+            let info_ident = endpoint_info_const_ident_(method);
+            let info_expr = endpoint_info_expr_(method)?;
+            Result::Ok(quote! {
+                const #info_ident: ::rpc_core_v1::stream::RpcDataTypeInfo = #info_expr;
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
     let steps = model
         .methods_
         .iter()
@@ -167,15 +299,24 @@ fn controller_module_(model: &ControllerModel_) -> syn::Result<::zyn::TokenStrea
             use super::*;
             use ::alloc::sync::Arc;
             use ::core::{alloc::AllocatorClone, future::Future};
-            use ::mptp_serving::{Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler};
+            use ::mptp_serving::{
+                ControllerBase, Endpoint, MethodSet, MptpContext, RadixRouter,
+                TrEndpointHandler, TrExtractionRejection, TrFromHeaderParam,
+                TrFromRequestParts, TrFromRouteParam,
+            };
             use ::mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc;
             use ::mptp_serving::x_deps::mm_ptr::Shared;
             use ::mptp_serving::x_deps::mptp_smux::{ServeError, serving::config::TrConfig};
-            use ::rpc_core_v1::serving::{TrReplyError, decode_body_async, typed_response, write_ok_async, write_status_async, write_stream_item_async};
+            use ::rpc_core_v1::serving::{
+                RpcDataTypeInfo, RpcEndpointInfo, TrReplyError, decode_body_async,
+                typed_response, write_ok_async, write_status_async,
+                write_stream_item_async, write_typed_value_async,
+            };
             use ::rpc_core_v1::x_deps::abs_async_iter::TrAsyncIterator;
             use ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel;
             use ::rpc_core_v1::x_deps::abs_mptp::spec::{Status, access_method::AccessMethod};
 
+            #(#infos)*
             #(#steps)*
             #(#handlers)*
             #install
@@ -342,31 +483,6 @@ fn handler_ident_(self_ident: &syn::Ident, method_ident: &syn::Ident) -> syn::Id
     format_ident!("{}_{}", self_ident, method_ident)
 }
 
-/// 取出端点方法的业务参数（名字 + 类型），不含 `self` 接收者与尾参取消令牌。
-fn method_params_(method: &EndpointMethodModel_) -> syn::Result<Vec<(syn::Ident, Type)>> {
-    let mut params = Vec::new();
-    let token_ident = method
-        .token_param_
-        .as_ref()
-        .map(|token| &token.param_ident_);
-    for input in &method.sig_.inputs {
-        let FnArg::Typed(pat_type) = input else {
-            continue; // `&self` 接收者。
-        };
-        let Pat::Ident(pattern) = &*pat_type.pat else {
-            return Result::Err(syn::Error::new(
-                pat_type.pat.span(),
-                "端点方法参数必须是简单标识符",
-            ));
-        };
-        if token_ident.is_some_and(|token| token == &pattern.ident) {
-            continue; // 取消令牌不参与 body / 路径解码。
-        }
-        params.push((pattern.ident.clone(), (*pat_type.ty).clone()));
-    }
-    Result::Ok(params)
-}
-
 /// 生成一个端点处理器结构体：controller 持有 `Arc<Self>`，自由函数是无状态单元结构体。
 fn handler_struct_(
     names: &HandlerNames_,
@@ -406,35 +522,36 @@ fn handler_impl_(
     }
     let handler_ident = &names.handler_ident;
     let step_async_ident = &names.step_async_ident;
-    let params = method_params_(method)?;
-    if params.len() > 1usize {
-        return Result::Err(syn::Error::new(
-            method.sig_.span(),
-            "端点方法暂只支持 0 或 1 个 body 参数（取消令牌不计入）",
-        ));
-    }
-
-    // step::new(...) 的实参：controller 在最前面放 `&self.svc_`，自由函数为空。
-    let mut call_args = Vec::new();
-    if self_ty.is_some() {
-        call_args.push(quote!(&self.svc_));
-    }
-    let mut decode_stmts = Vec::new();
-    for (arg_ident, arg_ty) in &params {
-        decode_stmts.push(quote! {
-            let #arg_ident: #arg_ty = decode_body_async(ctx.session_mut()).await?;
-        });
-        call_args.push(quote!(#arg_ident));
-    }
-
     // `Head` / `Drop` 的回复不允许带体（协议约束）。这两类端点只写状态、丢弃返回值；
     // 错误也只写状态（错误体写不出去），这是 MPTP 的既定语义。
     let no_body = matches!(
         method.endpoint_.method_,
         MethodKind_::Head | MethodKind_::Drop
     );
+    let (decode_stmts, param_args) = endpoint_param_stmts_(method, no_body)?;
+
+    // step::new(...) 的实参：controller 在最前面放 `&self.svc_`，自由函数为空。
+    let mut call_args = Vec::new();
+    if self_ty.is_some() {
+        call_args.push(quote!(&self.svc_));
+    }
+    call_args.extend(param_args);
+
     let ok_write = if no_body {
         quote!(ctx.session_mut().response(Status::Ok).no_body_async().await?;)
+    } else if self_ty.is_some() {
+        let info_ident = endpoint_info_const_ident_(method);
+        let access_method = access_method_expr_(method.endpoint_.method_);
+        quote! {
+            write_typed_value_async(
+                ctx.session_mut(),
+                Status::Ok,
+                #access_method,
+                &#info_ident,
+                &value,
+            )
+            .await?;
+        }
     } else {
         quote!(write_ok_async(ctx.session_mut(), &value).await?;)
     };
@@ -500,6 +617,27 @@ fn install_into_(
 ) -> syn::Result<::zyn::TokenStream> {
     let self_ty = &model.self_ty_;
     let interface = &model.path_;
+    let service_name = self_ident.to_string();
+    let interface_lit = LitStr::new(interface, proc_macro2::Span::call_site());
+    let service_lit = LitStr::new(&service_name, proc_macro2::Span::call_site());
+    let middlewares = model
+        .middlewares_
+        .iter()
+        .map(|middleware| {
+            quote! {
+                let router = router.use_middleware(#middleware);
+            }
+        })
+        .collect::<Vec<_>>();
+    let middleware_bounds = model
+        .middlewares_
+        .iter()
+        .map(|middleware| {
+            quote! {
+                #middleware: ::mptp_serving::TrMiddleware<C, B>,
+            }
+        })
+        .collect::<Vec<_>>();
     let bindings = model
         .methods_
         .iter()
@@ -507,12 +645,16 @@ fn install_into_(
             let handler_ident = handler_ident_(self_ident, &method.ident_);
             let path = full_path_lit_(interface, &method.endpoint_.path_);
             let method_set = method_set_expr_(method.endpoint_.method_);
-            let metadata = if matches!(method.endpoint_.method_, MethodKind_::Pull) {
-                let item_ty = stream_item_ty_(method)?;
-                let info = pull_info_expr_(&item_ty);
-                quote!(.with_metadata(#info))
-            } else {
-                quote!()
+            let info_ident = endpoint_info_const_ident_(method);
+            let operation = LitStr::new(&raw_ident_name_(&method.ident_), method.ident_.span());
+            let metadata = quote! {
+                .with_metadata(#info_ident)
+                .with_metadata(RpcEndpointInfo {
+                    namespace: #interface_lit,
+                    service: #service_lit,
+                    operation: #operation,
+                    pattern: #path,
+                })
             };
             Result::Ok(quote! {
                 .bind_endpoint(Endpoint::new(
@@ -540,9 +682,11 @@ fn install_into_(
             C: TrConfig<B> + 'static,
             B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
             A: AllocatorClone + Send + Sync + 'static,
+            #(#middleware_bounds)*
             #self_ty: Send + Sync + 'static,
         {
             let alloc = Arc::allocator(router.root()).clone();
+            #(#middlewares)*
             let router = router #(#bindings)*;
             Result::Ok(router)
         }
@@ -558,30 +702,13 @@ fn pull_handler_impl_(
     let handler_ident = &names.handler_ident;
     let method_ident = &method.ident_;
     stream_item_ty_(method)?;
-    let params = method_params_(method)?;
+    let (decode_stmts, call_args) = endpoint_param_stmts_(method, true)?;
     // 自由函数的调用接收者为空；controller 是 `self.svc_.`。
     let receiver = match self_ty {
         Option::Some(_) => quote!(self.svc_.),
         Option::None => quote!(),
     };
-    let item_ty = stream_item_ty_(method)?;
-    let info_expr = pull_info_expr_(&item_ty);
-
-    let mut decode_stmts = Vec::new();
-    let mut call_args = Vec::new();
-    for (ident, ty) in &params {
-        let key = ident.to_string();
-        decode_stmts.push(quote! {
-            let #ident: #ty = match ctx.route().get_typed(#key) {
-                Option::Some(Result::Ok(value)) => value,
-                _ => {
-                    ctx.session_mut().response(Status::BadRequest).no_body_async().await?;
-                    return Result::Ok(());
-                }
-            };
-        });
-        call_args.push(ident.clone());
-    }
+    let info_ident = endpoint_info_const_ident_(method);
 
     let (impl_generics, handler_ty, extra_bounds) = match self_ty {
         Option::Some(self_ty) => (
@@ -613,7 +740,7 @@ fn pull_handler_impl_(
                     let cancel = ctx.cancel().child_token();
                     #(#decode_stmts)*
                     let mut iter: _ = #receiver #method_ident(#(#call_args),*);
-                    let info = #info_expr;
+                    let info = #info_ident;
                     let mut stream = typed_response(
                         ctx.session_mut(),
                         Status::Ok,
@@ -657,6 +784,307 @@ fn pull_info_expr_(item_ty: &Type) -> ::zyn::TokenStream {
             ),
         )
     }
+}
+
+/// 一个端点业务参数里的请求体参数（若有）。
+fn body_param_(method: &EndpointMethodModel_) -> Option<&EndpointParam_> {
+    method
+        .params_
+        .iter()
+        .find(|param| param.source_ == ParamSource_::Body)
+}
+
+/// 生成端点参数提取语句与调用实参。
+///
+/// 非 body 参数先提取（读上下文，不消费 body），body 参数最后解码；调用实参仍按方法
+/// 原始参数顺序排列。`no_body_reply` 为真时（Head/Drop/Pull）提取失败只写状态、不写
+/// 错误体，与协议的无体回复语义一致。
+fn endpoint_param_stmts_(
+    method: &EndpointMethodModel_,
+    no_body_reply: bool,
+) -> syn::Result<(Vec<::zyn::TokenStream>, Vec<::zyn::TokenStream>)> {
+    let mut stmts = Vec::new();
+    let mut body_stmt = Option::None;
+    let mut args_by_index: Vec<Option<::zyn::TokenStream>> =
+        Vec::with_capacity(method.params_.len());
+
+    for param in &method.params_ {
+        let ident = &param.ident_;
+        let ty = &param.ty_;
+        match param.source_ {
+            ParamSource_::Path => {
+                let wire = param
+                    .wire_name_
+                    .as_deref()
+                    .expect("路径参数已由分析层保证有 wire 名");
+                let wire_lit = LitStr::new(wire, proc_macro2::Span::call_site());
+                let reject_bad = if no_body_reply {
+                    quote! {
+                        let _ = &err;
+                        ctx.session_mut()
+                            .response(Status::BadRequest)
+                            .no_body_async()
+                            .await?;
+                        return Result::Ok(());
+                    }
+                } else {
+                    quote! {
+                        let message_ = ::alloc::format!(
+                            "非法路径参数 `{}`: {}",
+                            #wire_lit,
+                            err,
+                        );
+                        write_status_async(
+                            ctx.session_mut(),
+                            Status::BadRequest,
+                            message_,
+                        )
+                        .await?;
+                        return Result::Ok(());
+                    }
+                };
+                let reject_missing = if no_body_reply {
+                    quote! {
+                        ctx.session_mut()
+                            .response(Status::BadRequest)
+                            .no_body_async()
+                            .await?;
+                        return Result::Ok(());
+                    }
+                } else {
+                    quote! {
+                        let message_ = ::alloc::format!(
+                            "缺少路径参数 `{}`",
+                            #wire_lit,
+                        );
+                        write_status_async(
+                            ctx.session_mut(),
+                            Status::BadRequest,
+                            message_,
+                        )
+                        .await?;
+                        return Result::Ok(());
+                    }
+                };
+                stmts.push(quote! {
+                    let #ident: #ty = {
+                        let parsed_ = {
+                            let base_ = ::mptp_serving::ControllerBase::new(&mut *ctx);
+                            base_.route_param_typed::<#ty>(#wire_lit)
+                        };
+                        match parsed_ {
+                            Option::Some(Result::Ok(value)) => value,
+                            Option::Some(Result::Err(err)) => {
+                                #reject_bad
+                            }
+                            Option::None => {
+                                #reject_missing
+                            }
+                        }
+                    };
+                });
+                args_by_index.push(Option::Some(quote!(#ident)));
+            }
+            ParamSource_::Header => {
+                let wire = param
+                    .wire_name_
+                    .as_deref()
+                    .expect("请求头参数已由分析层保证有 wire 名");
+                let wire_lit = LitStr::new(wire, proc_macro2::Span::call_site());
+                let reject_value = if no_body_reply {
+                    quote! {
+                        let _ = &err;
+                        ctx.session_mut()
+                            .response(Status::BadRequest)
+                            .no_body_async()
+                            .await?;
+                        return Result::Ok(());
+                    }
+                } else {
+                    quote! {
+                        let message_ = ::alloc::format!(
+                            "非法请求头 `{}`: {}",
+                            #wire_lit,
+                            err,
+                        );
+                        write_status_async(
+                            ctx.session_mut(),
+                            Status::BadRequest,
+                            message_,
+                        )
+                        .await?;
+                        return Result::Ok(());
+                    }
+                };
+                let reject_missing = if no_body_reply {
+                    quote! {
+                        ctx.session_mut()
+                            .response(Status::BadRequest)
+                            .no_body_async()
+                            .await?;
+                        return Result::Ok(());
+                    }
+                } else {
+                    quote! {
+                        let message_ = ::alloc::format!(
+                            "缺少请求头 `{}`",
+                            #wire_lit,
+                        );
+                        write_status_async(
+                            ctx.session_mut(),
+                            Status::BadRequest,
+                            message_,
+                        )
+                        .await?;
+                        return Result::Ok(());
+                    }
+                };
+                stmts.push(quote! {
+                    let #ident: #ty = {
+                        let parsed_ = {
+                            let base_ = ::mptp_serving::ControllerBase::new(&mut *ctx);
+                            base_.header::<#ty>(#wire_lit)
+                        };
+                        match parsed_ {
+                            Option::Some(Result::Ok(value)) => value,
+                            Option::Some(Result::Err(err)) => {
+                                #reject_value
+                            }
+                            Option::None => {
+                                #reject_missing
+                            }
+                        }
+                    };
+                });
+                args_by_index.push(Option::Some(quote!(#ident)));
+            }
+            ParamSource_::Body => {
+                let reject = if no_body_reply {
+                    quote! {
+                        let _ = &err;
+                        ctx.session_mut()
+                            .response(Status::BadRequest)
+                            .no_body_async()
+                            .await?;
+                        return Result::Ok(());
+                    }
+                } else {
+                    quote! {
+                        write_status_async(
+                            ctx.session_mut(),
+                            Status::BadRequest,
+                            ::alloc::string::ToString::to_string(&err),
+                        )
+                        .await?;
+                        return Result::Ok(());
+                    }
+                };
+                body_stmt = Option::Some(quote! {
+                    let #ident: #ty = match decode_body_async(ctx.session_mut()).await {
+                        Result::Ok(value) => value,
+                        Result::Err(err) => {
+                            #reject
+                        }
+                    };
+                });
+                args_by_index.push(Option::Some(quote!(#ident)));
+            }
+            ParamSource_::Parts => {
+                let reject = if no_body_reply {
+                    quote! {
+                        let status_ = ::mptp_serving::TrExtractionRejection::status(&rejection_);
+                        ctx.session_mut().response(status_).no_body_async().await?;
+                        return Result::Ok(());
+                    }
+                } else {
+                    quote! {
+                        let status_ = ::mptp_serving::TrExtractionRejection::status(&rejection_);
+                        let message_ = ::mptp_serving::TrExtractionRejection::message(&rejection_);
+                        write_status_async(
+                            ctx.session_mut(),
+                            status_,
+                            ::alloc::string::ToString::to_string(message_),
+                        )
+                        .await?;
+                        return Result::Ok(());
+                    }
+                };
+                stmts.push(quote! {
+                    let #ident: #ty = match <#ty as ::mptp_serving::TrFromRequestParts<C, B>>::from_request_parts(&*ctx) {
+                        Result::Ok(value) => value,
+                        Result::Err(rejection_) => {
+                            #reject
+                        }
+                    };
+                });
+                args_by_index.push(Option::Some(quote!(#ident)));
+            }
+        }
+    }
+    if let Option::Some(stmt) = body_stmt {
+        stmts.push(stmt);
+    }
+    let args = args_by_index
+        .into_iter()
+        .map(|arg| arg.expect("每个参数都已生成实参"))
+        .collect();
+    Result::Ok((stmts, args))
+}
+
+/// 一个端点类型头常量的隐藏模块内名字。
+fn endpoint_info_const_ident_(method: &EndpointMethodModel_) -> syn::Ident {
+    format_ident!("{}_INFO_", upper_snake_(&method.ident_))
+}
+
+/// 生成一个端点的 `RpcDataTypeInfo` 表达式。
+///
+/// - Pull：响应 suffix 类型 + 期望 `Accept`（strict）。
+/// - 其他端点：有 body 参数时写请求 body 类型；View/Post/Call 写响应 body 类型与
+///   `Accept`。controller unary 先使用 `TypePolicy::Optional`，兼容尚未发 `Data_Type_Id`
+///   的旧客户端；头存在但类型不匹配仍由中间件拒绝。
+fn endpoint_info_expr_(method: &EndpointMethodModel_) -> syn::Result<::zyn::TokenStream> {
+    if matches!(method.endpoint_.method_, MethodKind_::Pull) {
+        let item_ty = stream_item_ty_(method)?;
+        return Result::Ok(pull_info_expr_(&item_ty));
+    }
+
+    let mut expr = quote! {
+        ::rpc_core_v1::stream::RpcDataTypeInfo::new(
+            ::rpc_core_v1::stream::BodyCodec::MsgPack,
+        )
+    };
+    if let Option::Some(body) = body_param_(method) {
+        let ty = &body.ty_;
+        expr = quote! {
+            #expr.with_request_body(
+                <#ty as ::rpc_core_v1::stream::TrDataTypeId>::DATA_TYPE_ID,
+            )
+        };
+    }
+    let no_response_body = matches!(
+        method.endpoint_.method_,
+        MethodKind_::Head | MethodKind_::Drop
+    );
+    if !no_response_body {
+        let response_ty = success_ty_(method)?;
+        expr = quote! {
+            #expr
+                .with_response_body(
+                    <#response_ty as ::rpc_core_v1::stream::TrDataTypeId>::DATA_TYPE_ID,
+                )
+                .with_accept(
+                    ::rpc_core_v1::stream::AcceptType::new(
+                        ::rpc_core_v1::stream::BodyCodec::MsgPack,
+                        ::core::option::Option::Some(
+                            <#response_ty as ::rpc_core_v1::stream::TrDataTypeId>::DATA_TYPE_ID,
+                        ),
+                    ),
+                )
+        };
+    }
+    Result::Ok(quote! {
+        #expr.with_policy(::rpc_core_v1::stream::TypePolicy::Optional)
+    })
 }
 
 /// 从 `impl TrAsyncIterator<Item = T, Err = E>` 返回类型里取 item 类型 `T`。
@@ -724,6 +1152,39 @@ fn full_path_lit_(interface: &str, path: &str) -> syn::LitStr {
     syn::LitStr::new(&full, proc_macro2::Span::call_site())
 }
 
+/// 从端点相对路径里找到指定参数名的原始 `{...}` 占位文本。
+///
+/// 例如 `rooms/{*rest}` 的参数名是 `rest`，占位文本仍是 `{*rest}`。找不到时回退为
+/// `{name}`，由服务端路由匹配在运行期暴露配置错误。
+fn path_placeholder_lit_(path: &str, wire: &str) -> syn::LitStr {
+    let chars: Vec<char> = path.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '{' {
+            if chars.get(index + 1) == Option::Some(&'{') {
+                index += 2usize;
+                continue;
+            }
+            let mut end = index + 1usize;
+            let mut name = String::new();
+            while end < chars.len() && chars[end] != '}' {
+                name.push(chars[end]);
+                end += 1usize;
+            }
+            if end < chars.len() {
+                if name.trim().trim_start_matches('*') == wire {
+                    let raw: String = chars[index..=end].iter().collect();
+                    return syn::LitStr::new(&raw, proc_macro2::Span::call_site());
+                }
+                index = end + 1usize;
+                continue;
+            }
+        }
+        index += 1usize;
+    }
+    syn::LitStr::new(&format!("{{{wire}}}"), proc_macro2::Span::call_site())
+}
+
 /// 生成 controller 的客户端代理：`{Self}Rpc<'a, C>` + 构造器 + 各端点方法。
 fn client_proxy_(
     self_ident: &syn::Ident,
@@ -770,31 +1231,91 @@ fn client_proxy_(
     })
 }
 
-/// 生成一个客户端代理方法（当前只支持 1 个 body 参数的 unary 端点）。
+/// 生成一个客户端代理方法。
+///
+/// 代理参数包含 path / header / body 三类客户端可见来源；`from = "parts"` 是服务端
+/// 提取器，不出现在客户端方法参数里。路径占位按参数值替换，请求头按声明写入
+/// `Headers<Global>`，body 仍是唯一的整体载荷。
 fn controller_client_method_(
     _self_ident: &syn::Ident,
     interface: &str,
     method: &EndpointMethodModel_,
 ) -> syn::Result<::zyn::TokenStream> {
     let method_ident = &method.ident_;
-    let params = method_params_(method)?;
-    let (signature_arg, request_arg) = match params.as_slice() {
-        [] => (quote!(), quote!(())),
-        [single] => {
-            let arg_ident = &single.0;
-            let arg_ty = &single.1;
-            (quote!(, #arg_ident: #arg_ty), quote!(#arg_ident))
+    let mut signature_args = Vec::new();
+    let mut path_replacements = Vec::new();
+    let mut header_writes = Vec::new();
+    let mut body_arg = Option::None;
+    for param in &method.params_ {
+        let ident = &param.ident_;
+        let ty = &param.ty_;
+        match param.source_ {
+            ParamSource_::Path => {
+                signature_args.push(quote!(, #ident: #ty));
+                let wire = param
+                    .wire_name_
+                    .as_deref()
+                    .expect("路径参数已由分析层保证有 wire 名");
+                let placeholder = path_placeholder_lit_(&method.endpoint_.path_, wire);
+                path_replacements.push(quote! {
+                    location_ = location_.replace(
+                        #placeholder,
+                        &::alloc::string::ToString::to_string(&#ident),
+                    );
+                });
+            }
+            ParamSource_::Header => {
+                signature_args.push(quote!(, #ident: #ty));
+                let wire = param
+                    .wire_name_
+                    .as_deref()
+                    .expect("请求头参数已由分析层保证有 wire 名");
+                let wire_lit = LitStr::new(wire, proc_macro2::Span::call_site());
+                header_writes.push(quote! {
+                    headers_.set_text_named(
+                        #wire_lit,
+                        ::alloc::string::ToString::to_string(&#ident),
+                    );
+                });
+            }
+            ParamSource_::Body => {
+                signature_args.push(quote!(, #ident: #ty));
+                body_arg = Option::Some(quote!(#ident));
+            }
+            ParamSource_::Parts => {
+                // 服务端提取器（AuthIdentity / App<T> / Conn<T> 等）不经过线上传输。
+            }
         }
-        _ => {
-            return Result::Err(syn::Error::new(
-                method.sig_.span(),
-                "客户端代理暂只支持 0 或 1 个 body 参数的端点",
-            ));
-        }
-    };
+    }
+    let request_arg = body_arg.unwrap_or_else(|| quote!(()));
     let output_ty = success_ty_(method)?;
     let path = full_path_lit_(interface, &method.endpoint_.path_);
+    let location_init = if path_replacements.is_empty() {
+        quote! {
+            let location_ = ::alloc::string::String::from(#path);
+        }
+    } else {
+        quote! {
+            let mut location_ = ::alloc::string::String::from(#path);
+            #(#path_replacements)*
+        }
+    };
+    let headers_init = if header_writes.is_empty() {
+        quote! {
+            let headers_ = ::core::option::Option::<
+                ::rpc_core_v1::x_deps::mptp_wire::Headers<::alloc::alloc::Global>,
+            >::None;
+        }
+    } else {
+        quote! {
+            let mut headers_ =
+                ::rpc_core_v1::x_deps::mptp_wire::Headers::new_in(::alloc::alloc::Global);
+            #(#header_writes)*
+            let headers_ = ::core::option::Option::Some(headers_);
+        }
+    };
     let access_method = access_method_expr_(method.endpoint_.method_);
+    let info_ident = endpoint_info_const_ident_(method);
 
     // `Head` / `Drop` 的回复没有体：用 no-body 入口，否则客户端会尝试解码一个不存在的
     // 回复体（`RpcResult<()>` 的 `()` 需要 1 个 msgpack nil 字节）。
@@ -803,32 +1324,42 @@ fn controller_client_method_(
         MethodKind_::Head | MethodKind_::Drop
     ) {
         quote! {
-            ::rpc_core_v1::client::call_endpoint_no_body_async(
+            ::rpc_core_v1::client::call_endpoint_no_body_with_headers_async(
                 self.client_,
                 #access_method,
-                #path,
+                location_,
                 #request_arg,
+                headers_,
             )
         }
     } else {
         quote! {
-            ::rpc_core_v1::client::call_endpoint_async(
+            ::rpc_core_v1::client::call_endpoint_typed_with_owned_location_async::<
+                _,
+                _,
+                _,
+                #output_ty,
+            >(
                 self.client_,
                 #access_method,
-                #path,
+                location_,
+                &#info_ident,
                 #request_arg,
+                headers_,
             )
         }
     };
 
     Result::Ok(quote! {
         #[doc(hidden)]
-        pub fn #method_ident<'f>(&'f self #signature_arg)
+        pub fn #method_ident<'f>(&'f self #(#signature_args)*)
             -> impl ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel<
                 'f,
                 MayCancelOutput = ::rpc_core_v1::messaging::RpcResult<#output_ty>
             > + 'f
         {
+            #location_init
+            #headers_init
             #call
         }
     })
@@ -1526,8 +2057,8 @@ fn owned_expr_(param: &crate::model_::CallParam_) -> ::zyn::TokenStream {
     let ident = &param.ident_;
     match param.borrow_ {
         BorrowMode_::Owned => quote!(#ident),
-        BorrowMode_::Str => quote!(::std::string::ToString::to_string(#ident)),
-        BorrowMode_::Bytes => quote!(::std::vec::Vec::from(#ident)),
+        BorrowMode_::Str => quote!(::alloc::string::ToString::to_string(#ident)),
+        BorrowMode_::Bytes => quote!(::alloc::vec::Vec::from(#ident)),
         BorrowMode_::Clone => quote!(::core::clone::Clone::clone(#ident)),
         BorrowMode_::Copy => quote!(*#ident),
     }

@@ -278,7 +278,31 @@ where
     P: TrMptpPluginsManager + 'f,
     Req: TrBodyCodec + 'f,
 {
-    EndpointCallNoBodyAsync::new(client, method, path.to_string(), request)
+    EndpointCallNoBodyAsync::new(client, method, path.to_string(), request, Option::None)
+}
+
+/// 发起一次带自有 location 与额外请求头的**无回复体** unary 调用。
+///
+/// `location` 由调用方按路径参数拼好（controller 客户端代理用它替换 `{name}` 占位）；
+/// `extra_headers` 会合并进请求前缀，协议头后写，不能被额外头覆盖。
+///
+/// # Errors
+///
+/// 同 [`call_endpoint_no_body_async`]。
+#[allow(clippy::needless_lifetimes)]
+pub fn call_endpoint_no_body_with_headers_async<'f, C, P, Req>(
+    client: &'f PluggableMptpClient<C, P>,
+    method: AccessMethod,
+    location: String,
+    request: Req,
+    extra_headers: Option<Headers<Global>>,
+) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<()>> + 'f
+where
+    C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
+    Req: TrBodyCodec + 'f,
+{
+    EndpointCallNoBodyAsync::new(client, method, location, request, extra_headers)
 }
 
 /// [`call_endpoint_no_body_async`] 的 step 函数。
@@ -289,6 +313,7 @@ async fn endpoint_call_no_body_async_<'f, C, P, Req, K>(
     method: AccessMethod,
     location: String,
     request: Req,
+    extra_headers: Option<Headers<Global>>,
     cancel: K,
 ) -> RpcResult<()>
 where
@@ -299,6 +324,11 @@ where
 {
     let alloc = <PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client).clone();
     let mut headers = Headers::new_in(alloc.clone());
+    if let Option::Some(extra) = extra_headers {
+        for (key, val) in extra.iter() {
+            headers.set(key.realloc_in(alloc.clone()), val.realloc_in(alloc.clone()));
+        }
+    }
     headers.set_num(
         StdHeaderKey::Body_Transfer,
         StdHeaderVal::Body_Transfer_Chunked.into_inner(),
@@ -425,6 +455,40 @@ where
         info,
         request,
         extra_headers.map(|headers| headers.realloc_in(Global)),
+    )
+}
+
+/// 发起一次带方法级类型头、自有 location 与额外请求头的 unary 调用。
+///
+/// 与 [`call_endpoint_typed_with_headers_async`] 的区别：`location` 直接由调用方拼好
+/// （controller 客户端代理用它替换路径占位），额外请求头由调用方按 `Global` 分配好；
+/// 字节复制到客户端自己的请求 arena 后原对象即释放。
+///
+/// # Errors
+///
+/// 同 [`call_endpoint_typed_async`]。
+#[allow(clippy::needless_lifetimes)]
+pub fn call_endpoint_typed_with_owned_location_async<'f, C, P, Req, Rep>(
+    client: &'f PluggableMptpClient<C, P>,
+    method: AccessMethod,
+    location: String,
+    info: &'static RpcDataTypeInfo,
+    request: Req,
+    extra_headers: Option<Headers<Global>>,
+) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Rep>> + 'f
+where
+    C: crate::client::TrRpcClientConfig + 'f,
+    P: TrMptpPluginsManager + 'f,
+    Req: TrBodyCodec + 'f,
+    Rep: TrBodyCodec + 'f,
+{
+    EndpointCallTypedAsync::<'f, 'f, C, P, Req, Rep>::new(
+        client,
+        method,
+        location,
+        info,
+        request,
+        extra_headers,
     )
 }
 

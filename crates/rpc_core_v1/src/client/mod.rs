@@ -20,6 +20,8 @@ pub use config::{DefaultRpcAllocConfig, Dock, TrRpcClientConfig};
 pub use mptp_client::{MptpPlugins, PluggableMptpClient, TrMptpPluginsManager};
 pub use proxy_::{
     ClientProxy, TrRpcClientExt, call_endpoint_async, call_endpoint_no_body_async,
-    call_endpoint_typed_async, call_endpoint_typed_with_headers_async, call_unary_async,
+    call_endpoint_no_body_with_headers_async, call_endpoint_typed_async,
+    call_endpoint_typed_with_headers_async, call_endpoint_typed_with_owned_location_async,
+    call_unary_async,
 };
 pub use typed_::{open_pull_async, open_push_async};
