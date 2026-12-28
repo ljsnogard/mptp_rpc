@@ -408,6 +408,7 @@ pub async fn connect_target_with(
     target: &TargetSpec,
     options: &ClientOptions,
 ) -> Result<Connection, CliError> {
+    let _ = current_compio_runtime_()?;
     let store_ = CookieStore_::new_();
     if let Some(path) = &options.cookie {
         store_.load_(path).await?;

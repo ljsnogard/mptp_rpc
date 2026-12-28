@@ -117,7 +117,7 @@ where
     let low = MptpClient::<rpc_core_v1::ClientConfig<Conn>>::new(provider.shared_.clone());
     let client: PluggableMptpClient<_, _, DefaultBump> = PluggableMptpClient::new(low, plugins);
     let builder = client.request(login.method_.access_method(), location);
-    let response = if let Some(body) = login.body_.as_deref() {
+    let sent = if let Some(body) = login.body_.as_deref() {
         builder
             .body_bytes(body)
             .send_async()
@@ -128,8 +128,14 @@ where
             .send_async()
             .may_cancel_with(cancel.child_token())
             .await
-    }
-    .map_err(failed_)?;
+    };
+    let response = match sent {
+        Result::Ok(response) => response,
+        Result::Err(_) if cancel.is_cancelled() => {
+            return Result::Err(MptpPluginError::Cancelled);
+        }
+        Result::Err(error) => return Result::Err(failed_(error)),
+    };
     let status = response.status().inner();
     if (200u16..300u16).contains(&status) {
         Result::Ok(())
