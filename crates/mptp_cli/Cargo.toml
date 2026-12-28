@@ -53,6 +53,11 @@ name = "e2e_compio"
 path = "tests/e2e_compio.rs"
 required-features = ["e2e"]
 
+[[test]]
+name = "serving_cross_cutting"
+path = "tests/serving_cross_cutting.rs"
+required-features = ["e2e"]
+
 [dev-dependencies]
 # 真实连接 e2e 的服务端框架与测试路由；业务端复用 mptp_serving 的 router。
 mptp_serving = { path = "../mptp_serving" }
