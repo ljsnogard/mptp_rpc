@@ -181,12 +181,11 @@ where
         _endpoint: &'x mptp_serving::Endpoint<C, B>,
         ctx: &'x mut mptp_serving::MptpContext<'f, C, B>,
         next: &'x mut dyn mptp_serving::TrMiddlewareNext<'f, C, B>,
-    ) -> mptp_serving::MiddlewareFuture<'x, B>
+    ) -> impl core::future::Future<Output = Result<Option<Status>, mptp_serving::ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        mptp_serving::bump_future_(bump, async move { next.next(&mut *ctx).await })
+        async move { next.next(&mut *ctx).await }
     }
 }
 

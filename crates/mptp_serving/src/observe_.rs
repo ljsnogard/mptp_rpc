@@ -30,7 +30,7 @@ use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{ServeError, serving::config::TrConfig};
 
 use crate::{
-    Endpoint, MiddlewareFuture, MptpContext, TrMiddleware, TrMiddlewareNext, bump_future_,
+    Endpoint, MptpContext, TrMiddleware, TrMiddlewareNext,
     x_deps::abs_mptp::spec::{Status, access_method::AccessMethod},
 };
 
@@ -160,44 +160,41 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     OnEvent: Fn(&ActionTraceEvent<'_>) + Send + Sync,
 {
-    fn call<'x, 'f>(
+    async fn call<'x, 'f>(
         &'x self,
         endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
-    ) -> MiddlewareFuture<'x, B>
+    ) -> Result<Option<Status>, ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
-            let Some(action) = endpoint
-                .metadata()
-                .get::<ActionName>()
-                .map(ActionName::name)
-            else {
-                // 没有动作元数据：不介入，等价于透明地放行。
-                return next.next(&mut *ctx).await;
-            };
-            if let Option::Some(header_name) = self.header_name_ {
-                ctx.pending_headers_mut()
-                    .set_text_named(header_name, action);
-            }
-            // 事件只借用 `ctx.location()` 到回调返回；之后立刻放行，不跨 `.await` 持有。
-            (self.on_event_)(&ActionTraceEvent::Start {
-                action,
-                location: ctx.location(),
-            });
-            let result = next.next(&mut *ctx).await;
-            let status = effective_status_(&result, ctx);
-            (self.on_event_)(&ActionTraceEvent::Finish {
-                action,
-                location: ctx.location(),
-                status,
-                failed: result.is_err(),
-            });
-            result
-        })
+        let Some(action) = endpoint
+            .metadata()
+            .get::<ActionName>()
+            .map(ActionName::name)
+        else {
+            // 没有动作元数据：不介入，等价于透明地放行。
+            return next.next(&mut *ctx).await;
+        };
+        if let Option::Some(header_name) = self.header_name_ {
+            ctx.pending_headers_mut()
+                .set_text_named(header_name, action);
+        }
+        // 事件只借用 `ctx.location()` 到回调返回；之后立刻放行，不跨 `.await` 持有。
+        (self.on_event_)(&ActionTraceEvent::Start {
+            action,
+            location: ctx.location(),
+        });
+        let result = next.next(&mut *ctx).await;
+        let status = effective_status_(&result, ctx);
+        (self.on_event_)(&ActionTraceEvent::Finish {
+            action,
+            location: ctx.location(),
+            status,
+            failed: result.is_err(),
+        });
+        result
     }
 }
 
@@ -288,30 +285,27 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     Generate: Fn() -> u64 + Send + Sync,
 {
-    fn call<'x, 'f>(
+    async fn call<'x, 'f>(
         &'x self,
         _endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
-    ) -> MiddlewareFuture<'x, B>
+    ) -> Result<Option<Status>, ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
-            let request_id = match ctx.request_state().get::<RequestId>().copied() {
-                Option::Some(existing) => existing,
-                Option::None => {
-                    let generated = RequestId::new((self.generate_)());
-                    ctx.request_state_mut().insert(generated);
-                    generated
-                }
-            };
-            let text = request_id_text_(request_id, ctx.bump_clone());
-            ctx.pending_headers_mut()
-                .set_text_named(self.header_name_, text.as_str());
-            next.next(&mut *ctx).await
-        })
+        let request_id = match ctx.request_state().get::<RequestId>().copied() {
+            Option::Some(existing) => existing,
+            Option::None => {
+                let generated = RequestId::new((self.generate_)());
+                ctx.request_state_mut().insert(generated);
+                generated
+            }
+        };
+        let text = request_id_text_(request_id, ctx.bump_clone());
+        ctx.pending_headers_mut()
+            .set_text_named(self.header_name_, text.as_str());
+        next.next(&mut *ctx).await
     }
 }
 
@@ -452,37 +446,34 @@ where
     Clock: Fn() -> Duration + Send + Sync,
     OnComplete: Fn(&RequestLogRecord<'_>) + Send + Sync,
 {
-    fn call<'x, 'f>(
+    async fn call<'x, 'f>(
         &'x self,
         endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
-    ) -> MiddlewareFuture<'x, B>
+    ) -> Result<Option<Status>, ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
         // 前置事实：时钟起点、方法与静态 pattern；`ctx` 的借用在进入 future 前即结束。
         let start = (self.clock_)();
         let method = ctx.method();
         let endpoint_pattern = endpoint.pattern();
-        bump_future_(bump, async move {
-            let result = next.next(&mut *ctx).await;
-            let elapsed = (self.clock_)().saturating_sub(start);
-            let status = effective_status_(&result, ctx);
-            let request_id = ctx.request_state().get::<RequestId>().copied();
-            let record = RequestLogRecord {
-                method_: method,
-                location_: ctx.location(),
-                endpoint_: Option::Some(endpoint_pattern),
-                status_: status,
-                failed_: result.is_err(),
-                elapsed_: elapsed,
-                request_id_: request_id,
-            };
-            (self.on_complete_)(&record);
-            result
-        })
+        let result = next.next(&mut *ctx).await;
+        let elapsed = (self.clock_)().saturating_sub(start);
+        let status = effective_status_(&result, ctx);
+        let request_id = ctx.request_state().get::<RequestId>().copied();
+        let record = RequestLogRecord {
+            method_: method,
+            location_: ctx.location(),
+            endpoint_: Option::Some(endpoint_pattern),
+            status_: status,
+            failed_: result.is_err(),
+            elapsed_: elapsed,
+            request_id_: request_id,
+        };
+        (self.on_complete_)(&record);
+        result
     }
 }
 

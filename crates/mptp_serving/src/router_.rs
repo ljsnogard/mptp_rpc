@@ -62,7 +62,7 @@ use mptp_smux::{MethodSet, ServeError, serving::config::TrConfig};
 use super::{
     CancellationSource, RequestCancel,
     endpoint_::{Endpoint, EndpointSet, endpoints_allowed_},
-    handler_::{TrEndpointHandler, TrEndpointHandlerBumpExt},
+    handler_::TrEndpointHandler,
     metadata_::EndpointMetadata,
     middleware_::{Pipeline, TrMiddleware},
     route_params_::RouteParams,
@@ -257,16 +257,18 @@ where
     C: TrConfig<B> + 'static,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 用根 handler 与连接作用域构造 router；bump 取自根 handler 的 Arc。
+    /// 用根 handler 与连接作用域构造 router；bump 取自连接作用域。
     ///
     /// 应用作用域从连接作用域内部取得（由
     /// [`AppServices::new_connection_in`](crate::AppServices::new_connection_in) 建立关联），
     /// 因此 router 装配 API 不存在把另一份应用服务单独配上来的入口。
+    /// 根 handler 实现 [`TrEndpointHandler`]，由框架在内部完成请求级 bump 装箱；调用者
+    /// 不需要构造 `Arc<dyn ...>` 或引用装箱扩展。
     pub fn new(
-        root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
+        root: impl TrEndpointHandler<C, B> + 'static,
         connection_services: ConnectionServices<B>,
     ) -> Self {
-        let bump = Arc::allocator(&root).clone();
+        let bump = connection_services.allocator_();
         Self::new_in(root, connection_services, bump)
     }
 
@@ -274,20 +276,20 @@ where
     ///
     /// `connection_services` 按值交给 router；一份连接作用域不能通过 router 的构造 API
     /// 被复制到第二个 router，新的连接应通过应用作用域创建新的连接作用域。
+    /// 根 handler 实现 [`TrEndpointHandler`]，由框架在内部完成请求级 bump 装箱。
     pub fn new_in(
-        root: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
+        root: impl TrEndpointHandler<C, B> + 'static,
         connection_services: ConnectionServices<B>,
         bump: B,
     ) -> Self {
         // 根 handler 包进合成端点：模式 / 方法不参与匹配，空元数据，组元数据不继承。
-        let root_endpoint_ = Endpoint::new("", MethodSet::NONE, root);
+        let root_endpoint_ = Endpoint::new("", MethodSet::NONE, root, bump.clone());
         // 框架级 405 终端用本 router 的装配期 bump 分配；空元数据，不挂组元数据。
-        let method_not_allowed_handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> =
-            Arc::new_in(MethodNotAllowedHandler_, bump.clone());
         let method_not_allowed_endpoint_ = Endpoint::new(
             "<method-not-allowed>",
             MethodSet::NONE,
-            method_not_allowed_handler,
+            MethodNotAllowedHandler_,
+            bump.clone(),
         );
         RadixRouter {
             root_endpoint_,
@@ -308,9 +310,12 @@ where
     C: 'static + TrConfig<B>,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 本层根 handler。
-    pub fn root(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> {
-        self.root_endpoint_.handler()
+    /// 本 router 使用的装配期 bump 分配器句柄（克隆）。
+    ///
+    /// 供装配代码（例如宏生成代码或需要先造端点再绑定）为端点、元数据分配器复用同一
+    /// bump；调用者无需接触 handler 的类型擦除装箱类型。
+    pub fn allocator(&self) -> B {
+        self.routers_.allocator().clone()
     }
 
     /// 根兜底合成端点（crate 内使用：分派器把它交给管线运行）。
@@ -438,8 +443,7 @@ where
         handler: impl TrEndpointHandler<C, B> + 'static,
     ) -> Result<Self, matchit_route::InsertError> {
         let alloc = self.routers_.allocator().clone();
-        let handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> = Arc::new_in(handler, alloc);
-        let endpoint = Endpoint::new(pattern, methods, handler);
+        let endpoint = Endpoint::new(pattern, methods, handler, alloc);
         self.bind_endpoint(endpoint)
     }
 

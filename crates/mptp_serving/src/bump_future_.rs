@@ -20,12 +20,12 @@
 //! 活过 context，前者用于相对独立的衍生对象（由
 //! [`MptpContext::bump_clone`](crate::MptpContext::bump_clone) 克隆）。
 //!
-//! # 与端点 handler 的关系
+//! # 与作者 trait 的关系
 //!
-//! 业务 handler 实现 [`TrEndpointHandler`](crate::TrEndpointHandler) 时直接返回普通
-//! `Future`；框架通过 [`TrEndpointHandlerBumpExt`](crate::TrEndpointHandlerBumpExt) 的
-//! blanket impl 在对象擦除边界调用本函数一次。只有需要手动控制装箱的桥接/低层代码
-//! 才直接调用 [`bump_future_`]。
+//! 作者实现 [`TrEndpointHandler`](crate::TrEndpointHandler) /
+//! [`TrMiddleware`](crate::TrMiddleware) / 中间件 `next` 回调时都直接返回普通 `Future`；
+//! 框架内部的对象安全扩展（handler / middleware 各自的自动装箱扩展）在对象擦除边界调用
+//! 本函数一次。作者代码不需要也不应直接调用 [`bump_future_`]。
 //!
 //! # `bump_future_`: request-scoped bump futures
 //!
@@ -92,8 +92,9 @@ where
 /// 把 `fut` 分配进 `bump`，返回一个可在原地轮询的 [`BumpFuture`]。
 ///
 /// `bump` 可以是拥有所有权的 [`DefaultBump`]，也可以是 `&B`；后者不能活得比它的
-/// context 更久。普通 `TrEndpointHandler` 实现不需要调用本函数；它由
-/// [`TrEndpointHandlerBumpExt`](crate::TrEndpointHandlerBumpExt) 自动完成。
+/// context 更久。普通 [`TrEndpointHandler`](crate::TrEndpointHandler) /
+/// [`TrMiddleware`](crate::TrMiddleware) 实现不需要调用本函数；它由框架内部的对象安全
+/// 扩展自动完成。
 pub fn bump_future_<'f, F, O, B>(bump: B, fut: F) -> BumpFuture<'f, O, B>
 where
     B: AllocatorClone + Send + Sync,

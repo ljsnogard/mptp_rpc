@@ -199,11 +199,12 @@ fn free_install_into_(
             C: TrConfig<B> + 'static,
             B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
         {
-            let alloc = Arc::allocator(router.root()).clone();
+            let alloc = router.allocator();
             let router = router.bind_endpoint(Endpoint::new(
                 #path,
                 #method_set,
-                Arc::new_in(#handler_ident, alloc),
+                #handler_ident,
+                alloc,
             ) #metadata)?;
             Result::Ok(router)
         }
@@ -865,10 +866,8 @@ fn install_into_(
                 .bind_endpoint(Endpoint::new(
                     #path,
                     #method_set,
-                    Arc::new_in(
-                        #handler_ident { svc_: svc.clone() },
-                        alloc.clone(),
-                    ),
+                    #handler_ident { svc_: svc.clone() },
+                    alloc.clone(),
                 ) #metadata)?
             })
         })
@@ -909,7 +908,7 @@ fn install_into_(
             #(#middleware_bounds)*
             #self_ty: Send + Sync + 'static,
         {
-            let alloc = Arc::allocator(router.root()).clone();
+            let alloc = router.allocator();
             #(#middlewares)*
             let router = router #(#bindings)*;
             Result::Ok(router)
@@ -2536,11 +2535,12 @@ fn impl_of_module_(model: &ImplOfModel_) -> ::zyn::TokenStream {
                 #install_where_extra
                 #self_ty: Send + Sync + 'static,
             {
-                let alloc = Arc::allocator(router.root()).clone();
+                let alloc = router.allocator();
                 let endpoint = Endpoint::new(
                     <#api as ::rpc_core_v1::messaging::TrRpcInterface>::PREFIX,
                     MethodSet::CALL,
-                    Arc::new_in(ServiceDispatcher { svc_: svc }, alloc),
+                    ServiceDispatcher { svc_: svc },
+                    alloc,
                 )
                 .with_metadata(#metadata_expr);
                 router.bind_endpoint(endpoint)

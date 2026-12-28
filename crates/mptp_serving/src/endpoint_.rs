@@ -14,17 +14,22 @@ use core::{alloc::AllocatorClone, any::Any};
 use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{MethodSet, serving::config::TrConfig};
 
-use super::{handler_::TrEndpointHandlerBumpExt, metadata_::EndpointMetadata};
+use super::{
+    handler_::{TrEndpointHandler, TrEndpointHandlerBumpExt},
+    metadata_::EndpointMetadata,
+};
 use crate::{DefaultBump, x_deps::abs_mptp::spec::access_method::AccessMethod};
 
 /// 一个路由目标：`pattern` + 方法集合 + 元数据 + 终端处理器。
 ///
 /// `C` 是服务端配置类型；它只出现在 handler 的类型约束里，端点上不存储 `C` 的值。
-/// handler 以 `Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>` 存储，对象生命周期 `'static`
-/// 要求的是**实现类型** `'static`，不要求配置类型参数 `C: 'static`；因此端点可以出现在
-/// 不要求 `C: 'static` 的只读视图里（[`RouteCandidates`](crate::RouteCandidates)）。
+/// handler 在内部以对象安全的自动装箱扩展存储，对象生命周期 `'static` 要求的是
+/// **实现类型** `'static`，不要求配置类型参数 `C: 'static`；因此端点可以出现在不要求
+/// `C: 'static` 的只读视图里（[`RouteCandidates`](crate::RouteCandidates)）。
 /// `B` 是端点 handler、元数据集合与同路径端点集合共用的装配期 bump 分配器
-/// （缺省 [`DefaultBump`]），由 router 在绑定时传入。
+/// （缺省 [`DefaultBump`]），由 router 在绑定时传入。公开构造 API 接收实现
+/// [`TrEndpointHandler`] 的类型，由框架在内部完成 bump 装箱；应用代码不需要接触装箱
+/// 扩展或 `bump_future_`。
 pub struct Endpoint<C, B = DefaultBump>
 where
     C: TrConfig<B>,
@@ -48,17 +53,23 @@ where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 用指定分配器构造元数据集合。
+    /// 用指定分配器构造端点：handler 由框架在内部做请求级 bump 装箱。
+    ///
+    /// `bump` 同时用于 handler 的类型擦除装箱与 [`EndpointMetadata`] 的分配；调用者不需要
+    /// 手动构造 `Arc<dyn ...>` 或调用 `bump_future_`。需要挂元数据时链式调用
+    /// [`Endpoint::with_metadata`]。
     pub fn new(
         pattern: &'static str,
         methods: MethodSet,
-        handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
+        handler: impl TrEndpointHandler<C, B> + 'static,
+        bump: B,
     ) -> Self {
-        let bump = Arc::allocator(&handler);
+        let handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> =
+            Arc::new_in(handler, bump.clone());
         Endpoint {
             pattern_: pattern,
             methods_: methods,
-            metadata_: EndpointMetadata::new_in(bump.clone()),
+            metadata_: EndpointMetadata::new_in(bump),
             handler_: handler,
         }
     }
@@ -78,8 +89,8 @@ where
         self.methods_.contains(method)
     }
 
-    /// 终端处理器。
-    pub fn handler(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> {
+    /// 终端处理器（crate 内部：管线调用它执行请求）。
+    pub(crate) fn handler_(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> {
         &self.handler_
     }
 

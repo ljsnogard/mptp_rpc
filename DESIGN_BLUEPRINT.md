@@ -331,16 +331,17 @@ let router = router.bind_endpoint(
     Endpoint::new(
         "im/v1/room/events/{room_id}",
         MethodSet::PULL,
-        Arc::new_in(room_events_handler, bump.clone()), // bump：与该 router 相同的 B 分配器
+        room_events_handler,
+        bump.clone(), // bump：与该 router 相同的 B 分配器
     )
     .with_metadata(room_events_info()),
 )?;
 ```
 
-> 装配片段只示意形状，省略了分配器与泛型参数。当前 `Endpoint::new` 的 handler 是
-> `Arc<dyn TrEndpointHandlerBumpExt<..., B>, B>`（作者实现 `TrEndpointHandler`，由
-> blanket impl 自动装箱），必须与 router 使用同一 bump（例如
-> `Arc::new_in(handler, bump.clone())`）；不能照抄无分配器的 `Arc::new`。
+> 装配片段只示意形状，省略了泛型参数。当前 `Endpoint::new(pattern, methods, handler, bump)`
+> 直接接收实现 `TrEndpointHandler` 的值与分配器，由框架内部在对象擦除边界自动完成请求级
+> bump 装箱；必须与 router 使用同一 bump。应用代码不需要构造 `Arc<dyn ...>` 或引用装箱
+> 扩展（定稿于 #22）。
 
 - 类型化 Pull/Push 的元信息由协议端提供（`RpcDataTypeInfo`）；服务端中间件在 handler
   前校验请求头，客户端用同一份元信息写请求头并校验响应头。
@@ -359,9 +360,7 @@ use abs_mm::CoreAlloc;
 use bumplist_alloc::TrBumpListAlloc;
 use core::alloc::AllocatorClone;
 use mm_ptr::Shared;
-use mptp_serving::TrEndpointHandlerBumpExt;
 use mptp_smux::serving::config::TrConfig;
-use std::sync::Arc;
 
 fn build_router_<C, B>(
     ctx: Shared<ConnCtx>,
@@ -372,10 +371,9 @@ where
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     // 顶层 router：以自己为根，根 handler 是绝对兜底。
-    // 根 handler 与端点 handler 都必须使用与该 router 相同的 B 分配器。
-    let root: Arc<dyn TrEndpointHandlerBumpExt<C, (), (), B>, B> =
-        Arc::new_in(FallbackHandler, bump.clone());
-    let router = RadixRouter::<C, (), (), B>::new(root);
+    // 根 handler 与端点 handler 都必须使用与该 router 相同的 B 分配器；handler 直接传值，
+    // 框架内部自动装箱（定稿于 #22）。
+    let router = RadixRouter::<C, B>::new(FallbackHandler, connection_services);
     let router = router.use_middleware(TypeCheckMiddleware);
 
     let session = Shared::new(SessionServiceImpl::new_(ctx.clone()), CoreAlloc);
@@ -388,7 +386,8 @@ where
         .bind_endpoint(Endpoint::new(
             K_ROOM_HEAD_PATTERN,
             MethodSet::HEAD,
-            Arc::new_in(RoomHeadHandler::new_(ctx.hub().clone()), bump.clone()),
+            RoomHeadHandler::new_(ctx.hub().clone()),
+            bump.clone(),
         ))?;
 
     Ok(router)

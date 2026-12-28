@@ -9,6 +9,11 @@
 //! 安全借用 `ctx`（读最终状态、`reply_written()`、`RequestState`，或写定制回复）。这是
 //! 相对旧 `NextFn<'x, 'f>`（把 `ctx` 按 `'x` 借到整个 `call` future）的关键修正。
 //!
+//! 作者只实现 [`TrMiddleware`]：`call` 用自然 RPITIT 返回普通 `Future`，不需要接触
+//! `bump_future_` 或 [`MiddlewareFuture`]。请求级 bump 的类型擦除由对象安全的
+//! `TrMiddlewareBumpExt` 自动完成（blanket impl；管线内部存储它），与
+//! [`TrEndpointHandler`](crate::TrEndpointHandler) 的“作者 trait + 自动扩展”模式一致。
+//!
 //! 短路有两种写法：返回 `Ok(Some(status))` 让管线写该状态的无体回复（省事、统一），或者
 //! 自己写完回复后返回 `Ok(None)` 且不调用 `next`（需要写头 / 写体时）。
 //!
@@ -28,9 +33,13 @@
 //! (the pipeline writes a no-body rejection) or writes the reply itself and returns
 //! `Ok(None)` without calling `next`. `next` only borrows `ctx` for the duration of the
 //! `.await`, so the middleware may borrow `ctx` again after `next` returns.
+//!
+//! Authors implement [`TrMiddleware`] with a plain RPITIT future; the request-bump boxing is
+//! done automatically by the object-safe `TrMiddlewareBumpExt` extension (blanket impl used
+//! internally by the pipeline), mirroring the handler author/extension split.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::{alloc::AllocatorClone, marker::PhantomData};
+use core::{alloc::AllocatorClone, future::Future, marker::PhantomData};
 
 use abs_mptp::spec::Status;
 use bumplist_alloc::TrBumpListAlloc;
@@ -45,7 +54,7 @@ use crate::{DefaultBump, x_deps::abs_mptp};
 
 /// 中间件 `call` 返回的 future：分配在请求级 bump 里、类型擦除的 [`BumpFuture`]。
 ///
-/// 不带 `Send`：与 [`HandlerFuture`](crate::HandlerFuture) 一致，future 链天然 `!Send`，
+/// 不带 `Send`：与 handler 的 bump boxed future 一致，future 链天然 `!Send`，
 /// `Send` 边界在分派层。
 pub type MiddlewareFuture<'x, B = DefaultBump> =
     BumpFuture<'x, Result<Option<Status>, ServeError>, B>;
@@ -80,9 +89,11 @@ where
         'f: 'c;
 }
 
-/// 一个横切策略中间件。
+/// 一个横切策略中间件（作者 trait）。
 ///
-/// 对象安全：`call` 返回类型擦除的 bump box（[`MiddlewareFuture`]）。它通常先读
+/// 作者直接实现本 trait，用自然 RPITIT 返回普通 `Future`；**不需要**手动调用
+/// `bump_future_` 或写 [`MiddlewareFuture`] 返回类型——请求级 bump 的类型擦除由
+/// `TrMiddlewareBumpExt`（blanket impl）在框架边界自动完成。通常先读
 /// `endpoint.metadata()` 决定是否介入，然后调用 `next.next(&mut *ctx).await` 放行；
 /// 也可以在 `next` 返回之后继续借用 `ctx` 做清理 / 计量（洋葱的「后置」半边）。
 ///
@@ -108,9 +119,51 @@ where
         endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
+    ) -> impl Future<Output = Result<Option<Status>, ServeError>> + 'x
+    where
+        'f: 'x;
+}
+
+/// [`TrMiddleware`] 的对象安全装箱扩展（框架内部使用）。
+///
+/// 作者不需要引用或实现本 trait：它由 blanket impl 为所有 [`TrMiddleware`] 自动实现，
+/// 在对象擦除边界把作者返回的普通 future 装箱为 [`MiddlewareFuture`]；本 trait 是
+/// 框架内唯一调用 `bump_future_` 包装中间件 future 的地方。`Pipeline` 内部以
+/// `Arc<dyn TrMiddlewareBumpExt<C, B>, B>` 存储异构中间件。
+pub(crate) trait TrMiddlewareBumpExt<C, B = DefaultBump>: Send + Sync
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 调用中间件并返回请求级 bump 装箱的 future（对象安全入口）。
+    fn call_bump<'x, 'f>(
+        &'x self,
+        endpoint: &'x Endpoint<C, B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
+        next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
     ) -> MiddlewareFuture<'x, B>
     where
         'f: 'x;
+}
+
+impl<C, B, M> TrMiddlewareBumpExt<C, B> for M
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    M: TrMiddleware<C, B>,
+{
+    fn call_bump<'x, 'f>(
+        &'x self,
+        endpoint: &'x Endpoint<C, B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
+        next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
+    ) -> MiddlewareFuture<'x, B>
+    where
+        'f: 'x,
+    {
+        let bump = ctx.bump_clone();
+        bump_future_::bump_future_(bump, TrMiddleware::call(self, endpoint, ctx, next))
+    }
 }
 
 /// 管线内部的“下一环”：持有所属管线、端点与下一环索引的借用。
@@ -157,7 +210,7 @@ where
 {
     /// 按装配顺序排列的中间件。
     #[allow(clippy::type_complexity)]
-    middlewares_: Vec<Arc<dyn TrMiddleware<C, B>, B>, B>,
+    middlewares_: Vec<Arc<dyn TrMiddlewareBumpExt<C, B>, B>, B>,
 }
 
 impl<C, B> Default for Pipeline<C, B>
@@ -185,7 +238,9 @@ where
     /// 追加一个中间件（装配顺序即执行顺序）。
     pub fn use_middleware(mut self, middleware: impl TrMiddleware<C, B> + 'static) -> Self {
         let alloc = self.middlewares_.allocator().clone();
-        self.middlewares_.push(Arc::new_in(middleware, alloc));
+        let middleware: Arc<dyn TrMiddlewareBumpExt<C, B>, B> =
+            Arc::new_in(middleware, alloc);
+        self.middlewares_.push(middleware);
         self
     }
 
@@ -212,12 +267,10 @@ where
         Result::Ok(())
     }
 
-    /// 从第 `index` 环开始跑：把「下一环」装成请求级 bump 里的 `next` 回调交给当前中间件。
+    /// 从第 `index` 环开始跑：把「下一环」装成栈上的 [`NextStage_`] 交给当前中间件。
     ///
-    /// 之所以把回调放进请求级 bump 而不是栈上局部变量：`next` 的借用生命周期是 `'x`
-    /// （中间件的 future 持有它跨 `.await`），而栈上局部变量活不到调用者选定的 `'x`。
-    /// 闭包只捕获 `&self` / `&endpoint` / `usize`，没有 `Drop` 需要执行，因此用
-    /// [`Box::new_in`] 放进 bump 后按同一个 allocator 重构并 drop，不会遗漏析构。
+    /// 中间件 future 经 [`TrMiddlewareBumpExt::call_bump`] 在对象擦除边界装箱；
+    /// `next` 回调本身是栈上对象，不进行堆分配。
     async fn run_from_<'x, 'f>(
         &'x self,
         index: usize,
@@ -228,7 +281,7 @@ where
         'f: 'x,
     {
         let Some(middleware) = self.middlewares_.get(index) else {
-            endpoint.handler().handle_bump(ctx).await?;
+            endpoint.handler_().handle_bump(ctx).await?;
             return Result::Ok(Option::None);
         };
         // `next` 是本函数栈上的对象：它只借用本环的 `&self` / `endpoint` 与调用者传入的
@@ -240,6 +293,6 @@ where
             index_: index + 1usize,
             marker_: PhantomData,
         };
-        middleware.call(endpoint, ctx, &mut next_stage).await
+        middleware.call_bump(endpoint, ctx, &mut next_stage).await
     }
 }

@@ -29,17 +29,17 @@
 //! response carrying the caller-visible method set in the temporary `0x009F` header. It never
 //! runs a handler and never does resource-level authorization.
 
-use bumplist_alloc::TrBumpListAlloc;
 use core::alloc::AllocatorClone;
+
+use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{
-    HeaderKey, HeaderVal, MethodSet,
+    HeaderKey, HeaderVal, MethodSet, ServeError,
     serving::{K_TMP_AVAILABLE_METHODS_HEADER_KEY, config::TrConfig},
 };
 
 use crate::{
-    Endpoint, MiddlewareFuture, MptpContext, TrMiddleware, TrMiddlewareNext, TrAuthVerifier,
+    Endpoint, MptpContext, TrAuthVerifier, TrMiddleware, TrMiddlewareNext,
     auth::{AuthDecision, RequireAuth, authenticate_headers_async},
-    bump_future_,
     context_::RouteResultKind,
     router_::RouteCandidates,
     x_deps::abs_mptp::spec::{Status, access_method::AccessMethod},
@@ -77,7 +77,9 @@ pub struct HeadIntrospectionMiddleware<V> {
 impl<V> HeadIntrospectionMiddleware<V> {
     /// 用凭据验证器构造中间件。
     pub const fn new(verifier: V) -> Self {
-        HeadIntrospectionMiddleware { verifier_: verifier }
+        HeadIntrospectionMiddleware {
+            verifier_: verifier,
+        }
     }
 
     /// 取回凭据验证器。
@@ -92,63 +94,60 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     V: TrAuthVerifier<B>,
 {
-    fn call<'x, 'f>(
+    async fn call<'x, 'f>(
         &'x self,
         _endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
-    ) -> MiddlewareFuture<'x, B>
+    ) -> Result<Option<Status>, ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
-            // 只有「路径命中、没有显式 Head 端点」的 Head 请求才进入自省。
-            if ctx.method() != AccessMethod::Head
-                || ctx.route_kind() != RouteResultKind::MethodNotAllowed
-            {
-                return next.next(&mut *ctx).await;
-            }
-            // 候选视图不可用（自定义 matcher 未实现候选查询等）：退化为普通 405。
-            let has_candidates = ctx.route_candidates().is_some();
-            if !has_candidates {
-                return next.next(&mut *ctx).await;
-            }
-            // 先只判断是否需要调用验证器，避免在跨 `.await` 时持有候选视图借用。
-            let needs_auth = {
-                let Some(candidates) = ctx.route_candidates() else {
-                    return next.next(&mut *ctx).await;
-                };
-                candidates
-                    .endpoints()
-                    .iter()
-                    .any(|endpoint| endpoint.metadata().get::<RequireAuth>().is_some())
-            };
-            let decision = if needs_auth {
-                Some(authenticate_headers_async(&self.verifier_, ctx.headers()).await)
-            } else {
-                Option::None
-            };
-            // 重新借用候选视图，计算调用者可见的方法集合；借用在本块结束时释放。
-            let Some(allowed) = ({
-                let Some(candidates) = ctx.route_candidates() else {
-                    return next.next(&mut *ctx).await;
-                };
-                Some(caller_allowed_methods_(candidates, decision.as_ref()))
-            }) else {
+        // 只有「路径命中、没有显式 Head 端点」的 Head 请求才进入自省。
+        if ctx.method() != AccessMethod::Head
+            || ctx.route_kind() != RouteResultKind::MethodNotAllowed
+        {
+            return next.next(&mut *ctx).await;
+        }
+        // 候选视图不可用（自定义 matcher 未实现候选查询等）：退化为普通 405。
+        let has_candidates = ctx.route_candidates().is_some();
+        if !has_candidates {
+            return next.next(&mut *ctx).await;
+        }
+        // 先只判断是否需要调用验证器，避免在跨 `.await` 时持有候选视图借用。
+        let needs_auth = {
+            let Some(candidates) = ctx.route_candidates() else {
                 return next.next(&mut *ctx).await;
             };
-            // 写 200 + 无体 + 临时结构头；不进入终端 405 处理器。
-            let text = allowed.to_allow_value();
-            let alloc = ctx.session().allocator();
-            let mut response = ctx.response(Status::Ok);
-            response.header(
-                HeaderKey::<B>::from_num(K_TMP_AVAILABLE_METHODS_HEADER_KEY),
-                HeaderVal::from_text(text.as_str(), alloc),
-            );
-            response.no_body_async().await?;
-            Result::Ok(Option::None)
-        })
+            candidates
+                .endpoints()
+                .iter()
+                .any(|endpoint| endpoint.metadata().get::<RequireAuth>().is_some())
+        };
+        let decision = if needs_auth {
+            Some(authenticate_headers_async(&self.verifier_, ctx.headers()).await)
+        } else {
+            Option::None
+        };
+        // 重新借用候选视图，计算调用者可见的方法集合；借用在本块结束时释放。
+        let Some(allowed) = ({
+            let Some(candidates) = ctx.route_candidates() else {
+                return next.next(&mut *ctx).await;
+            };
+            Some(caller_allowed_methods_(candidates, decision.as_ref()))
+        }) else {
+            return next.next(&mut *ctx).await;
+        };
+        // 写 200 + 无体 + 临时结构头；不进入终端 405 处理器。
+        let text = allowed.to_allow_value();
+        let alloc = ctx.session().allocator();
+        let mut response = ctx.response(Status::Ok);
+        response.header(
+            HeaderKey::<B>::from_num(K_TMP_AVAILABLE_METHODS_HEADER_KEY),
+            HeaderVal::from_text(text.as_str(), alloc),
+        );
+        response.no_body_async().await?;
+        Result::Ok(Option::None)
     }
 }
 

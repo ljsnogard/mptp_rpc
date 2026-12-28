@@ -27,7 +27,7 @@ use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{ServeError, serving::config::TrConfig};
 
 use crate::{
-    Endpoint, MiddlewareFuture, MptpContext, TrMiddleware, TrMiddlewareNext, bump_future_,
+    Endpoint, MptpContext, TrMiddleware, TrMiddlewareNext,
     x_deps::{
         abs_buff::SliceBuffRead,
         abs_mptp::spec::{Status, access_method::AccessMethod},
@@ -223,47 +223,44 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     R: TrErrorResponder,
 {
-    fn call<'x, 'f>(
+    async fn call<'x, 'f>(
         &'x self,
         _endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
-    ) -> MiddlewareFuture<'x, B>
+    ) -> Result<Option<Status>, ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
-            let result = next.next(&mut *ctx).await;
-            let error = match result {
-                Result::Err(error) => error,
-                other => return other,
-            };
-            // 回复已经开始：改不了状态码，原样上抛保留观测与错误上报。
-            if ctx.reply_written() {
-                return Result::Err(error);
-            }
-            let Option::Some(response) = self.responder_.respond(&error) else {
-                return Result::Err(error);
-            };
-            let status = response.status();
-            let content_type = response.content_type();
-            let body = response.body();
-            // 先取方法，避免与 `ctx.response(..)` 的可变借用冲突；`Head` / `Drop` 无体。
-            let method = ctx.method();
-            let mut builder = ctx.response(status);
-            if let Option::Some(content_type) = content_type {
-                builder.header_text_named("Content-Type", content_type);
-            }
-            if !body.is_empty() && !matches!(method, AccessMethod::Head | AccessMethod::Drop) {
-                let mut reader = SliceBuffRead::new(body);
-                builder.sized_async(&mut reader, body.len()).await?;
-            } else {
-                builder.no_body_async().await?;
-            }
-            // 写完定制回复仍返回原错误：外层观测、error hook 与收尾「已写不重写」保持生效。
-            Result::Err(error)
-        })
+        let result = next.next(&mut *ctx).await;
+        let error = match result {
+            Result::Err(error) => error,
+            other => return other,
+        };
+        // 回复已经开始：改不了状态码，原样上抛保留观测与错误上报。
+        if ctx.reply_written() {
+            return Result::Err(error);
+        }
+        let Option::Some(response) = self.responder_.respond(&error) else {
+            return Result::Err(error);
+        };
+        let status = response.status();
+        let content_type = response.content_type();
+        let body = response.body();
+        // 先取方法，避免与 `ctx.response(..)` 的可变借用冲突；`Head` / `Drop` 无体。
+        let method = ctx.method();
+        let mut builder = ctx.response(status);
+        if let Option::Some(content_type) = content_type {
+            builder.header_text_named("Content-Type", content_type);
+        }
+        if !body.is_empty() && !matches!(method, AccessMethod::Head | AccessMethod::Drop) {
+            let mut reader = SliceBuffRead::new(body);
+            builder.sized_async(&mut reader, body.len()).await?;
+        } else {
+            builder.no_body_async().await?;
+        }
+        // 写完定制回复仍返回原错误：外层观测、error hook 与收尾「已写不重写」保持生效。
+        Result::Err(error)
     }
 }
 

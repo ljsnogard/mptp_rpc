@@ -28,7 +28,8 @@ mptp_wire / abs_mptp / smux_v1
 - [`Endpoint`]：`pattern + MethodSet + 元数据 + 终端 handler`；
 - [`EndpointMetadata`]：类型化元数据标记集合（`Vec<Arc<dyn Any>, A>`，中间件按类型读取）；
 - [`TrEndpointHandler`]：作者 trait，收 [`MptpContext`] 并返回普通 `Future`；
-  对象安全的 [`TrEndpointHandlerBumpExt`] 由 blanket impl 自动完成请求级 bump 装箱；
+  请求级 bump 装箱由框架内部的对象安全扩展自动完成（作者不需要 `bump_future_` 或引用
+  装箱扩展）；
 - [`MptpContext`]：请求上下文（方法 + 位置 + 零拷贝路由参数 + 会话）；
 - [`AppServices`] / [`ConnectionServices`] / [`RequestState`]：应用、连接、请求三种显式
   作用域；`ConnectionServices` 只能由 `AppServices` 创建并持有其引用，router 按值接收
@@ -41,8 +42,9 @@ mptp_wire / abs_mptp / smux_v1
 - [`TrFromHeaderParam`]：把请求头文本解析成业务类型，配合宏的
   `#[rpc(param = "...", from = "header")]`；
 - [`TrMiddleware`] + [`Pipeline`] + [`TrMiddlewareNext`]：洋葱中间件链，按
-  [`EndpointMetadata`] 短路；`next` 只借用 `ctx` 一次 `.await`，返回后中间件仍可借用
-  `ctx` 读取最终状态 / `reply_written()` / pending headers / `RequestState`，或写定制回复；
+  [`EndpointMetadata`] 短路；作者 trait 用自然 RPITIT，bump 装箱由框架内部自动完成；
+  `next` 只借用 `ctx` 一次 `.await`，返回后中间件仍可借用 `ctx` 读取最终状态 /
+  `reply_written()` / pending headers / `RequestState`，或写定制回复；
 - [`RequestCancel`]：对象安全的取消句柄（擦除 `abs_cancel::TrCancellationToken`）；
 - [`RouteParams`]：零拷贝路径参数（参数名借路由表、值借 `location`）；
 - [`TrRouteMatcher`] + [`RadixRouter`]：分层匹配（handler 规则 → 子 router → 根 endpoint），
@@ -71,6 +73,17 @@ mptp_wire / abs_mptp / smux_v1
 非 `Send` handler 变体；资源级授权与 Head 自省的资源级评估、应用 Host / HostedService、
 超时/限流、流生命周期清理钩子与根元数据保护仍按后续 issue 规划。
 
+## 作者 trait 与自动装箱
+
+需要请求级 bump 装箱的作者 trait（[`TrEndpointHandler`]、[`TrMiddleware`]）都只要求实现者
+返回普通 `Future` / 自然 RPITIT：`TrEndpointHandler::handle` 与 `TrMiddleware::call` 的
+函数体直接写 `async move { ... }`，不需要 `ctx.bump_clone()`、`bump_future_` 或
+`MiddlewareFuture`。框架在对象擦除边界通过 crate 内的自动对象安全扩展完成装箱；
+`Endpoint::new(pattern, methods, handler, bump)` 与
+`RadixRouter::new(root_handler, connection_services)` /
+`RadixRouter::new_in(root_handler, connection_services, bump)` 直接接收 handler 实现值，
+应用装配代码不再需要构造 `Arc<dyn ...BumpExt...>`。
+
 ## 示例
 
 - [`examples/im_session.rs`](examples/im_session.rs)：按 `mptp_im_demo` 的 `im/v1`
@@ -90,7 +103,6 @@ mptp_wire / abs_mptp / smux_v1
 [`Endpoint`]: crate::Endpoint
 [`EndpointMetadata`]: crate::EndpointMetadata
 [`TrEndpointHandler`]: crate::TrEndpointHandler
-[`TrEndpointHandlerBumpExt`]: crate::TrEndpointHandlerBumpExt
 [`MptpContext`]: crate::MptpContext
 [`TrMiddleware`]: crate::TrMiddleware
 [`TrMiddlewareNext`]: crate::TrMiddlewareNext

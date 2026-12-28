@@ -23,8 +23,7 @@ use mptp_cli::{
     cli::Method, connection::connect_target, protocol::RequestSpec, target::TargetSpec,
 };
 use mptp_serving::{
-    AppServices, DefaultBump, Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler,
-    TrEndpointHandlerBumpExt,
+    AppServices, Endpoint, MethodSet, MptpContext, RadixRouter, TrEndpointHandler,
 };
 use mptp_smux::{
     K_DEFAULT_SERVING_DOCK, ServeError,
@@ -112,16 +111,15 @@ fn build_router_() -> SrvRouter {
 
     let bump = BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(Global, PageSize::P2K)
         .expect("测试 bump 初始化");
-    let root: Arc<dyn TrEndpointHandlerBumpExt<SrvCfg>, DefaultBump> =
-        Arc::new_in(NotFoundHandler_, bump.clone());
     let app_services = Arc::new_in(AppServices::new_in(bump.clone()), bump.clone());
     let connection_services = AppServices::new_connection_in(&app_services, bump.clone());
-    let router = RadixRouter::<SrvCfg>::new_in(root, connection_services, bump.clone());
+    let router = RadixRouter::<SrvCfg>::new_in(NotFoundHandler_, connection_services, bump.clone());
     router
         .bind_endpoint(Endpoint::new(
             "echo",
             MethodSet::CALL,
-            Arc::new_in(EchoHandler_, bump.clone()),
+            EchoHandler_,
+            bump.clone(),
         ))
         .expect("绑定 /echo 端点")
 }

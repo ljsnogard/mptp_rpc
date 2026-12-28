@@ -23,11 +23,11 @@
 //! # 当前状态（round 1–6 / P0–P2 + Phase A–C）
 //!
 //! 已落地：`Endpoint`（含类型化 [`EndpointMetadata`]）、[`TrEndpointHandler`]（作者
-//! trait，收 [`MptpContext`] 并返回普通 future）与对象安全的
-//! [`TrEndpointHandlerBumpExt`]（自动完成请求级 bump 装箱）、
-//! [`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：`next` 回调是对象安全的
-//! [`TrMiddlewareNext`]，只借用 `ctx` 一次 `.await`，返回后可继续借用 `ctx` 做后置观测/
-//! 错误改写/定制回复；可前置 / 后置 / 短路）、
+//! trait，收 [`MptpContext`] 并返回普通 future；框架内部通过自动对象安全扩展完成请求级
+//! bump 装箱，应用作者不接触 `bump_future_`）、
+//! [`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：作者 trait 用自然 RPITIT，框架内部
+//! 自动装箱；`next` 回调是对象安全的 [`TrMiddlewareNext`]，只借用 `ctx` 一次 `.await`，
+//! 返回后可继续借用 `ctx` 做后置观测/错误改写/定制回复；可前置 / 后置 / 短路）、
 //! [`ReqHandlerTarget`]（旧 `TrReqHandler` 适配）、`RouteParams`、[`TrRouteMatcher`] 与
 //! 默认实现 [`RadixRouter`]（复用 `matchit_route`，同一路径可挂多个方法不同的端点），以及：
 //!
@@ -113,7 +113,7 @@ pub use error_boundary_::{
     ErrorBoundaryMiddleware, ErrorResponse, InternalErrorResponder, TrErrorResponder,
 };
 pub use extract_::{App, Conn, ExtractionError, TrExtractionRejection, TrFromRequestParts};
-pub use handler_::{HandlerFuture, TrEndpointHandler, TrEndpointHandlerBumpExt};
+pub use handler_::TrEndpointHandler;
 pub use head_introspection_::HeadIntrospectionMiddleware;
 pub use header_param_::{HeaderParamError, TrFromHeaderParam};
 pub use metadata_::EndpointMetadata;

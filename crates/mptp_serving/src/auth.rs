@@ -21,25 +21,24 @@ use core::alloc::AllocatorClone;
 use abs_cancel::TrMayCancel;
 use abs_mptp::{
     auth::AuthChallengeError,
-    cookies::{K_AUTH_TOKEN_COOKIE_KEY, Expiration},
+    cookies::{Expiration, K_AUTH_TOKEN_COOKIE_KEY},
     spec::{Status, StdHeaderKey},
 };
 use bumplist_alloc::TrBumpListAlloc;
+use mptp_smux::ServeError;
 use mptp_wire::{
     Headers,
     auth::{AuthChallenge, auth_challenge_to_header_val},
     cookies::{
         AuthToken, CookieError, CookieKey, CookieValue, SetCookieDirective,
-        auth_token_from_cookie_value, auth_token_to_cookie_value,
-        cookie_header_from_header_val_in, set_cookie_directive_to_header_val,
+        auth_token_from_cookie_value, auth_token_to_cookie_value, cookie_header_from_header_val_in,
+        set_cookie_directive_to_header_val,
     },
 };
-use mptp_smux::ServeError;
 
 use crate::{
-    Endpoint, MiddlewareFuture, MptpContext, TrMiddleware, TrMiddlewareNext,
-    bump_future_,
-    x_deps::{abs_cancel, abs_mptp, mptp_wire, mptp_smux},
+    Endpoint, MptpContext, TrMiddleware, TrMiddlewareNext,
+    x_deps::{abs_cancel, abs_mptp, mptp_smux, mptp_wire},
 };
 
 /// 受保护端点的认证要求元数据。
@@ -184,15 +183,11 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.source_ == other.source_
-            && self.token_.as_slice() == other.token_.as_slice()
+        self.source_ == other.source_ && self.token_.as_slice() == other.token_.as_slice()
     }
 }
 
-impl<B> Eq for AuthCredentials<B>
-where
-    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-{}
+impl<B> Eq for AuthCredentials<B> where B: TrBumpListAlloc + AllocatorClone + Send + Sync {}
 
 /// 凭据提取结果。
 #[derive(Clone)]
@@ -239,11 +234,7 @@ where
     }
 }
 
-impl<B> Eq for AuthExtraction<B>
-where
-    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
-{
-}
+impl<B> Eq for AuthExtraction<B> where B: TrBumpListAlloc + AllocatorClone + Send + Sync {}
 
 /// 从请求头提取认证凭据。
 ///
@@ -388,7 +379,8 @@ where
     F: Fn(&AuthCredentials<B>) -> AuthDecision + Send + Sync + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    type VerifyFuture<'f> = core::future::Ready<AuthDecision>
+    type VerifyFuture<'f>
+        = core::future::Ready<AuthDecision>
     where
         Self: 'f,
         B: 'f;
@@ -500,8 +492,10 @@ where
     if let Some(location) = require.login_location() {
         challenge = challenge.with_login_location(location, alloc.clone());
     }
-    let value = auth_challenge_to_header_val(&challenge, alloc)
-        .map_err(|err| ServeError::Target { detail: err.to_string() })?;
+    let value =
+        auth_challenge_to_header_val(&challenge, alloc).map_err(|err| ServeError::Target {
+            detail: err.to_string(),
+        })?;
     headers.set(StdHeaderKey::Auth_Challenge, value);
     Result::Ok(())
 }
@@ -519,7 +513,9 @@ pub struct AuthMiddleware<V> {
 impl<V> AuthMiddleware<V> {
     /// 用验证器构造中间件。
     pub const fn new(verifier: V) -> Self {
-        AuthMiddleware { verifier_: verifier }
+        AuthMiddleware {
+            verifier_: verifier,
+        }
     }
 
     /// 取回验证器。
@@ -534,36 +530,33 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     V: TrAuthVerifier<B>,
 {
-    fn call<'x, 'f>(
+    async fn call<'x, 'f>(
         &'x self,
         endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
         next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
-    ) -> MiddlewareFuture<'x, B>
+    ) -> Result<Option<Status>, ServeError>
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
-            let Some(require) = endpoint.metadata().get::<RequireAuth>() else {
-                return next.next(&mut *ctx).await;
-            };
-            let outcome = {
-                let headers = ctx.headers();
-                authorize_async(&self.verifier_, require, headers).await
-            };
-            match outcome {
-                AuthOutcome::Allowed(identity) => {
-                    ctx.request_state_mut().insert(identity);
-                    next.next(&mut *ctx).await
-                }
-                AuthOutcome::Challenge { status, error } => {
-                    let alloc = ctx.session().allocator();
-                    apply_challenge_(ctx.pending_headers_mut(), require, error, alloc)?;
-                    Result::Ok(Some(status))
-                }
+        let Some(require) = endpoint.metadata().get::<RequireAuth>() else {
+            return next.next(&mut *ctx).await;
+        };
+        let outcome = {
+            let headers = ctx.headers();
+            authorize_async(&self.verifier_, require, headers).await
+        };
+        match outcome {
+            AuthOutcome::Allowed(identity) => {
+                ctx.request_state_mut().insert(identity);
+                next.next(&mut *ctx).await
             }
-        })
+            AuthOutcome::Challenge { status, error } => {
+                let alloc = ctx.session().allocator();
+                apply_challenge_(ctx.pending_headers_mut(), require, error, alloc)?;
+                Result::Ok(Some(status))
+            }
+        }
     }
 }
 
@@ -616,6 +609,13 @@ mod tests_ {
     use alloc::vec::Vec;
     use core::time::Duration;
 
+    use super::{
+        AuthCredentialSource, AuthCredentials, AuthDecision, AuthExtraction, AuthIdentity,
+        AuthMiddleware, AuthOutcome, RequireAuth, SyncVerifier, apply_challenge_,
+        authenticate_headers_async, authorize_async, clear_auth_token_cookie_header,
+        extract_credentials, issue_auth_token_cookie_header,
+    };
+    use crate::bump_future_::new_request_bump_;
     use crate::x_deps::abs_mptp::{
         auth::AuthChallengeError,
         cookies::{Expiration, K_AUTH_TOKEN_COOKIE_KEY},
@@ -631,14 +631,6 @@ mod tests_ {
         },
     };
 
-    use super::{
-        AuthCredentialSource, AuthCredentials, AuthDecision, AuthExtraction, AuthIdentity,
-        AuthMiddleware, AuthOutcome, RequireAuth, SyncVerifier, apply_challenge_,
-        authenticate_headers_async, authorize_async, clear_auth_token_cookie_header,
-        extract_credentials, issue_auth_token_cookie_header,
-    };
-    use crate::bump_future_::new_request_bump_;
-
     fn test_bump_() -> mptp_smux::BumpListAlloc {
         new_request_bump_().expect("测试 bump 初始化")
     }
@@ -651,7 +643,8 @@ mod tests_ {
             CookieKey::from_text(K_AUTH_TOKEN_COOKIE_KEY, test_bump_()),
             value,
         ));
-        let header = cookie_header_to_header_val(&cookie, test_bump_()).expect("应能编码 Cookie 头");
+        let header =
+            cookie_header_to_header_val(&cookie, test_bump_()).expect("应能编码 Cookie 头");
         let mut headers = Headers::new_in(test_bump_());
         headers.set(StdHeaderKey::Cookie, header);
         headers
@@ -697,10 +690,7 @@ mod tests_ {
         let cookie_only = auth_cookie_headers_(b"cookie-token");
         match extract_credentials(&cookie_only) {
             AuthExtraction::Present(credentials) => {
-                assert_eq!(
-                    credentials.source(),
-                    AuthCredentialSource::AuthTokenCookie
-                );
+                assert_eq!(credentials.source(), AuthCredentialSource::AuthTokenCookie);
                 assert_eq!(credentials.token(), b"cookie-token");
             }
             other => panic!("应取 cookie，实际 {other:?}"),
@@ -750,13 +740,14 @@ mod tests_ {
             .with_realm("realm-a")
             .with_scheme("session")
             .with_login_location("/login");
-        let verifier = SyncVerifier::new(|credentials: &AuthCredentials| match credentials.token() {
-            b"good" => AuthDecision::Authenticated(AuthIdentity::new(b"u", ["read"])),
-            b"noscope" => AuthDecision::Authenticated(AuthIdentity::new(b"u", ["other"])),
-            b"invalid" => AuthDecision::Invalid,
-            b"forbidden" => AuthDecision::InsufficientScope,
-            _ => AuthDecision::Missing,
-        });
+        let verifier =
+            SyncVerifier::new(|credentials: &AuthCredentials| match credentials.token() {
+                b"good" => AuthDecision::Authenticated(AuthIdentity::new(b"u", ["read"])),
+                b"noscope" => AuthDecision::Authenticated(AuthIdentity::new(b"u", ["other"])),
+                b"invalid" => AuthDecision::Invalid,
+                b"forbidden" => AuthDecision::InsufficientScope,
+                _ => AuthDecision::Missing,
+            });
 
         let empty = Headers::<mptp_smux::BumpListAlloc>::new_in(test_bump_());
         assert_challenge_(
@@ -920,10 +911,10 @@ mod tests_ {
             .expect("值应为 AuthToken");
         assert_eq!(decoded_token.token(), token.token());
 
-        let cleared = clear_auth_token_cookie_header(Some("/api"), test_bump_())
-            .expect("应能生成注销头");
-        let directive = set_cookie_directive_from_header_val(&cleared, test_bump_())
-            .expect("应能解码注销指令");
+        let cleared =
+            clear_auth_token_cookie_header(Some("/api"), test_bump_()).expect("应能生成注销头");
+        let directive =
+            set_cookie_directive_from_header_val(&cleared, test_bump_()).expect("应能解码注销指令");
         assert_eq!(directive.key().as_text(), Some(K_AUTH_TOKEN_COOKIE_KEY));
         assert_eq!(directive.domain(), None);
         assert_eq!(directive.path(), Some("/api"));

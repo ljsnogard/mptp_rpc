@@ -45,9 +45,8 @@ use abs_buff::{TrBuffRead, TrBuffWrite, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use mptp_serving::{
-    AppServices, DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture, MptpContext,
-    RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, TrMiddlewareNext,
-    bump_future_,
+    AppServices, DefaultBump, Endpoint, EndpointMetadata, MethodSet, MptpContext, RadixRouter,
+    TrEndpointHandler, TrMiddleware, TrMiddlewareNext,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -103,6 +102,13 @@ fn push_messages_info_() -> RpcDataTypeInfo {
 ///
 /// 它只读 `endpoint.metadata()`：没有 `RpcDataTypeInfo` 的端点直接放行；有则按方法
 /// 校验请求头。失败时返回 `Some(status)`，管线在 handler 之前写无体 400 / 406。
+///
+/// 作者只写自然 RPITIT 的 `call`：返回普通 future，不需要 `bump_future_`、
+/// `MiddlewareFuture` 或 `ctx.bump_clone()`；请求级 bump 的类型擦除由框架在对象擦除
+/// 边界自动完成。
+///
+/// Authors only write a natural RPITIT `call`; the framework performs the request-bump
+/// boxing at the object-erasure boundary.
 struct TypeCheckMiddleware_;
 
 impl<C> TrMiddleware<C> for TypeCheckMiddleware_
@@ -114,21 +120,22 @@ where
         endpoint: &'x Endpoint<C>,
         ctx: &'x mut MptpContext<'f, C>,
         next: &'x mut dyn TrMiddlewareNext<'f, C>,
-    ) -> MiddlewareFuture<'x>
+    ) -> impl Future<Output = Result<Option<Status>, ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        let method = ctx.method();
-        let headers = ctx.headers();
-        let info = endpoint.metadata().get::<RpcDataTypeInfo>().copied();
-        if let Some(info) = info
-            && let Err(rejection) = validate_request_types(method, headers, &info)
-        {
-            let status = rejection.status();
-            return bump_future_(bump, async move { Ok(Option::Some(status)) });
+        async move {
+            let method = ctx.method();
+            let headers = ctx.headers();
+            let info = endpoint.metadata().get::<RpcDataTypeInfo>().copied();
+            if let Some(info) = info
+                && let Err(rejection) = validate_request_types(method, headers, &info)
+            {
+                let status = rejection.status();
+                return Ok(Option::Some(status));
+            }
+            next.next(&mut *ctx).await
         }
-        bump_future_(bump, async move { next.next(&mut *ctx).await })
     }
 }
 
@@ -286,6 +293,9 @@ fn request_bump_() -> DefaultBump {
 /// ```
 ///
 /// 这里只构造 router；`C` 由使用方选择（compio/tokio、TCP/UDS 都行）。
+///
+/// 根 handler 与端点 handler 都直接按值传入（实现 `TrEndpointHandler` 的类型），由框架
+/// 在内部完成请求级 bump 装箱；调用者不需要构造 `Arc<dyn ...>` 或引用装箱扩展。
 #[allow(dead_code)]
 fn assemble_im_router_<C>()
 -> Result<RadixRouter<C>, mptp_serving::x_deps::matchit_route::InsertError>
@@ -297,16 +307,15 @@ where
     let bump = request_bump_();
     let app_services = Arc::new_in(AppServices::new_in(bump.clone()), bump.clone());
     let connection_services = AppServices::new_connection_in(&app_services, bump.clone());
-    let root: Arc<dyn TrEndpointHandlerBumpExt<C>, DefaultBump> =
-        Arc::new_in(FallbackHandler_, bump.clone());
-    let router = RadixRouter::<C>::new(root, connection_services);
+    let router = RadixRouter::<C>::new(FallbackHandler_, connection_services);
     let router = router.use_middleware(TypeCheckMiddleware_);
     let router = router
         .bind_endpoint(
             Endpoint::new(
                 "im/v1/session/display_name",
                 MethodSet::CALL,
-                Arc::new_in(DisplayNameHandler_, bump.clone()),
+                DisplayNameHandler_,
+                bump.clone(),
             )
             .with_metadata(RpcEndpointInfo {
                 namespace: "im/v1",
@@ -320,7 +329,8 @@ where
             Endpoint::new(
                 "im/v1/room/events/{room_id}",
                 MethodSet::PULL,
-                Arc::new_in(RoomEventsHandler_, bump.clone()),
+                RoomEventsHandler_,
+                bump.clone(),
             )
             .with_metadata(RpcEndpointInfo {
                 namespace: "im/v1",
@@ -334,7 +344,8 @@ where
             Endpoint::new(
                 "im/v1/room/messages/{room_id}",
                 MethodSet::PUSH,
-                Arc::new_in(PushMessagesHandler_, bump.clone()),
+                PushMessagesHandler_,
+                bump.clone(),
             )
             .with_metadata(RpcEndpointInfo {
                 namespace: "im/v1",

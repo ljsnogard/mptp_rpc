@@ -195,6 +195,13 @@ where
         &self.app_services_
     }
 
+    /// 本连接作用域使用的分配器句柄（克隆；crate 内供 router 装配复用同一 bump）。
+    ///
+    /// 不是稳定公共 API：调用者应通过 router 或端点构造 API 传入分配器。
+    pub(crate) fn allocator_(&self) -> B {
+        self.store_.entries_.allocator().clone()
+    }
+
     /// 插入一个连接服务；同类型的旧值被替换。
     pub fn insert<T>(&mut self, value: T)
     where

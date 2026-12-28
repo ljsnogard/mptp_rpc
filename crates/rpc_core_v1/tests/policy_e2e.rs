@@ -46,9 +46,8 @@ use mptp_client::{
 };
 use mptp_serving::{
     App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
-    AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext,
-    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt,
-    TrFromRequestParts, TrMiddleware, TrMiddlewareNext, bump_future_,
+    AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MptpContext, RadixRouter, RequireAuth,
+    TrAuthVerifier, TrEndpointHandler, TrFromRequestParts, TrMiddleware, TrMiddlewareNext,
     issue_auth_token_cookie_header,
     x_deps::{
         abs_str,
@@ -527,12 +526,11 @@ impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
         _endpoint: &'x Endpoint<TestServerCfg>,
         ctx: &'x mut MptpContext<'f, TestServerCfg>,
         next: &'x mut dyn TrMiddlewareNext<'f, TestServerCfg>,
-    ) -> MiddlewareFuture<'x>
+    ) -> impl Future<Output = Result<Option<Status>, ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        bump_future_(bump, async move {
+        async move {
             if ctx.location() == "/protected" {
                 let alloc = ctx.session().allocator();
                 let directive = SetCookieDirective::new(
@@ -551,7 +549,7 @@ impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
                     .add(StdHeaderKey::Set_Cookie, header);
             }
             next.next(&mut *ctx).await
-        })
+        }
     }
 }
 
@@ -681,14 +679,13 @@ fn request_bump_() -> DefaultBump {
 /// 装配测试 router：探针中间件 → 认证中间件 → 端点。
 fn build_router_(state: TestStateArc) -> TestRouter {
     let bump = request_bump_();
-    let root: Arc<dyn TrEndpointHandlerBumpExt<TestServerCfg>, DefaultBump> =
-        Arc::new_in(FallbackHandler_, bump.clone());
     let mut app_store = AppServices::new_in(bump.clone());
     app_store.insert(42u64);
     let app_services = Arc::new_in(app_store, bump.clone());
     let mut connection_services = AppServices::new_connection_in(&app_services, bump.clone());
     connection_services.insert(Arc::clone(&state));
-    let router = RadixRouter::<TestServerCfg>::new_in(root, connection_services, bump.clone());
+    let router =
+        RadixRouter::<TestServerCfg>::new_in(FallbackHandler_, connection_services, bump.clone());
     let router = router
         .use_middleware(ProbeMiddleware_)
         .use_middleware(AuthMiddleware::new(TestVerifier { state_: state }));
@@ -702,20 +699,23 @@ fn build_router_(state: TestStateArc) -> TestRouter {
         .bind_endpoint(Endpoint::new(
             "login",
             MethodSet::CALL,
-            Arc::new_in(LoginHandler_, bump.clone()),
+            LoginHandler_,
+            bump.clone(),
         ))
         .expect("绑定 login")
         .bind_endpoint(Endpoint::new(
             "public",
             MethodSet::CALL,
-            Arc::new_in(PublicHandler_, bump.clone()),
+            PublicHandler_,
+            bump.clone(),
         ))
         .expect("绑定 public")
         .bind_endpoint(
             Endpoint::new(
                 "protected",
                 MethodSet::CALL,
-                Arc::new_in(ProtectedHandler_, bump.clone()),
+                ProtectedHandler_,
+                bump.clone(),
             )
             .with_metadata(require_read()),
         )
@@ -724,7 +724,8 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             Endpoint::new(
                 "rotate",
                 MethodSet::CALL,
-                Arc::new_in(RotateHandler_, bump.clone()),
+                RotateHandler_,
+                bump.clone(),
             )
             .with_metadata(require_read()),
         )
@@ -732,20 +733,23 @@ fn build_router_(state: TestStateArc) -> TestRouter {
         .bind_endpoint(Endpoint::new(
             "challenge-body",
             MethodSet::CALL,
-            Arc::new_in(ChallengeBodyHandler_, bump.clone()),
+            ChallengeBodyHandler_,
+            bump.clone(),
         ))
         .expect("绑定 challenge-body")
         .bind_endpoint(Endpoint::new(
             "arena-echo",
             MethodSet::CALL,
-            Arc::new_in(ArenaEchoHandler_, bump.clone()),
+            ArenaEchoHandler_,
+            bump.clone(),
         ))
         .expect("绑定 arena-echo")
         .bind_endpoint(
             Endpoint::new(
                 "stream-pull",
                 MethodSet::PULL,
-                Arc::new_in(FallbackHandler_, bump.clone()),
+                FallbackHandler_,
+                bump.clone(),
             )
             .with_metadata(require_read()),
         )
@@ -754,7 +758,8 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             Endpoint::new(
                 "stream-push",
                 MethodSet::PUSH,
-                Arc::new_in(FallbackHandler_, bump.clone()),
+                FallbackHandler_,
+                bump.clone(),
             )
             .with_metadata(require_read()),
         )
@@ -762,91 +767,82 @@ fn build_router_(state: TestStateArc) -> TestRouter {
         .bind_endpoint(Endpoint::new(
             "typed-push",
             MethodSet::PUSH,
-            Arc::new_in(TypedPushHandler_, bump.clone()),
+            TypedPushHandler_,
+            bump.clone(),
         ))
         .expect("绑定 typed-push")
         .bind_endpoint(Endpoint::new(
             "redir-301",
             MethodSet::ALL,
-            Arc::new_in(
-                RedirectResponseHandler_ {
-                    status_: Status::MovedPermanently,
-                    location_: "/redir-target",
-                },
-                bump.clone(),
-            ),
+            RedirectResponseHandler_ {
+                status_: Status::MovedPermanently,
+                location_: "/redir-target",
+            },
+            bump.clone(),
         ))
         .expect("绑定 redir-301")
         .bind_endpoint(Endpoint::new(
             "redir-302",
             MethodSet::ALL,
-            Arc::new_in(
-                RedirectResponseHandler_ {
-                    status_: Status::Found,
-                    location_: "/redir-target",
-                },
-                bump.clone(),
-            ),
+            RedirectResponseHandler_ {
+                status_: Status::Found,
+                location_: "/redir-target",
+            },
+            bump.clone(),
         ))
         .expect("绑定 redir-302")
         .bind_endpoint(Endpoint::new(
             "redir-303",
             MethodSet::ALL,
-            Arc::new_in(
-                RedirectResponseHandler_ {
-                    status_: Status::SeeOther,
-                    location_: "/redir-target",
-                },
-                bump.clone(),
-            ),
+            RedirectResponseHandler_ {
+                status_: Status::SeeOther,
+                location_: "/redir-target",
+            },
+            bump.clone(),
         ))
         .expect("绑定 redir-303")
         .bind_endpoint(Endpoint::new(
             "redir-loop",
             MethodSet::ALL,
-            Arc::new_in(
-                RedirectResponseHandler_ {
-                    status_: Status::Found,
-                    location_: "/redir-loop",
-                },
-                bump.clone(),
-            ),
+            RedirectResponseHandler_ {
+                status_: Status::Found,
+                location_: "/redir-loop",
+            },
+            bump.clone(),
         ))
         .expect("绑定 redir-loop")
         .bind_endpoint(Endpoint::new(
             "redir-chain-1",
             MethodSet::ALL,
-            Arc::new_in(
-                RedirectResponseHandler_ {
-                    status_: Status::Found,
-                    location_: "/redir-chain-2",
-                },
-                bump.clone(),
-            ),
+            RedirectResponseHandler_ {
+                status_: Status::Found,
+                location_: "/redir-chain-2",
+            },
+            bump.clone(),
         ))
         .expect("绑定 redir-chain-1")
         .bind_endpoint(Endpoint::new(
             "redir-chain-2",
             MethodSet::ALL,
-            Arc::new_in(
-                RedirectResponseHandler_ {
-                    status_: Status::Found,
-                    location_: "/redir-target",
-                },
-                bump.clone(),
-            ),
+            RedirectResponseHandler_ {
+                status_: Status::Found,
+                location_: "/redir-target",
+            },
+            bump.clone(),
         ))
         .expect("绑定 redir-chain-2")
         .bind_endpoint(Endpoint::new(
             "redir-cookie",
             MethodSet::ALL,
-            Arc::new_in(RedirectCookieHandler_, bump.clone()),
+            RedirectCookieHandler_,
+            bump.clone(),
         ))
         .expect("绑定 redir-cookie")
         .bind_endpoint(Endpoint::new(
             "redir-target",
             MethodSet::ALL,
-            Arc::new_in(RedirectTargetHandler_, bump.clone()),
+            RedirectTargetHandler_,
+            bump.clone(),
         ))
         .expect("绑定 redir-target")
 }

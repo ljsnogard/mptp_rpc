@@ -21,3 +21,9 @@
 - [#16 步骤 3 路线](https://github.com/ljsnogard/mptp_rpc/issues/16)、
   [#17 mptp_cli 雏形](https://github.com/ljsnogard/mptp_rpc/issues/17) — 状态：OPEN；
   历史分析与后续规划索引，当前实现以代码与 issue 评论为准。
+- [#22 mptp_serving：把 bump future 装箱从中间件作者代码中隐藏](https://github.com/ljsnogard/mptp_rpc/issues/22)
+  — 状态：OPEN（本轮实施）；定稿结论：`TrMiddleware`/`TrEndpointHandler` 作者 trait 统一用
+  自然 RPITIT，框架内部自动对象安全装箱（`TrMiddlewareBumpExt`/`TrEndpointHandlerBumpExt`
+  均为 crate 内部）；`Endpoint::new(pattern, methods, handler, bump)` 与
+  `RadixRouter::new(_in)(root_handler, connection_services[, bump])` 直接接收 handler 实现，
+  `router.allocator()` 取代 `router.root()`；作者侧不再出现 `bump_future_`。

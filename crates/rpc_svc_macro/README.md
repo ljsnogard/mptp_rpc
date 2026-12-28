@@ -168,8 +168,9 @@ where
 }
 ```
 
-作者只需返回普通 `Future`；对象安全装箱由 `TrEndpointHandlerBumpExt` 的 blanket impl
-自动完成。当前 `rpc_svc_macro` 尚未纳入 workspace，展开代码仍需在宏重写时同步到该形状。
+作者只需返回普通 `Future`；对象安全装箱由框架内部的对象安全扩展自动完成，应用代码
+不需要引用或实现装箱扩展（定稿于 #22）。`rpc_svc_macro` 已纳入 workspace，展开代码与
+`crates/rpc_svc_macro/tests/phase1_macro.rs` 的中间件示例已同步到该形状。
 
 ### 6. Call service trait：code-first 定义 RPC 业务形状
 
