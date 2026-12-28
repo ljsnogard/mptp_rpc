@@ -17,7 +17,7 @@ use std::{alloc::Global, sync::Arc};
 
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
-    MptpPluginError, MptpPlugins, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
+    MptpPluginError, MptpPlugins, PluggableMptpClient,
     TrMptpClientBumpExt, TrMptpCredentialProvider,
     x_deps::{
         abs_cancel::{self, TrCancellationToken, TrMayCancel},
@@ -105,15 +105,11 @@ where
     else {
         return Result::Err(MptpPluginError::Unavailable);
     };
-    let plugins = MptpPlugins::new(
-        CliCookiePlugin_::new_(
-            provider.store_.clone(),
-            provider.host_.as_deref(),
-            provider.secure_,
-        ),
-        NoCredentials,
-        NoAttemptPolicy,
-    );
+    let plugins = MptpPlugins::empty().with_cookies(CliCookiePlugin_::new_(
+        provider.store_.clone(),
+        provider.host_.as_deref(),
+        provider.secure_,
+    ));
     let low = MptpClient::<rpc_core_v1::ClientConfig<Conn>>::new(provider.shared_.clone());
     let client: PluggableMptpClient<_, _, DefaultBump> = PluggableMptpClient::new(low, plugins);
     let builder = client.request(login.method_.access_method(), location);

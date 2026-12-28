@@ -1,21 +1,26 @@
-//! 标准插件客户端：以 [`TrMptpClient`] 契约暴露自动 cookie、credential 与尝试策略。
+//! 标准插件客户端：以 [`TrMptpClient`] 契约暴露 cookie、凭据、中间件链与可注入策略。
 //!
 //! 调用者只按标准 `TrMptpClient` 流程拿会话、发请求体、收回复；请求前缀在
-//! `request_roundtrip_async` 中先被快照成客户端拥有的模板，每次尝试再基于不可变模板
-//! 重建插件头，因此插件不会污染下一次尝试，也不能覆盖调用方的协议必需头与已设置的
-//! `Cookie` / `Authorization`。
-//! 当回复是可恢复的 401、请求可重放且请求体已完整捕获、未发送请求后缀且仍有尝试
-//! 额度时，会话内部获取凭据并重放一次；其余情况原样返回当前回复。
+//! `request_roundtrip_async` 中先被快照成客户端拥有的模板。逻辑操作开始时按注册顺序
+//! 运行请求初始化器与通用中间件的 `on_request`（可改头/写 Extensions/短路），再进入
+//! 内部尝试循环：每次尝试基于不可变模板重建插件头，因此插件不会污染下一次尝试，也不能
+//! 覆盖调用方的协议必需头与已设置的 `Cookie` / `Authorization`。回复前缀到达后先应用
+//! `Set-Cookie` 与 credential 观察，再交给 `on_auth_challenge`（以及后续的 `on_redirect`）
+//! 决定动作；引擎统一执行凭据获取、请求重建、重放、重定向与预算/取消/循环门控。逻辑
+//! 响应或错误最终返回外层中间件链的逆序后置钩子，随后交给调用者读取体/后缀。
 //!
 //! # `pluggable_`: the standard pluggable client
 //!
-//! Callers use the standard [`TrMptpClient`] and `TrRoundtripSession` flow only. The
-//! request prefix is snapshotted into a client-owned template when
-//! `request_roundtrip_async` is called; every attempt rebuilds plugin headers from that
-//! immutable template, so plugins cannot pollute a later attempt or override the caller's
-//! protocol headers and explicit `Cookie` / `Authorization`. For a recoverable 401 on a
-//! replayable request whose body was fully captured and whose suffix has not started, the
-//! session acquires credentials and replays once; otherwise it returns the current response.
+//! Callers use the standard [`TrMptpClient`] and `TrRoundtripSession` flow only. Request
+//! initialisers and middleware `on_request` run once at the start of a logical operation in
+//! registration order, then the engine runs its attempt loop. Each attempt rebuilds plugin
+//! headers from the immutable template so plugins cannot pollute a later attempt or override
+//! caller protocol headers and explicit `Cookie` / `Authorization`. When a response prefix
+//! arrives, `Set-Cookie` and credential observation run first, then `on_auth_challenge` (and
+//! later `on_redirect`) choose an action; the engine executes credential acquisition,
+//! request rebuilding, replay, redirection and budget/cancellation/loop gates. The final
+//! response or error passes through the middleware post hooks in reverse order before the
+//! caller reads the body/suffix.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::alloc::AllocatorClone;
@@ -23,12 +28,11 @@ use core::alloc::AllocatorClone;
 use abs_buff::{SliceBuffRead, TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::{
-    auth::{AuthChallengeError, TrAuthChallenge},
     client::{RoundtripState, TrMptpClient, TrMptpCloseReqSession, TrRoundtripSession},
     messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix},
     spec::{
-        HeaderKeyRef, HeaderValueRef, Status, StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut,
-        TrNumOrObj, TrNumOrStr, TrTypedEnvelope, access_method::AccessMethod,
+        HeaderKeyRef, Status, StdHeaderKey, TrHeaders, TrHeadersMut,
+        access_method::AccessMethod,
     },
 };
 use abs_str::str_alloc::String as AllocString;
@@ -47,27 +51,34 @@ use mptp_wire::{Headers, RequestPrefix, ResponsePrefix, cookies::CookieRequestTa
 use crate::{
     capture_::CaptureReader_,
     client_error_::MptpClientError,
-    plugins::{
-        MptpAttemptAction, MptpAttemptBudget, MptpAttemptObservation, MptpRequestMeta,
-        TrMptpAttemptPolicyPlugin, TrMptpCookiesPlugin, TrMptpCredentialsPlugin,
-        TrMptpPluginsManager,
+    middleware::{
+        MptpErrorContext, MptpMiddlewareAction, MptpRequestContext, MptpRequestExtensions,
+        MptpResponseContext, TrMptpClientMiddleware,
     },
+    plugins::{
+        AuthChallengeAction, AuthChallengeContext, MptpRequestMeta, TrMptpAuthChallengePolicy,
+        TrMptpCookiesPlugin, TrMptpCredentialsPlugin, TrMptpPluginsManager,
+        TrMptpRequestInitialiser,
+    },
+    util_::{copy_headers_, header_value_ref_},
     x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2, mptp_wire},
 };
 
 /// 带插件系统的标准 MPTP 客户端。
 ///
 /// 它组合低层 [`MptpClient`] 与唯一的插件管理器泛型 `P`，并实现标准的
-/// [`TrMptpClient`]。请求准备、回复观察与自动认证恢复都在客户端内部完成；调用者
-/// 不需要持有 policy，也不需要写 401 恢复循环。
+/// [`TrMptpClient`]。请求初始化器、通用中间件、cookie/credential、认证挑战策略与重定向
+/// 策略都在构造时装配，并由客户端引擎统一驱动；调用者不需要持有 policy，也不需要写
+/// 401 恢复或 3xx 跟随循环。
 ///
 /// 不提供 `Deref` 或绕过插件的低层逃生口：需要策略无关行为时直接使用低层
 /// [`MptpClient`]。
 ///
 /// A standard MPTP client with a plugin system. It combines the low-level [`MptpClient`]
 /// with a single plugin-manager generic `P` and implements [`TrMptpClient`]. Request
-/// preparation, response observation, and automatic authentication recovery happen inside
-/// the client; callers need neither a policy nor a 401 recovery loop.
+/// initialisers, generic middleware, cookie/credential plugins, auth-challenge and redirect
+/// policies are all assembled at construction and driven by the client engine; callers need
+/// neither a policy nor 401/3xx loops.
 ///
 /// # Examples
 ///
@@ -221,13 +232,13 @@ where
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     P: TrMptpPluginsManager,
 {
-    /// 客户端借用，用于重新准备并重试。
+    /// 客户端借用，用于重新准备并重试/重定向。
     client_: &'a PluggableMptpClient<C, P, B>,
 
     /// 当前尝试的低层会话；重试释放旧会话后、建立新会话前为 `None`。
     inner_: Option<MptpSession<C, RequestPrefix<B>, B>>,
 
-    /// 不可变的请求模板。
+    /// 不可变的请求模板（重定向时更新方法/位置/体声明）。
     template_: RequestTemplate_<B>,
 
     /// 当前尝试构造出的 cookie 目标。
@@ -248,7 +259,7 @@ where
     /// 捕获缓冲区中已被外层消费的字节数。
     capture_consumed_: usize,
 
-    /// 是否已经开始发送请求后缀；一旦开始就永久禁止重试。
+    /// 是否已经开始发送请求后缀；一旦开始就永久禁止认证重试与同方法重定向。
     suffix_started_: bool,
 
     /// 已开始的尝试次数。
@@ -259,6 +270,24 @@ where
 
     /// 本次尝试准备时观察到的凭据 epoch。
     seen_epoch_: u64,
+
+    /// 按请求扩展，跨重试与重定向保留。
+    extensions_: MptpRequestExtensions<B>,
+
+    /// 已进入前置阶段的中间件条目数。
+    middleware_entered_: usize,
+
+    /// 中间件短路响应；存在时不做任何网络发送。
+    short_circuit_: Option<ResponsePrefix<B>>,
+
+    /// 本次逻辑操作是否由中间件短路。
+    short_circuited_: bool,
+
+    /// 中间件后置（响应或错误）钩子是否已经执行。
+    post_done_: bool,
+
+    /// 已跟随的重定向跳数（供后续 3xx 处理使用）。
+    redirect_hops_: u32,
 }
 
 impl<'a, C, P, B> TrRoundtripSession<'a, C> for PluggableRoundtrip<'a, C, P, B>
@@ -280,6 +309,9 @@ where
     type Err = MptpClientError<B>;
 
     fn state(&self) -> RoundtripState {
+        if self.short_circuit_.is_some() {
+            return RoundtripState::PrefixReady;
+        }
         match self.inner_.as_ref() {
             Option::Some(inner_) => inner_.state(),
             Option::None => RoundtripState::Terminated,
@@ -414,6 +446,49 @@ where
             .ok_or(ClientError::State(StateError::ChannelTaken))?;
         RequestSuffixStream::new(inner)
     }
+
+    /// 为已进入的中间件条目调度错误后置钩子并返回原错误。
+    ///
+    /// 取消不触发错误钩子；钩子自身返回的错误不覆盖原错误；每个逻辑操作最多一次。
+    fn finish_error_(&mut self, error: MptpClientError<B>) -> MptpClientError<B> {
+        let client = self.client_;
+        finish_error_for_(
+            &client.plugins_,
+            &self.extensions_,
+            self.attempts_made_,
+            self.redirect_hops_,
+            self.middleware_entered_,
+            &mut self.post_done_,
+            error,
+        )
+    }
+
+    /// 为已进入的中间件条目逆序调度响应后置钩子。
+    fn finish_response_(
+        &mut self,
+        mut response: ResponsePrefix<B>,
+    ) -> Result<ResponsePrefix<B>, MptpClientError<B>> {
+        if self.post_done_ {
+            return Result::Ok(response);
+        }
+        self.post_done_ = true;
+        let client = self.client_;
+        let alloc = self.template_.alloc_handle_();
+        let middleware = client.plugins_.middleware();
+        let remaining = self.middleware_entered_;
+        let attempts_made = self.attempts_made_;
+        let redirect_hops = self.redirect_hops_;
+        let mut context = MptpResponseContext::new_(
+            &mut response,
+            alloc,
+            &mut self.extensions_,
+            attempts_made,
+            redirect_hops,
+            remaining,
+        );
+        middleware.dispatch_response(&mut context)?;
+        Result::Ok(response)
+    }
 }
 
 /// 插件会话交出回复后缀读端的 step 函数（持有型，支持取消）。
@@ -438,10 +513,11 @@ where
         .await
 }
 
-/// 一次请求的不可变快照。
+/// 一次请求的不可变/可更新快照。
 ///
 /// 方法、位置、头表与可重放声明在 `request_roundtrip_async` 返回 future 前同步复制；
-/// 会话不再保存调用方的前缀类型 `R`。头表保留 `None` 与「有空表」的区别。
+/// 会话不再保存调用方的前缀类型 `R`。头表保留 `None` 与「有空表」的区别。重定向时
+/// 客户端会更新方法、位置并按需移除体声明头。
 struct RequestTemplate_<B>
 where
     B: AllocatorClone,
@@ -489,6 +565,25 @@ where
     fn alloc_handle_(&self) -> B {
         self.alloc_.clone()
     }
+
+    /// 由本模板构造请求上下文。
+    fn request_context_<'a>(
+        &'a mut self,
+        host: Option<&'a str>,
+        extensions: &'a mut MptpRequestExtensions<B>,
+        entered: &'a mut usize,
+    ) -> MptpRequestContext<'a, B> {
+        MptpRequestContext::new_(
+            self.method_,
+            self.location_.as_str(),
+            host,
+            &mut self.headers_,
+            self.replayability_,
+            &self.alloc_,
+            extensions,
+            entered,
+        )
+    }
 }
 
 /// 单次尝试准备好的头表与 cookie 目标。
@@ -503,26 +598,17 @@ where
     target_: Option<CookieRequestTarget<B>>,
 }
 
-/// 一次尝试后用于策略与硬限制的预算/重试门控。
-struct RetryGate_ {
-    /// 传给尝试策略的只读预算快照。
-    budget_: MptpAttemptBudget,
-
-    /// 客户端是否允许在策略要求时执行认证恢复。
-    retry_permitted_: bool,
-}
-
 /// 一次回复观察后的客户端动作。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AttemptDecision_ {
-    /// 返回当前回复（可能是最终 401/403 等）。
+    /// 返回当前回复（可能是最终 401/403/3xx 等）。
     Return,
 
     /// 凭据已获取，应释放旧会话并重试一次。
     Retry,
 }
 
-/// 方法是否属于流式操作（不参与自动认证重试）。
+/// 方法是否属于流式操作（不参与自动认证重试与同方法重定向重放）。
 fn is_streaming_method_(method: AccessMethod) -> bool {
     matches!(method, AccessMethod::Pull | AccessMethod::Push)
 }
@@ -541,75 +627,23 @@ where
     headers.is_chunked()
 }
 
-/// 根据当前会话状态计算策略预算与客户端硬性重试门控。
-fn retry_gate_<B>(
+/// 计算客户端是否允许按认证挑战恢复重试。
+///
+/// 只有可重放、非流式、请求体已完整发出且已捕获、未开始请求后缀、尚未用过认证恢复时
+/// 才允许；这是策略无法绕过的硬门控。
+fn auth_recovery_permitted_<B>(
     template: &RequestTemplate_<B>,
     body_sent: bool,
     body_captured: bool,
     suffix_started: bool,
-    attempts_made: u32,
     auth_recovery_used: bool,
-) -> RetryGate_
+) -> bool
 where
     B: AllocatorClone,
 {
     let streaming = is_streaming_method_(template.method_);
     let replayable = template.replayability_ == RequestReplayability::Replayable;
-    let max_attempts = if replayable && !streaming { 2u32 } else { 1u32 };
-    let auth_recovery_allowed =
-        replayable && !streaming && !suffix_started && body_sent && body_captured;
-    let budget_ = MptpAttemptBudget::new_(
-        max_attempts,
-        attempts_made,
-        auth_recovery_allowed,
-        auth_recovery_used,
-    );
-    let retry_permitted_ =
-        auth_recovery_allowed && !auth_recovery_used && attempts_made < max_attempts;
-    RetryGate_ {
-        budget_,
-        retry_permitted_,
-    }
-}
-
-/// 把任意标准头表复制到 `B` 的新头表。
-fn copy_headers_<B, H>(source: &H, alloc: B) -> Headers<B>
-where
-    B: AllocatorClone,
-    H: TrHeaders + ?Sized,
-{
-    let mut headers = Headers::new_in(alloc);
-    for (key, value) in source.iter() {
-        headers.add_header(header_key_ref_(key), header_value_ref_(value));
-    }
-    headers
-}
-
-/// 把存储键转换为语义输入视图。
-fn header_key_ref_<'a, K>(key: &'a K) -> HeaderKeyRef<'a>
-where
-    K: TrNumOrStr + ?Sized,
-    K::NumType: Copy + Into<StdHeaderKey>,
-{
-    match key.try_as_num() {
-        Result::Ok(num) => HeaderKeyRef::Num((*num).into().into_inner()),
-        Result::Err(text) => HeaderKeyRef::Text(text),
-    }
-}
-
-/// 把存储值转换为语义输入视图。
-fn header_value_ref_<'a, V>(value: &'a V) -> HeaderValueRef<'a>
-where
-    V: TrNumOrObj + ?Sized,
-    V::NumType: Copy + Into<StdHeaderVal>,
-{
-    match value.try_as_num() {
-        Result::Ok(num) => HeaderValueRef::Num((*num).into().into_inner()),
-        Result::Err(obj) => HeaderValueRef::Obj {
-            type_id: TrTypedEnvelope::type_id(obj),
-            data: TrTypedEnvelope::data(obj),
-        },
-    }
+    replayable && !streaming && !suffix_started && body_sent && body_captured && !auth_recovery_used
 }
 
 /// 把工作头表中的某个键恢复成模板中的全部值。
@@ -660,6 +694,89 @@ where
     } else {
         MptpClientError::Transport(error)
     }
+}
+
+/// 运行请求初始化器与中间件前置阶段（都只执行一次）。
+fn run_pre_phase_<P, B>(
+    plugins: &P,
+    template: &mut RequestTemplate_<B>,
+    extensions: &mut MptpRequestExtensions<B>,
+    host: Option<&str>,
+    entered: &mut usize,
+) -> Result<MptpMiddlewareAction, MptpClientError<B>>
+where
+    P: TrMptpPluginsManager,
+    B: AllocatorClone,
+{
+    {
+        let initialiser = plugins.request_initialiser();
+        let mut context = template.request_context_(host, extensions, entered);
+        TrMptpRequestInitialiser::init_request(&initialiser, &mut context)?;
+    }
+    let middleware = plugins.middleware();
+    let mut context = template.request_context_(host, extensions, entered);
+    middleware.dispatch_request(&mut context)
+}
+
+/// 在逻辑操作以错误结束且尚未构造会话时调度中间件错误钩子。
+fn notify_error_<P, B>(
+    plugins: &P,
+    extensions: &MptpRequestExtensions<B>,
+    entered: usize,
+    attempts_made: u32,
+    redirect_hops: u32,
+    error: &MptpClientError<B>,
+) where
+    P: TrMptpPluginsManager,
+    B: AllocatorClone,
+{
+    if entered == 0usize || matches!(error, MptpClientError::Cancelled) {
+        return;
+    }
+    let middleware = plugins.middleware();
+    let mut context = MptpErrorContext::new_(
+        error,
+        extensions,
+        attempts_made,
+        redirect_hops,
+        entered,
+    );
+    let _ = middleware.dispatch_error(&mut context);
+}
+
+/// 调度中间件错误后置钩子并返回原错误。
+///
+/// 独立于会话方法以便在回复体/后缀读端借用会话底层会话时仍能借用其余字段。
+fn finish_error_for_<P, B>(
+    plugins: &P,
+    extensions: &MptpRequestExtensions<B>,
+    attempts_made: u32,
+    redirect_hops: u32,
+    entered: usize,
+    post_done: &mut bool,
+    error: MptpClientError<B>,
+) -> MptpClientError<B>
+where
+    P: TrMptpPluginsManager,
+    B: AllocatorClone,
+{
+    if *post_done {
+        return error;
+    }
+    *post_done = true;
+    if matches!(error, MptpClientError::Cancelled) {
+        return error;
+    }
+    let middleware = plugins.middleware();
+    let mut context = MptpErrorContext::new_(
+        &error,
+        extensions,
+        attempts_made,
+        redirect_hops,
+        entered,
+    );
+    let _ = middleware.dispatch_error(&mut context);
+    error
 }
 
 /// 单次尝试的请求准备：credential prepare → cookie 目标/attach → 恢复受保护头。
@@ -762,21 +879,21 @@ where
     })
 }
 
-/// 回复前缀到达后的观察：cookie apply → credential observe → 分类/决策 → 满足硬限制时
-/// 获取凭据。
-// 观察流水线需要同时携带插件、模板、目标、状态/头、预算、epoch 与取消门控；
+/// 回复前缀到达后的观察：cookie apply → credential observe → 认证挑战策略/获取凭据。
+// 观察流水线需要同时携带插件、模板、目标、状态/头、计数、epoch 与取消门控；
 // 拆成参数结构会掩盖“这是一个完整观察”的语义，因此保留完整参数列表。
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_lifetimes)]
-async fn observe_attempt_async_<'f, P, B, K>(
+async fn observe_response_async_<'f, P, B, K>(
     plugins: &'f P,
     template: &'f RequestTemplate_<B>,
     target: Option<&'f CookieRequestTarget<B>>,
     status: Status,
     response_headers: Option<&'f Headers<B>>,
-    budget: &'f MptpAttemptBudget,
+    attempts_made: u32,
+    redirect_hops: u32,
     seen_epoch: u64,
-    retry_permitted: bool,
+    replay_permitted: bool,
     cancel: K,
 ) -> Result<AttemptDecision_, MptpClientError<B>>
 where
@@ -816,22 +933,15 @@ where
         }
         Option::None => Option::None,
     };
-    let policy = plugins.attempt_policy();
-    let observation = MptpAttemptObservation::new_(status, challenge.as_ref());
-    let class = policy.classify(&observation);
-    let action = policy.decide(&class, budget);
-    if !retry_permitted || action != MptpAttemptAction::AcquireCredentialThenRetry {
-        return Result::Ok(AttemptDecision_::Return);
-    }
     let Option::Some(challenge) = challenge.as_ref() else {
         return Result::Ok(AttemptDecision_::Return);
     };
-    if status != Status::Unauthorized
-        || !matches!(
-            challenge.error(),
-            AuthChallengeError::MissingToken | AuthChallengeError::InvalidToken
-        )
-    {
+    let action = {
+        let policy = plugins.auth_challenge_policy();
+        let context = AuthChallengeContext::new_(status, challenge, attempts_made, redirect_hops);
+        policy.on_auth_challenge(&context)
+    };
+    if !replay_permitted || action != AuthChallengeAction::AcquireCredentialThenRetry {
         return Result::Ok(AttemptDecision_::Return);
     }
     if cancel.is_cancelled() {
@@ -853,7 +963,7 @@ where
 #[allow(clippy::needless_lifetimes)]
 async fn pluggable_request_async_<'f, C, P, B, K>(
     client: &'f PluggableMptpClient<C, P, B>,
-    template: RequestTemplate_<B>,
+    mut template: RequestTemplate_<B>,
     cancel: K,
 ) -> Result<PluggableRoundtrip<'f, C, P, B>, MptpClientError<B>>
 where
@@ -862,13 +972,74 @@ where
     P: 'f + TrMptpPluginsManager,
     K: TrCancellationToken,
 {
-    let seen_epoch = client.plugins_.credentials().epoch();
-    let prepared =
-        prepare_attempt_async_(&client.plugins_, &template, cancel.child_token()).await?;
     if cancel.is_cancelled() {
         return Result::Err(MptpClientError::Cancelled);
     }
     let alloc = template.alloc_handle_();
+    let mut extensions = MptpRequestExtensions::new_in(alloc);
+    let mut entered = 0usize;
+    let pre = {
+        let cookies = client.plugins_.cookies();
+        let meta = MptpRequestMeta::new(template.method_, template.location_.as_str());
+        let host_spec = cookies.cookie_target_spec(&meta).ok().flatten();
+        let host = host_spec.as_ref().and_then(|spec| spec.host());
+        run_pre_phase_(
+            &client.plugins_,
+            &mut template,
+            &mut extensions,
+            host,
+            &mut entered,
+        )
+    };
+    let action = match pre {
+        Result::Ok(action) => action,
+        Result::Err(error) => {
+            notify_error_(&client.plugins_, &extensions, entered, 0u32, 0u32, &error);
+            return Result::Err(error);
+        }
+    };
+    let alloc = template.alloc_handle_();
+    if let MptpMiddlewareAction::ShortCircuit(status) = action {
+        let capture_ = Vec::new_in(alloc);
+        let seen_epoch = client.plugins_.credentials().epoch();
+        return Result::Ok(PluggableRoundtrip {
+            client_: client,
+            inner_: Option::None,
+            template_: template,
+            target_: Option::None,
+            body_declared_: false,
+            body_sent_: true,
+            body_captured_: true,
+            capture_,
+            capture_consumed_: 0usize,
+            suffix_started_: false,
+            attempts_made_: 0u32,
+            auth_recovery_used_: false,
+            seen_epoch_: seen_epoch,
+            extensions_: extensions,
+            middleware_entered_: entered,
+            short_circuit_: Option::Some(ResponsePrefix::new(status)),
+            short_circuited_: true,
+            post_done_: false,
+            redirect_hops_: 0u32,
+        });
+    }
+
+    let seen_epoch = client.plugins_.credentials().epoch();
+    let prepared = match prepare_attempt_async_(&client.plugins_, &template, cancel.child_token())
+        .await
+    {
+        Result::Ok(prepared) => prepared,
+        Result::Err(error) => {
+            notify_error_(&client.plugins_, &extensions, entered, 0u32, 0u32, &error);
+            return Result::Err(error);
+        }
+    };
+    if cancel.is_cancelled() {
+        let error = MptpClientError::Cancelled;
+        notify_error_(&client.plugins_, &extensions, entered, 0u32, 0u32, &error);
+        return Result::Err(error);
+    }
     let prefix = RequestPrefix::with_headers_in(
         template.method_,
         template.location_.as_str(),
@@ -882,7 +1053,11 @@ where
         .await;
     let inner_ = match session {
         Result::Ok(inner_) => inner_,
-        Result::Err(error) => return Result::Err(map_low_error_(error, &cancel)),
+        Result::Err(error) => {
+            let mapped = map_low_error_(error, &cancel);
+            notify_error_(&client.plugins_, &extensions, entered, 0u32, 0u32, &mapped);
+            return Result::Err(mapped);
+        }
     };
     let body_declared_ = body_declared_(&template);
     let capture_ = Vec::new_in(template.alloc_handle_());
@@ -900,6 +1075,12 @@ where
         attempts_made_: 1u32,
         auth_recovery_used_: false,
         seen_epoch_: seen_epoch,
+        extensions_: extensions,
+        middleware_entered_: entered,
+        short_circuit_: Option::None,
+        short_circuited_: false,
+        post_done_: false,
+        redirect_hops_: 0u32,
     })
 }
 
@@ -936,11 +1117,20 @@ where
     K: TrCancellationToken,
     'a: 'f,
 {
-    if session.inner_.is_none() {
-        return Result::Err(MptpClientError::Cancelled);
-    }
     if cancel.is_cancelled() {
-        return Result::Err(MptpClientError::Cancelled);
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
+    }
+    if session.short_circuit_.is_some() {
+        return Result::Ok(session.state());
+    }
+    if session.short_circuited_ {
+        let error = MptpClientError::ShortCircuit;
+        return Result::Err(session.finish_error_(error));
+    }
+    if session.inner_.is_none() {
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
     }
     let capture_enabled = session.template_.replayability_ == RequestReplayability::Replayable
         && !is_streaming_method_(session.template_.method_)
@@ -972,10 +1162,14 @@ where
     };
     let state = match result {
         Result::Ok(state) => state,
-        Result::Err(error) => return Result::Err(map_low_error_(error, &cancel)),
+        Result::Err(error) => {
+            let mapped = map_low_error_(error, &cancel);
+            return Result::Err(session.finish_error_(mapped));
+        }
     };
     if cancel.is_cancelled() {
-        return Result::Err(MptpClientError::Cancelled);
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
     }
     session.body_sent_ = true;
     if capture_enabled {
@@ -1004,6 +1198,17 @@ where
     K: TrCancellationToken,
     'a: 'f,
 {
+    if cancel.is_cancelled() {
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
+    }
+    if session.short_circuit_.is_some() {
+        return Result::Ok(session.state());
+    }
+    if session.short_circuited_ {
+        let error = MptpClientError::ShortCircuit;
+        return Result::Err(session.finish_error_(error));
+    }
     // 后缀一旦开始发送，即使第一次写入就被取消，也永久禁止认证重试与重放。
     session.suffix_started_ = true;
     let result = {
@@ -1013,7 +1218,13 @@ where
             .may_cancel_with(cancel.child_token())
             .await
     };
-    result.map_err(|error| map_low_error_(error, &cancel))
+    match result {
+        Result::Ok(state) => Result::Ok(state),
+        Result::Err(error) => {
+            let mapped = map_low_error_(error, &cancel);
+            Result::Err(session.finish_error_(mapped))
+        }
+    }
 }
 
 /// 显式半关闭插件会话的请求写端。
@@ -1030,14 +1241,28 @@ where
     K: TrCancellationToken,
 {
     if cancel.is_cancelled() {
-        return Result::Err(MptpClientError::Cancelled);
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
+    }
+    if session.short_circuit_.is_some() {
+        return Result::Ok(session.state());
+    }
+    if session.short_circuited_ {
+        let error = MptpClientError::ShortCircuit;
+        return Result::Err(session.finish_error_(error));
     }
     let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
-    inner
+    let result = inner
         .close_req_async()
         .may_cancel_with(cancel.child_token())
-        .await
-        .map_err(|error| map_low_error_(error, &cancel))
+        .await;
+    match result {
+        Result::Ok(state) => Result::Ok(state),
+        Result::Err(error) => {
+            let mapped = map_low_error_(error, &cancel);
+            Result::Err(session.finish_error_(mapped))
+        }
+    }
 }
 
 /// 标准会话读取回复前缀并运行回复观察。
@@ -1054,24 +1279,39 @@ where
     K: TrCancellationToken,
     'a: 'f,
 {
+    if cancel.is_cancelled() {
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
+    }
+    if let Option::Some(response) = session.short_circuit_.take() {
+        return session.finish_response_(response);
+    }
     loop {
         if cancel.is_cancelled() {
-            return Result::Err(MptpClientError::Cancelled);
+            let error = MptpClientError::Cancelled;
+            return Result::Err(session.finish_error_(error));
         }
         let response = {
-            let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
+            let inner = match session.inner_.as_mut() {
+                Option::Some(inner_) => inner_,
+                Option::None => {
+                    let error = MptpClientError::Cancelled;
+                    return Result::Err(session.finish_error_(error));
+                }
+            };
             // 标准 `TrRoundtripSession` 没有单独的关闭请求写端入口；在等待回复前缀前，
             // 请求体与可选 suffix 都已经发送完毕，此时半关闭写端，避免服务端收尾时一直
             // 等待对端 EOF，也保证旧会话在获取凭据期间不会再阻塞服务端接收新会话。
             if matches!(
                 inner.state(),
                 RoundtripState::WaitingResp | RoundtripState::SendingSuffix
-            ) {
-                inner
-                    .close_req_async()
-                    .may_cancel_with(cancel.child_token())
-                    .await
-                    .map_err(|error| map_low_error_(error, &cancel))?;
+            ) && let Result::Err(error) = inner
+                .close_req_async()
+                .may_cancel_with(cancel.child_token())
+                .await
+            {
+                let mapped = map_low_error_(error, &cancel);
+                return Result::Err(session.finish_error_(mapped));
             }
             inner
                 .recv_resp_prefix_async()
@@ -1080,38 +1320,47 @@ where
         };
         let response = match response {
             Result::Ok(response) => response,
-            Result::Err(error) => return Result::Err(map_low_error_(error, &cancel)),
+            Result::Err(error) => {
+                let mapped = map_low_error_(error, &cancel);
+                return Result::Err(session.finish_error_(mapped));
+            }
         };
         if cancel.is_cancelled() {
-            return Result::Err(MptpClientError::Cancelled);
+            let error = MptpClientError::Cancelled;
+            return Result::Err(session.finish_error_(error));
         }
 
-        let gate = retry_gate_(
+        let replay_permitted = auth_recovery_permitted_(
             &session.template_,
             session.body_sent_,
             session.body_captured_,
             session.suffix_started_,
-            session.attempts_made_,
             session.auth_recovery_used_,
         );
         let client = session.client_;
-        let decision = observe_attempt_async_(
+        let decision = observe_response_async_(
             &client.plugins_,
             &session.template_,
             session.target_.as_ref(),
             response.status(),
             response.headers(),
-            &gate.budget_,
+            session.attempts_made_,
+            session.redirect_hops_,
             session.seen_epoch_,
-            gate.retry_permitted_,
+            replay_permitted,
             cancel.child_token(),
         )
-        .await?;
+        .await;
+        let decision = match decision {
+            Result::Ok(decision) => decision,
+            Result::Err(error) => return Result::Err(session.finish_error_(error)),
+        };
         if decision == AttemptDecision_::Return {
-            return Result::Ok(response);
+            return session.finish_response_(response);
         }
         if cancel.is_cancelled() {
-            return Result::Err(MptpClientError::Cancelled);
+            let error = MptpClientError::Cancelled;
+            return Result::Err(session.finish_error_(error));
         }
 
         // 认证恢复已经成功；释放旧会话（不等待/不排空其回复体），再建立唯一一次重试。
@@ -1119,15 +1368,24 @@ where
         drop(response);
         session.inner_ = Option::None;
         if cancel.is_cancelled() {
-            return Result::Err(MptpClientError::Cancelled);
+            let error = MptpClientError::Cancelled;
+            return Result::Err(session.finish_error_(error));
         }
 
         session.seen_epoch_ = client.plugins_.credentials().epoch();
-        let prepared =
-            prepare_attempt_async_(&client.plugins_, &session.template_, cancel.child_token())
-                .await?;
+        let prepared = match prepare_attempt_async_(
+            &client.plugins_,
+            &session.template_,
+            cancel.child_token(),
+        )
+        .await
+        {
+            Result::Ok(prepared) => prepared,
+            Result::Err(error) => return Result::Err(session.finish_error_(error)),
+        };
         if cancel.is_cancelled() {
-            return Result::Err(MptpClientError::Cancelled);
+            let error = MptpClientError::Cancelled;
+            return Result::Err(session.finish_error_(error));
         }
         let alloc = session.template_.alloc_handle_();
         let prefix = RequestPrefix::with_headers_in(
@@ -1143,7 +1401,10 @@ where
             .await;
         let inner_ = match opened {
             Result::Ok(inner_) => inner_,
-            Result::Err(error) => return Result::Err(map_low_error_(error, &cancel)),
+            Result::Err(error) => {
+                let mapped = map_low_error_(error, &cancel);
+                return Result::Err(session.finish_error_(mapped));
+            }
         };
         session.inner_ = Option::Some(inner_);
         session.target_ = prepared.target_;
@@ -1152,17 +1413,25 @@ where
             let captured: &[u8] = &session.capture_[..session.capture_consumed_];
             let mut replay = SliceBuffRead::new(captured);
             let sent = {
-                let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
+                let inner = match session.inner_.as_mut() {
+                    Option::Some(inner_) => inner_,
+                    Option::None => {
+                        let error = MptpClientError::Cancelled;
+                        return Result::Err(session.finish_error_(error));
+                    }
+                };
                 inner
                     .send_req_body_async(&mut replay)
                     .may_cancel_with(cancel.child_token())
                     .await
             };
             if let Result::Err(error) = sent {
-                return Result::Err(map_low_error_(error, &cancel));
+                let mapped = map_low_error_(error, &cancel);
+                return Result::Err(session.finish_error_(mapped));
             }
             if cancel.is_cancelled() {
-                return Result::Err(MptpClientError::Cancelled);
+                let error = MptpClientError::Cancelled;
+                return Result::Err(session.finish_error_(error));
             }
             session.body_sent_ = true;
         }
@@ -1183,14 +1452,34 @@ where
     K: TrCancellationToken,
     'a: 'f,
 {
-    let result = {
-        let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
-        inner
-            .recv_resp_body_async()
-            .may_cancel_with(cancel.child_token())
-            .await
+    if session.short_circuited_ {
+        let error = MptpClientError::ShortCircuit;
+        return Result::Err(session.finish_error_(error));
+    }
+    let Some(inner) = session.inner_.as_mut() else {
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
     };
-    result.map_err(|error| map_low_error_(error, &cancel))
+    match inner
+        .recv_resp_body_async()
+        .may_cancel_with(cancel.child_token())
+        .await
+    {
+        Result::Ok(body) => Result::Ok(body),
+        Result::Err(error) => {
+            let mapped = map_low_error_(error, &cancel);
+            let client = session.client_;
+            Result::Err(finish_error_for_(
+                &client.plugins_,
+                &session.extensions_,
+                session.attempts_made_,
+                session.redirect_hops_,
+                session.middleware_entered_,
+                &mut session.post_done_,
+                mapped,
+            ))
+        }
+    }
 }
 
 /// 标准会话的回复后缀转发。
@@ -1207,17 +1496,36 @@ where
     K: TrCancellationToken,
     'a: 'f,
 {
-    let result = {
-        let inner = session.inner_.as_mut().ok_or(MptpClientError::Cancelled)?;
-        inner
-            .recv_resp_suffix_async()
-            .may_cancel_with(cancel.child_token())
-            .await
+    if session.short_circuited_ {
+        let error = MptpClientError::ShortCircuit;
+        return Result::Err(session.finish_error_(error));
+    }
+    let Some(inner) = session.inner_.as_mut() else {
+        let error = MptpClientError::Cancelled;
+        return Result::Err(session.finish_error_(error));
     };
-    result.map_err(|error| map_low_error_(error, &cancel))
+    match inner
+        .recv_resp_suffix_async()
+        .may_cancel_with(cancel.child_token())
+        .await
+    {
+        Result::Ok(suffix) => Result::Ok(suffix),
+        Result::Err(error) => {
+            let mapped = map_low_error_(error, &cancel);
+            let client = session.client_;
+            Result::Err(finish_error_for_(
+                &client.plugins_,
+                &session.extensions_,
+                session.attempts_made_,
+                session.redirect_hops_,
+                session.middleware_entered_,
+                &mut session.post_done_,
+                mapped,
+            ))
+        }
+    }
 }
 
-/// 测试辅助：记录插件钩子的调用顺序。
 #[cfg(test)]
 mod tests_ {
     use alloc::{string::ToString as _, vec, vec::Vec};
@@ -1247,9 +1555,10 @@ mod tests_ {
     use super::*;
     use crate::{
         plugins::{
-            MptpAuthAttemptPolicy, MptpCookieTargetSpec, MptpOutcomeClass, MptpPluginError,
-            MptpPlugins, MptpTokenCredentialsPlugin, TrMptpAttemptPolicyPlugin,
-            TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpCredentialsPlugin,
+            AuthChallengeAction, AuthChallengeContext, AuthChallengePolicy, HeaderRule,
+            MptpCookieTargetSpec, MptpPluginError, MptpPlugins, MptpTokenCredentialsPlugin,
+            TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpCredentialProvider,
+            TrMptpCredentialsPlugin,
         },
         x_deps::{abs_mm, mm_ptr},
     };
@@ -1515,49 +1824,21 @@ mod tests_ {
         }
     }
 
-    /// 测试策略：记录分类/决策并委托给默认认证策略。
+    /// 测试策略：记录挑战观察并委托给内置 Missing/Invalid 恢复策略。
     struct TestPolicy_ {
         events_: Events_,
     }
 
-    impl TrMptpAttemptPolicyPlugin for TestPolicy_ {
-        fn classify<C>(&self, observation: &MptpAttemptObservation<'_, C>) -> MptpOutcomeClass
+    impl TrMptpAuthChallengePolicy for TestPolicy_ {
+        fn on_auth_challenge<C>(
+            &self,
+            context: &AuthChallengeContext<'_, C>,
+        ) -> AuthChallengeAction
         where
             C: TrAuthChallenge + ?Sized,
         {
-            record_(&self.events_, "policy_classify");
-            TrMptpAttemptPolicyPlugin::classify(&MptpAuthAttemptPolicy, observation)
-        }
-
-        fn decide(
-            &self,
-            class: &MptpOutcomeClass,
-            budget: &MptpAttemptBudget,
-        ) -> MptpAttemptAction {
-            record_(&self.events_, "policy_decide");
-            TrMptpAttemptPolicyPlugin::decide(&MptpAuthAttemptPolicy, class, budget)
-        }
-    }
-
-    /// 测试策略：不管观察与预算如何都要求获取凭据后重试。
-    struct AlwaysAcquirePolicy_;
-
-    impl TrMptpAttemptPolicyPlugin for AlwaysAcquirePolicy_ {
-        fn classify<C>(&self, _observation: &MptpAttemptObservation<'_, C>) -> MptpOutcomeClass
-        where
-            C: TrAuthChallenge + ?Sized,
-        {
-            MptpOutcomeClass::AuthChallenge {
-                error: AuthChallengeError::MissingToken,
-            }
-        }
-
-        fn decide(
-            &self,
-            _class: &MptpOutcomeClass,
-            _budget: &MptpAttemptBudget,
-        ) -> MptpAttemptAction {
-            MptpAttemptAction::AcquireCredentialThenRetry
+            record_(&self.events_, "auth_policy");
+            AuthChallengePolicy::retry_on_missing_or_invalid().on_auth_challenge(context)
         }
     }
 
@@ -1596,11 +1877,67 @@ mod tests_ {
         }
     }
 
+    fn plugins_<C, Cr, A>(
+        cookies: C,
+        credentials: Cr,
+        auth_policy: A,
+    ) -> MptpPlugins<C, Cr, A>
+    where
+        C: TrMptpCookiesPlugin,
+        Cr: TrMptpCredentialsPlugin,
+        A: TrMptpAuthChallengePolicy,
+    {
+        MptpPlugins::empty()
+            .with_cookies(cookies)
+            .with_credentials(credentials)
+            .with_auth_challenge_policy(auth_policy)
+    }
+
     fn template_<R>(prefix: R) -> RequestTemplate_<alloc::alloc::Global>
     where
         R: TrRequestPrefix,
     {
         RequestTemplate_::snapshot_(prefix, alloc::alloc::Global)
+    }
+
+    /// 测试用观察助手：以固定尝试/重定向计数调用引擎的回复观察流程。
+    /// Test helper that drives the engine response observation with fixed counters.
+    ///
+    /// - 手段：直接调用 `observe_response_async_`，传入 1 次尝试、0 次重定向。
+    /// - 判断：返回值与引擎观察一致，供上面的观察测试复用。
+    ///
+    /// - Means: call `observe_response_async_` with one attempt and zero redirects.
+    /// - Verdict: the result matches the engine observation and is reused by the tests
+    ///   above.
+    #[allow(clippy::too_many_arguments)]
+    async fn observe_test_async_<'f, P, B, K>(
+        plugins: &'f P,
+        template: &'f RequestTemplate_<B>,
+        target: Option<&'f CookieRequestTarget<B>>,
+        status: Status,
+        response_headers: Option<&'f Headers<B>>,
+        seen_epoch: u64,
+        retry_permitted: bool,
+        cancel: K,
+    ) -> Result<AttemptDecision_, MptpClientError<B>>
+    where
+        P: TrMptpPluginsManager,
+        B: AllocatorClone + Send + Sync,
+        K: TrCancellationToken,
+    {
+        observe_response_async_(
+            plugins,
+            template,
+            target,
+            status,
+            response_headers,
+            1u32,
+            0u32,
+            seen_epoch,
+            retry_permitted,
+            cancel,
+        )
+        .await
     }
 
     fn prefix_() -> RequestPrefix<alloc::alloc::Global> {
@@ -1787,7 +2124,7 @@ mod tests_ {
     async fn prepare_runs_credential_then_cookie_and_protects_headers_() {
         let events = events_();
         let template = template_(prefix_());
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&events, Option::Some("api.example.com")),
             credentials_(&events, true, true, false),
             policy_(&events),
@@ -1854,7 +2191,7 @@ mod tests_ {
         let template = template_(headerless);
 
         let protocol_only_events = events_();
-        let protocol_only = MptpPlugins::new(
+        let protocol_only = plugins_(
             cookies_(&protocol_only_events, Option::None),
             credentials_(&protocol_only_events, false, true, false),
             policy_(&protocol_only_events),
@@ -1870,7 +2207,7 @@ mod tests_ {
         assert!(prepared.target_.is_none());
 
         let auth_events = events_();
-        let auth_plugins = MptpPlugins::new(
+        let auth_plugins = plugins_(
             cookies_(&auth_events, Option::Some("api.example.com")),
             credentials_(&auth_events, true, false, false),
             policy_(&auth_events),
@@ -1907,7 +2244,7 @@ mod tests_ {
         let template = template_(prefix_());
 
         let credential_failure = events_();
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&credential_failure, Option::None),
             credentials_(&credential_failure, false, false, true),
             policy_(&credential_failure),
@@ -1920,7 +2257,7 @@ mod tests_ {
         assert!(error.to_string().contains("测试凭据失败"));
 
         let target_failure = events_();
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             TestCookies_ {
                 events_: target_failure.clone(),
                 host_: Option::None,
@@ -1939,7 +2276,7 @@ mod tests_ {
         assert!(matches!(error, MptpClientError::CookiePlugin(_)));
 
         let invalid_target = events_();
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&invalid_target, Option::Some("")),
             credentials_(&invalid_target, false, false, false),
             policy_(&invalid_target),
@@ -1951,7 +2288,7 @@ mod tests_ {
         assert!(matches!(error, MptpClientError::InvalidCookieTarget(_)));
 
         let cancelled_events = events_();
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&cancelled_events, Option::Some("api.example.com")),
             credentials_(&cancelled_events, false, false, false),
             policy_(&cancelled_events),
@@ -1969,17 +2306,17 @@ mod tests_ {
         );
     }
 
-    /// 测试回复观察顺序为 cookie apply → credential observe → policy classify/decide。
-    /// Test that response observation runs cookie apply → credential observe → policy
-    /// classify/decide in order.
+    /// 测试回复观察顺序为 cookie apply → credential observe → 认证策略 → acquire。
+    /// Test that response observation runs cookie apply → credential observe → auth policy
+    /// → acquire in order.
     ///
     /// - 手段：构造带 401 MissingToken 挑战的测试插件与策略，在回复前缀路径调用观察助手。
-    /// - 判断：事件顺序正确，预算允许时决策为获取凭据后重试。
+    /// - 判断：事件顺序正确，策略要求获取凭据时决策为重试。
     ///
     /// - Means: run the observe helper with test plugins producing a 401 MissingToken
     ///   challenge and a recording policy.
-    /// - Verdict: event order is correct and the decision is acquire-then-retry when budget
-    ///   allows.
+    /// - Verdict: event order is correct and the decision is acquire-then-retry when the
+    ///   policy asks for it.
     #[tokio::test]
     async fn observe_applies_cookie_before_challenge_and_policy_() {
         let events = events_();
@@ -1987,7 +2324,7 @@ mod tests_ {
         let cookies = cookies_(&events, Option::Some("api.example.com"));
         let mut credentials = credentials_(&events, false, false, false);
         credentials.observed_error_ = Option::Some(AuthChallengeError::MissingToken);
-        let plugins = MptpPlugins::new(cookies, credentials, policy_(&events));
+        let plugins = plugins_(cookies, credentials, policy_(&events));
         let target = CookieRequestTarget::from_parts(
             Option::Some("api.example.com"),
             "/api/me",
@@ -1996,14 +2333,12 @@ mod tests_ {
         )
         .expect("目标应合法");
         let response_headers = Headers::new_in(alloc::alloc::Global);
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-        let action = observe_attempt_async_(
+        let action = observe_test_async_(
             &plugins,
             &template,
             Option::Some(&target),
             Status::Unauthorized,
             Option::Some(&response_headers),
-            &budget,
             0u64,
             true,
             NonCancellableToken::new(),
@@ -2016,8 +2351,7 @@ mod tests_ {
             &[
                 "cookie_apply",
                 "credential_observe",
-                "policy_classify",
-                "policy_decide",
+                "auth_policy",
                 "credential_acquire"
             ]
         );
@@ -2053,7 +2387,7 @@ mod tests_ {
             let cookies = cookies_(&events, Option::Some("api.example.com"));
             let mut credentials = credentials_(&events, false, false, false);
             credentials.observed_error_ = observed_error;
-            let plugins = MptpPlugins::new(cookies, credentials, policy_(&events));
+            let plugins = plugins_(cookies, credentials, policy_(&events));
             let target = CookieRequestTarget::from_parts(
                 Option::Some("api.example.com"),
                 "/api/me",
@@ -2062,14 +2396,12 @@ mod tests_ {
             )
             .expect("目标应合法");
             let response_headers = Headers::new_in(alloc::alloc::Global);
-            let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-            let action = observe_attempt_async_(
+            let action = observe_test_async_(
                 &plugins,
                 &template,
                 Option::Some(&target),
                 status,
                 Option::Some(&response_headers),
-                &budget,
                 0u64,
                 true,
                 NonCancellableToken::new(),
@@ -2085,7 +2417,7 @@ mod tests_ {
 
         let events = events_();
         let template = template_(prefix_());
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&events, Option::Some("api.example.com")),
             credentials_(&events, false, false, false),
             policy_(&events),
@@ -2097,14 +2429,12 @@ mod tests_ {
             alloc::alloc::Global,
         )
         .expect("目标应合法");
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-        let action = observe_attempt_async_(
+        let action = observe_test_async_(
             &plugins,
             &template,
             Option::Some(&target),
             Status::Unauthorized,
             Option::None,
-            &budget,
             0u64,
             true,
             NonCancellableToken::new(),
@@ -2144,7 +2474,7 @@ mod tests_ {
             fail_target_: false,
             fail_apply_: true,
         };
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies,
             credentials_(&events, false, false, false),
             policy_(&events),
@@ -2157,14 +2487,12 @@ mod tests_ {
         )
         .expect("目标应合法");
         let response_headers = Headers::new_in(alloc::alloc::Global);
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-        let error = observe_attempt_async_(
+        let error = observe_test_async_(
             &plugins,
             &template,
             Option::Some(&target),
             Status::Ok,
             Option::Some(&response_headers),
-            &budget,
             0u64,
             true,
             NonCancellableToken::new(),
@@ -2175,40 +2503,35 @@ mod tests_ {
         assert_eq!(events.borrow().as_slice(), &["cookie_apply"]);
     }
 
-    /// 测试重试门控对可重放、流式、请求体、suffix、尝试次数与恢复次数的限制。
-    /// Test the retry gate's limits for replayability, streaming, request body, suffix,
-    /// attempt count, and recovery count.
+    /// 测试认证恢复硬门控对可重放、流式、请求体、suffix 与恢复次数的限制。
+    /// Test the auth-recovery hard gate for replayability, streaming, request body,
+    /// suffix, and recovery count.
     ///
     /// - 手段：构造可重放/不可重放/流式模板，并对各状态组合调用门控计算。
-    /// - 判断：只有可重放非流式、请求体完整发送且捕获、未发 suffix、尚有尝试额度且未用
-    ///   恢复时才允许重试；其它组合的预算与实际门控都拒绝恢复。
+    /// - 判断：只有可重放非流式、请求体完整发送且捕获、未发 suffix、尚未用恢复时才允许
+    ///   重试；其它组合拒绝恢复。
     ///
     /// - Means: build replayable, non-replayable, and streaming templates and evaluate the
     ///   gate across state combinations.
     /// - Verdict: retry is allowed only for replayable non-streaming requests with a fully
-    ///   sent and captured body, no suffix, attempt budget, and unused recovery; other
-    ///   combinations reject recovery in both budget and gate.
+    ///   sent and captured body, no suffix, and unused recovery; other combinations reject
+    ///   recovery.
     #[test]
     fn retry_gate_enforces_replay_and_budget_limits_() {
         let view = template_(prefix_());
-        let allowed = retry_gate_(&view, true, true, false, 1u32, false);
-        assert_eq!(allowed.budget_.max_attempts(), 2u32);
-        assert_eq!(allowed.budget_.attempts_made(), 1u32);
-        assert_eq!(allowed.budget_.attempts_left(), 1u32);
-        assert!(allowed.budget_.auth_recovery_allowed());
-        assert!(!allowed.budget_.auth_recovery_used());
-        assert!(allowed.retry_permitted_);
+        assert!(auth_recovery_permitted_(&view, true, true, false, false));
 
         let cases = [
-            (true, true, true, 1u32, false, "已开始发送 suffix"),
-            (true, true, false, 1u32, true, "认证恢复已使用"),
-            (true, true, false, 2u32, false, "尝试次数已用尽"),
-            (false, true, false, 1u32, false, "请求体尚未完整发出"),
-            (true, false, false, 1u32, false, "请求体尚未完整捕获"),
+            (true, true, true, false, "已开始发送 suffix"),
+            (true, true, false, true, "认证恢复已使用"),
+            (false, true, false, false, "请求体尚未完整发出"),
+            (true, false, false, false, "请求体尚未完整捕获"),
         ];
-        for (sent, captured, suffix, attempts, used, label) in cases {
-            let gate = retry_gate_(&view, sent, captured, suffix, attempts, used);
-            assert!(!gate.retry_permitted_, "{label}");
+        for (sent, captured, suffix, used, label) in cases {
+            assert!(
+                !auth_recovery_permitted_(&view, sent, captured, suffix, used),
+                "{label}"
+            );
         }
 
         let call = template_(RequestPrefix::new_in(
@@ -2216,17 +2539,10 @@ mod tests_ {
             "/rpc",
             alloc::alloc::Global,
         ));
-        let gate = retry_gate_(&call, true, true, false, 1u32, false);
-        assert_eq!(gate.budget_.max_attempts(), 1u32);
-        assert_eq!(gate.budget_.attempts_left(), 0u32);
-        assert!(!gate.budget_.auth_recovery_allowed());
-        assert!(!gate.retry_permitted_);
+        assert!(!auth_recovery_permitted_(&call, true, true, false, false));
 
         let pull = method_template_(AccessMethod::Pull, RequestReplayability::Replayable);
-        let gate = retry_gate_(&pull, true, true, false, 1u32, false);
-        assert_eq!(gate.budget_.max_attempts(), 1u32);
-        assert!(!gate.budget_.auth_recovery_allowed());
-        assert!(!gate.retry_permitted_);
+        assert!(!auth_recovery_permitted_(&pull, true, true, false, false));
     }
 
     /// 测试请求体声明判据与默认 `body_info` 规则一致。
@@ -2259,19 +2575,19 @@ mod tests_ {
         assert!(body_declared_(&template_(chunked)));
     }
 
-    /// 测试策略要求获取凭据时，客户端仍按协议硬性限制拒绝非 401 或不可恢复挑战。
-    /// Test that even when the policy requests credential acquisition, the client still
-    /// rejects non-401 or non-recoverable challenges by protocol hard limits.
+    /// 测试内置恢复策略只对 401 Missing/Invalid 要求获取凭据，其它状态或挑战不恢复。
+    /// Test that the built-in recovery policy requests acquisition only for 401
+    /// Missing/Invalid and does not recover other statuses or challenges.
     ///
-    /// - 手段：使用总是返回 acquire 动作的策略与固定挑战，遍历 403、未知范围、未知挑战与
-    ///   5xx 组合。
+    /// - 手段：使用内置 `AuthChallengePolicy::retry_on_missing_or_invalid()` 与固定挑战，
+    ///   遍历 403、权限不足、未知挑战与 5xx 组合。
     /// - 判断：全部返回 Return，且 acquire 钩子从未被调用。
     ///
-    /// - Means: use an always-acquire policy with fixed challenges across 403, insufficient
-    ///   scope, unknown challenge, and 5xx combinations.
+    /// - Means: use the built-in `AuthChallengePolicy::retry_on_missing_or_invalid()` with
+    ///   fixed challenges across 403, insufficient scope, unknown challenge, and 5xx.
     /// - Verdict: every combination returns Return and the acquire hook is never called.
     #[tokio::test]
-    async fn observe_policy_cannot_bypass_hard_limits_() {
+    async fn observe_builtin_policy_does_not_recover_non_recoverable_challenges_() {
         let cases = [
             (Status::Forbidden, AuthChallengeError::MissingToken),
             (Status::Unauthorized, AuthChallengeError::InsufficientScope),
@@ -2286,10 +2602,10 @@ mod tests_ {
             let template = template_(prefix_());
             let mut credentials = credentials_(&events, false, false, false);
             credentials.observed_error_ = Option::Some(challenge_error);
-            let plugins = MptpPlugins::new(
+            let plugins = plugins_(
                 cookies_(&events, Option::Some("api.example.com")),
                 credentials,
-                AlwaysAcquirePolicy_,
+                AuthChallengePolicy::retry_on_missing_or_invalid(),
             );
             let target = CookieRequestTarget::from_parts(
                 Option::Some("api.example.com"),
@@ -2299,14 +2615,12 @@ mod tests_ {
             )
             .expect("目标应合法");
             let response_headers = Headers::new_in(alloc::alloc::Global);
-            let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-            let decision = observe_attempt_async_(
+            let decision = observe_test_async_(
                 &plugins,
                 &template,
                 Option::Some(&target),
                 status,
                 Option::Some(&response_headers),
-                &budget,
                 0u64,
                 true,
                 NonCancellableToken::new(),
@@ -2320,7 +2634,7 @@ mod tests_ {
             );
             assert!(
                 !events.borrow().contains(&"credential_acquire"),
-                "协议硬限制下不应调用 acquire"
+                "内置策略不应为非可恢复挑战调用 acquire"
             );
         }
     }
@@ -2342,7 +2656,7 @@ mod tests_ {
         let mut credentials = credentials_(&events, false, false, false);
         credentials.observed_error_ = Option::Some(AuthChallengeError::MissingToken);
         credentials.fail_acquire_ = true;
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&events, Option::Some("api.example.com")),
             credentials,
             policy_(&events),
@@ -2355,14 +2669,12 @@ mod tests_ {
         )
         .expect("目标应合法");
         let response_headers = Headers::new_in(alloc::alloc::Global);
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-        let decision = observe_attempt_async_(
+        let decision = observe_test_async_(
             &plugins,
             &template,
             Option::Some(&target),
             Status::Unauthorized,
             Option::Some(&response_headers),
-            &budget,
             0u64,
             true,
             NonCancellableToken::new(),
@@ -2400,7 +2712,7 @@ mod tests_ {
         credentials.observed_error_ = Option::Some(AuthChallengeError::MissingToken);
         credentials.acquire_gate_ = Option::Some(gate);
         credentials.acquire_calls_ = Option::Some(calls.clone());
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&events, Option::Some("api.example.com")),
             credentials,
             policy_(&events),
@@ -2413,15 +2725,13 @@ mod tests_ {
         )
         .expect("目标应合法");
         let response_headers = Headers::new_in(alloc::alloc::Global);
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
         let source = CancellationSource::new();
-        let observe_fut = observe_attempt_async_(
+        let observe_fut = observe_test_async_(
             &plugins,
             &template,
             Option::Some(&target),
             Status::Unauthorized,
             Option::Some(&response_headers),
-            &budget,
             0u64,
             true,
             source.child_token(),
@@ -2459,7 +2769,7 @@ mod tests_ {
             release_: release.clone(),
         };
         let credentials = MptpTokenCredentialsPlugin::new(provider, alloc::alloc::Global);
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&events, Option::None),
             credentials,
             policy_(&events),
@@ -2470,26 +2780,23 @@ mod tests_ {
         let challenge_header =
             auth_challenge_to_header_val(&challenge, alloc::alloc::Global).expect("挑战应可编码");
         headers.add(StdHeaderKey::Auth_Challenge, challenge_header);
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
 
-        let first = observe_attempt_async_(
+        let first = observe_test_async_(
             &plugins,
             &template,
             Option::None,
             Status::Unauthorized,
             Option::Some(&headers),
-            &budget,
             0u64,
             true,
             NonCancellableToken::new(),
         );
-        let second = observe_attempt_async_(
+        let second = observe_test_async_(
             &plugins,
             &template,
             Option::None,
             Status::Unauthorized,
             Option::Some(&headers),
-            &budget,
             0u64,
             true,
             NonCancellableToken::new(),
@@ -2523,7 +2830,7 @@ mod tests_ {
         let template = template_(prefix_());
         let mut credentials = credentials_(&events, false, false, false);
         credentials.observed_error_ = Option::Some(AuthChallengeError::MissingToken);
-        let plugins = MptpPlugins::new(
+        let plugins = plugins_(
             cookies_(&events, Option::Some("api.example.com")),
             credentials,
             policy_(&events),
@@ -2536,14 +2843,12 @@ mod tests_ {
         )
         .expect("目标应合法");
         let response_headers = Headers::new_in(alloc::alloc::Global);
-        let budget = MptpAttemptBudget::new_(2u32, 1u32, true, false);
-        let decision = observe_attempt_async_(
+        let decision = observe_test_async_(
             &plugins,
             &template,
             Option::Some(&target),
             Status::Unauthorized,
             Option::Some(&response_headers),
-            &budget,
             0u64,
             false,
             NonCancellableToken::new(),
@@ -2552,6 +2857,271 @@ mod tests_ {
         .expect("观察应成功");
         assert_eq!(decision, AttemptDecision_::Return);
         assert!(!events.borrow().contains(&"credential_acquire"));
+    }
+
+    /// 测试引擎前置阶段按注册顺序运行请求初始化器与中间件，中间件可改头并写 Extensions。
+    /// Test that the engine pre-phase runs request initialisers then middleware in
+    /// registration order, and that middleware can change headers and write extensions.
+    ///
+    /// - 手段：装配 HeaderRule 初始化器与一个记录型中间件，调用引擎前置助手处理模板。
+    /// - 判断：中间件事件出现一次，规则头与中间件头都进入模板头表，Extensions 可读。
+    ///
+    /// - Means: assemble a HeaderRule initialiser and a recording middleware, then run the
+    ///   engine pre-phase helper on a template.
+    /// - Verdict: the middleware event appears once, both headers enter the template map,
+    ///   and the extension is readable.
+    #[tokio::test]
+    async fn pre_phase_runs_initialiser_and_middleware_() {
+        struct RecordA_ {
+            events_: Events_,
+        }
+
+        impl TrMptpClientMiddleware for RecordA_ {
+            fn on_request<A>(
+                &self,
+                request: &mut MptpRequestContext<'_, A>,
+            ) -> Result<MptpMiddlewareAction, MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                record_(&self.events_, "mw");
+                request.extensions_mut().insert(7u32);
+                request.headers_mut().add_header(
+                    HeaderKeyRef::Text("x-mw"),
+                    HeaderValueRef::Text("from-mw"),
+                );
+                Result::Ok(MptpMiddlewareAction::Continue)
+            }
+        }
+
+        let events = events_();
+        let plugins = MptpPlugins::empty()
+            .with_request_initialiser(
+                HeaderRule::host("api.example.com")
+                    .path_prefix("/api")
+                    .header("x-rule", "from-rule"),
+            )
+            .with_middleware(RecordA_ {
+                events_: events.clone(),
+            });
+        let mut template = template_(prefix_());
+        let alloc = alloc::alloc::Global;
+        let mut extensions = MptpRequestExtensions::new_in(alloc);
+        let mut entered = 0usize;
+        let action = run_pre_phase_(
+            &plugins,
+            &mut template,
+            &mut extensions,
+            Option::Some("api.example.com"),
+            &mut entered,
+        )
+        .expect("前置阶段应成功");
+        assert_eq!(action, MptpMiddlewareAction::Continue);
+        assert_eq!(entered, 1usize);
+        assert_eq!(events.borrow().as_slice(), &["mw"]);
+        let headers = template.headers_.as_ref().expect("应保留头表");
+        assert_eq!(
+            headers
+                .try_get_header(HeaderKeyRef::Text("x-rule"))
+                .and_then(HeaderVal::as_text),
+            Option::Some("from-rule")
+        );
+        assert_eq!(
+            headers
+                .try_get_header(HeaderKeyRef::Text("x-mw"))
+                .and_then(HeaderVal::as_text),
+            Option::Some("from-mw")
+        );
+        assert_eq!(extensions.get::<u32>(), Option::Some(&7u32));
+    }
+
+    /// 测试中间件前置失败时引擎为已进入条目逆序调度错误钩子。
+    /// Test that when middleware request phase fails, the engine dispatches error hooks in
+    /// reverse order for entries that entered.
+    ///
+    /// - 手段：组合两个记录型中间件，后者在前置返回错误，再调用引擎错误钩子助手。
+    /// - 判断：事件为 a_pre、b_pre、b_error、a_error，且只向已进入条目派发。
+    ///
+    /// - Means: compose two recording middlewares where the second fails in the request
+    ///   phase, then call the engine error-hook helper.
+    /// - Verdict: events are a_pre, b_pre, b_error, a_error and only entered entries receive
+    ///   hooks.
+    #[test]
+    fn middleware_error_runs_error_hooks_in_reverse_() {
+        struct RecordA_ {
+            events_: Events_,
+        }
+        impl TrMptpClientMiddleware for RecordA_ {
+            fn on_request<A>(
+                &self,
+                _request: &mut MptpRequestContext<'_, A>,
+            ) -> Result<MptpMiddlewareAction, MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                record_(&self.events_, "a_pre");
+                Result::Ok(MptpMiddlewareAction::Continue)
+            }
+
+            fn on_error<A>(
+                &self,
+                _error: &MptpErrorContext<'_, A>,
+            ) -> Result<(), MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                record_(&self.events_, "a_error");
+                Result::Ok(())
+            }
+        }
+        struct FailB_ {
+            events_: Events_,
+        }
+        impl TrMptpClientMiddleware for FailB_ {
+            fn on_request<A>(
+                &self,
+                _request: &mut MptpRequestContext<'_, A>,
+            ) -> Result<MptpMiddlewareAction, MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                record_(&self.events_, "b_pre");
+                Result::Err(MptpClientError::Redirect("boom"))
+            }
+
+            fn on_error<A>(
+                &self,
+                _error: &MptpErrorContext<'_, A>,
+            ) -> Result<(), MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                record_(&self.events_, "b_error");
+                Result::Ok(())
+            }
+        }
+
+        let events = events_();
+        let plugins = MptpPlugins::empty()
+            .with_middleware(RecordA_ {
+                events_: events.clone(),
+            })
+            .with_middleware(FailB_ {
+                events_: events.clone(),
+            });
+        let mut template = template_(prefix_());
+        let alloc = alloc::alloc::Global;
+        let mut extensions = MptpRequestExtensions::new_in(alloc);
+        let mut entered = 0usize;
+        let error = run_pre_phase_(
+            &plugins,
+            &mut template,
+            &mut extensions,
+            Option::None,
+            &mut entered,
+        )
+        .expect_err("前置应失败");
+        assert!(matches!(error, MptpClientError::Redirect("boom")));
+        assert_eq!(entered, 2usize);
+
+        let mut post_done = false;
+        let error = finish_error_for_(
+            &plugins,
+            &extensions,
+            0u32,
+            0u32,
+            entered,
+            &mut post_done,
+            error,
+        );
+        assert!(post_done);
+        assert!(matches!(error, MptpClientError::Redirect("boom")));
+        assert_eq!(
+            events.borrow().as_slice(),
+            &["a_pre", "b_pre", "b_error", "a_error"]
+        );
+    }
+
+    /// 测试取消错误不触发中间件错误钩子，且同一逻辑操作只派发一次。
+    /// Test that cancellation errors do not trigger middleware error hooks and only one
+    /// dispatch happens per logical operation.
+    ///
+    /// - 手段：对同一记录型中间件先传入取消错误，再传普通错误并检查 `post_done`。
+    /// - 判断：取消时无事件且标记已完成；标记完成后普通错误也不再触发钩子。
+    ///
+    /// - Means: pass a cancellation error then a normal error to the same recording
+    ///   middleware and inspect `post_done`.
+    /// - Verdict: cancellation produces no event and sets the flag; after the flag is set a
+    ///   normal error also triggers nothing.
+    #[test]
+    fn error_hooks_skip_cancelled_and_run_once_() {
+        struct RecordError_ {
+            events_: Events_,
+        }
+        impl TrMptpClientMiddleware for RecordError_ {
+            fn on_request<A>(
+                &self,
+                _request: &mut MptpRequestContext<'_, A>,
+            ) -> Result<MptpMiddlewareAction, MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                Result::Ok(MptpMiddlewareAction::Continue)
+            }
+
+            fn on_error<A>(
+                &self,
+                _error: &MptpErrorContext<'_, A>,
+            ) -> Result<(), MptpClientError<A>>
+            where
+                A: AllocatorClone,
+            {
+                record_(&self.events_, "error");
+                Result::Ok(())
+            }
+        }
+        let events = events_();
+        let plugins = MptpPlugins::empty().with_middleware(RecordError_ {
+            events_: events.clone(),
+        });
+        let extensions = MptpRequestExtensions::new_in(alloc::alloc::Global);
+        let mut post_done = false;
+        let mapped = finish_error_for_(
+            &plugins,
+            &extensions,
+            0u32,
+            0u32,
+            1usize,
+            &mut post_done,
+            MptpClientError::Cancelled,
+        );
+        assert!(matches!(mapped, MptpClientError::Cancelled));
+        assert!(post_done);
+        assert!(events.borrow().is_empty());
+
+        let mut post_done = false;
+        let mapped = finish_error_for_(
+            &plugins,
+            &extensions,
+            0u32,
+            0u32,
+            1usize,
+            &mut post_done,
+            MptpClientError::Redirect("first"),
+        );
+        assert!(matches!(mapped, MptpClientError::Redirect("first")));
+        assert_eq!(events.borrow().as_slice(), &["error"]);
+        let mapped = finish_error_for_(
+            &plugins,
+            &extensions,
+            0u32,
+            0u32,
+            1usize,
+            &mut post_done,
+            MptpClientError::Redirect("second"),
+        );
+        assert!(matches!(mapped, MptpClientError::Redirect("second")));
+        assert_eq!(events.borrow().as_slice(), &["error"]);
     }
 
     /// 测试标准客户端类型实现 `TrMptpClient`，无需具体连接即可完成类型级验证。

@@ -35,8 +35,8 @@ use cantok_rs::CancellationSource;
 use denco_macro::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
-    MptpAuthAttemptPolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
-    MptpPlugins, MptpTokenCredentialsPlugin, NoAttemptPolicy, NoCredentials, PluggableMptpClient,
+    AuthChallengePolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
+    MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
     TrMptpClientBumpExt, TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock,
     TrMptpPluginsManager,
 };
@@ -755,7 +755,7 @@ where
 }
 
 /// 仅挂 cookie 插件的客户端插件组合：共享 cookie jar，无凭据、无自动重试。
-type CookieOnlyPlugins = MptpPlugins<MptpCookiePlugin, NoCredentials, NoAttemptPolicy>;
+type CookieOnlyPlugins = MptpPlugins<MptpCookiePlugin>;
 
 /// 仅挂 cookie 插件的标准可插拔客户端。
 type CookieOnlyClient = PluggableMptpClient<TestClientCfg, CookieOnlyPlugins>;
@@ -764,7 +764,7 @@ type CookieOnlyClient = PluggableMptpClient<TestClientCfg, CookieOnlyPlugins>;
 type RawMainPlugins = MptpPlugins<
     MptpCookiePlugin,
     MptpTokenCredentialsPlugin<RawLoginProvider>,
-    MptpAuthAttemptPolicy,
+    AuthChallengePolicy,
 >;
 
 /// 完整新插件标准客户端。
@@ -834,11 +834,13 @@ fn cookie_only_client_(
     jar: Shared<InMemCookiesJar<Global>, CoreAlloc>,
     clock: Shared<dyn TrMptpElapsedClock, CoreAlloc>,
 ) -> CookieOnlyClient {
-    let plugins = MptpPlugins::new(
-        MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
-        NoCredentials,
-        NoAttemptPolicy,
-    );
+    let plugins = MptpPlugins::empty().with_cookies(MptpCookiePlugin::new(
+        jar,
+        clock,
+        Global,
+        Option::Some("test.local"),
+        true,
+    ));
     PluggableMptpClient::new(client, plugins)
 }
 
@@ -853,11 +855,16 @@ fn raw_main_client_(
     let provider = RawLoginProvider {
         client_: login_client,
     };
-    let plugins = MptpPlugins::new(
-        MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
-        MptpTokenCredentialsPlugin::new(provider, Global),
-        MptpAuthAttemptPolicy,
-    );
+    let plugins = MptpPlugins::empty()
+        .with_cookies(MptpCookiePlugin::new(
+            jar,
+            clock,
+            Global,
+            Option::Some("test.local"),
+            true,
+        ))
+        .with_credentials(MptpTokenCredentialsPlugin::new(provider, Global))
+        .with_auth_challenge_policy(AuthChallengePolicy::retry_on_missing_or_invalid());
     PluggableMptpClient::new(client, plugins)
 }
 
@@ -1228,11 +1235,16 @@ async fn raw_pluggable_singleflight_scenario_() {
             started_: started.clone(),
             release_: release.clone(),
         };
-        let plugins = MptpPlugins::new(
-            MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
-            MptpTokenCredentialsPlugin::new(provider, Global),
-            MptpAuthAttemptPolicy,
-        );
+        let plugins = MptpPlugins::empty()
+            .with_cookies(MptpCookiePlugin::new(
+                jar,
+                clock,
+                Global,
+                Option::Some("test.local"),
+                true,
+            ))
+            .with_credentials(MptpTokenCredentialsPlugin::new(provider, Global))
+            .with_auth_challenge_policy(AuthChallengePolicy::retry_on_missing_or_invalid());
         let main_client = PluggableMptpClient::new(client, plugins);
         let body = [0xa1u8, b'x'];
         let first = raw_exchange_status_(
@@ -1281,11 +1293,16 @@ async fn raw_pluggable_cancel_acquire_scenario_() {
             started_: started.clone(),
             release_: release.clone(),
         };
-        let plugins = MptpPlugins::new(
-            MptpCookiePlugin::new(jar, clock, Global, Option::Some("test.local"), true),
-            MptpTokenCredentialsPlugin::new(provider, Global),
-            MptpAuthAttemptPolicy,
-        );
+        let plugins = MptpPlugins::empty()
+            .with_cookies(MptpCookiePlugin::new(
+                jar,
+                clock,
+                Global,
+                Option::Some("test.local"),
+                true,
+            ))
+            .with_credentials(MptpTokenCredentialsPlugin::new(provider, Global))
+            .with_auth_challenge_policy(AuthChallengePolicy::retry_on_missing_or_invalid());
         let main_client = PluggableMptpClient::new(client, plugins);
         let body = [0xa1u8, b'x'];
         let source = CancellationSource::new();

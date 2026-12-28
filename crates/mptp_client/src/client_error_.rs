@@ -55,6 +55,28 @@ pub enum MptpClientError<A: Allocator = Global> {
     /// configuration and the request location.
     InvalidCookieTarget(CookieError),
 
+    /// 请求初始化器返回了客户端错误；错误对象由客户端的 `A` 装箱。
+    ///
+    /// A request initialiser returned a client error; the error object is boxed in the
+    /// client allocator `A`.
+    RequestInitialiser(Box<dyn core::error::Error + 'static, A>),
+
+    /// 通用中间件返回了客户端错误；错误对象由客户端的 `A` 装箱。
+    ///
+    /// A generic middleware returned a client error; the error object is boxed in the
+    /// client allocator `A`.
+    Middleware(Box<dyn core::error::Error + 'static, A>),
+
+    /// 重定向策略以错误终止逻辑操作。
+    ///
+    /// A redirect policy aborted the logical operation with an error.
+    Redirect(&'static str),
+
+    /// 中间件短路合成响应没有可读的回复体或后缀流。
+    ///
+    /// A middleware short-circuit synthetic response has no readable body or suffix stream.
+    ShortCircuit,
+
     /// 调用方取消；不得用陈旧的 401 响应冒充成功。
     ///
     /// The caller cancelled; a stale 401 response must not be returned as success.
@@ -79,6 +101,18 @@ impl<A: Allocator> fmt::Debug for MptpClientError<A> {
                 .debug_tuple("InvalidCookieTarget")
                 .field(error)
                 .finish(),
+            MptpClientError::RequestInitialiser(error) => formatter
+                .debug_tuple("RequestInitialiser")
+                .field(&error.as_ref())
+                .finish(),
+            MptpClientError::Middleware(error) => formatter
+                .debug_tuple("Middleware")
+                .field(&error.as_ref())
+                .finish(),
+            MptpClientError::Redirect(message) => {
+                formatter.debug_tuple("Redirect").field(message).finish()
+            }
+            MptpClientError::ShortCircuit => formatter.write_str("ShortCircuit"),
             MptpClientError::Cancelled => formatter.write_str("Cancelled"),
         }
     }
@@ -97,6 +131,18 @@ impl<A: Allocator> fmt::Display for MptpClientError<A> {
             MptpClientError::InvalidCookieTarget(error) => {
                 write!(formatter, "构造 cookie 目标失败：{error}")
             }
+            MptpClientError::RequestInitialiser(error) => {
+                write!(formatter, "请求初始化器失败：{error}")
+            }
+            MptpClientError::Middleware(error) => {
+                write!(formatter, "客户端中间件失败：{error}")
+            }
+            MptpClientError::Redirect(message) => {
+                write!(formatter, "重定向策略失败：{message}")
+            }
+            MptpClientError::ShortCircuit => {
+                formatter.write_str("中间件短路响应没有可读的回复体或后缀流")
+            }
             MptpClientError::Cancelled => formatter.write_str("MPTP 操作被取消"),
         }
     }
@@ -109,6 +155,10 @@ impl<A: Allocator> core::error::Error for MptpClientError<A> {
             MptpClientError::CookiePlugin(error) => Option::Some(error.as_ref()),
             MptpClientError::CredentialPlugin(error) => Option::Some(error.as_ref()),
             MptpClientError::InvalidCookieTarget(error) => Option::Some(error),
+            MptpClientError::RequestInitialiser(error) => Option::Some(error.as_ref()),
+            MptpClientError::Middleware(error) => Option::Some(error.as_ref()),
+            MptpClientError::Redirect(_) => Option::None,
+            MptpClientError::ShortCircuit => Option::None,
             MptpClientError::Cancelled => Option::None,
         }
     }

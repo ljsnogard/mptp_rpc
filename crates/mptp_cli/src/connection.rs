@@ -25,7 +25,7 @@ use compio::{
     net::{TcpStream, UnixStream},
 };
 use mptp_client::{
-    MptpAuthAttemptPolicy, MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
+    AuthChallengePolicy, MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
 };
 use mptp_smux::{
     DefaultBump,
@@ -355,7 +355,10 @@ where
         login_: state.login_.clone(),
     };
     let credentials = MptpTokenCredentialsPlugin::new(provider, Global);
-    let plugins = MptpPlugins::new(cookie_plugin, credentials, MptpAuthAttemptPolicy);
+    let plugins = MptpPlugins::empty()
+        .with_cookies(cookie_plugin)
+        .with_credentials(credentials)
+        .with_auth_challenge_policy(AuthChallengePolicy::retry_on_missing_or_invalid());
     crate::protocol::send_request_with_plugins(shared, plugins, request, timeout).await
 }
 
