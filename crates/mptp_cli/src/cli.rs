@@ -11,13 +11,14 @@
 use std::{fs, io::Read, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
+use mptp_client::x_deps::mptp_wire::{HeaderKey, HeaderVal};
 use mptp_smux::x_deps::abs_mptp::spec::access_method::AccessMethod;
 
 use crate::{
     connection::{ClientOptions, HeaderRule, LoginOptions},
     error::CliError,
     output::OutputFormat,
-    protocol::{RequestHeader, RequestSpec},
+    protocol::{HeaderKeySpec, HeaderValueSpec, RequestHeader, RequestSpec},
 };
 
 /// MPTP 的七种访问方法。
@@ -244,6 +245,12 @@ pub struct Cli {
     #[arg(long = "header-when", num_args = 2, value_names = ["CONDITION", "KEY: VALUE"])]
     pub header_when: Vec<String>,
 
+    /// 显式跟随 301/302/303 重定向（最多 10 跳）；默认不跟随。
+    ///
+    /// Follow 301/302/303 redirects explicitly (at most 10 hops); no-follow by default.
+    #[arg(long = "follow-redirects")]
+    pub follow_redirects: bool,
+
     /// 打印面向 AI 的使用说明（Markdown）并退出。
     #[arg(long)]
     pub skill: bool,
@@ -338,11 +345,7 @@ impl Cli {
                 return Err(CliError::Usage("--auth-token 不能包含换行符".to_string()));
             }
             let header = RequestHeader::parse(&format!("Authorization: {token}"))?;
-            header_rules.push(HeaderRule {
-                host: None,
-                path_prefix: None,
-                headers: vec![header],
-            });
+            header_rules.push(header_rule_from_(None, None, header));
         }
         let (pairs, rest) = self.header_when.as_chunks::<2usize>();
         if !rest.is_empty() {
@@ -353,11 +356,7 @@ impl Cli {
         for pair in pairs {
             let (host, path_prefix) = parse_header_condition_(&pair[0])?;
             let header = RequestHeader::parse(&pair[1])?;
-            header_rules.push(HeaderRule {
-                host,
-                path_prefix,
-                headers: vec![header],
-            });
+            header_rules.push(header_rule_from_(host, path_prefix, header));
         }
         Ok(ClientOptions {
             cookie: self.cookie.clone(),
@@ -365,6 +364,7 @@ impl Cli {
             cookie_secure: !self.insecure_cookies,
             login,
             header_rules,
+            follow_redirects: self.follow_redirects,
         })
     }
 
@@ -392,6 +392,39 @@ impl Cli {
         };
         request.validate()?;
         Ok(request)
+    }
+}
+
+/// 把 CLI 的条件与请求头映射为 `mptp_client::HeaderRule`。
+///
+/// Map CLI condition and request header into a `mptp_client::HeaderRule`.
+fn header_rule_from_(
+    host: Option<String>,
+    path_prefix: Option<String>,
+    header: RequestHeader,
+) -> HeaderRule {
+    let rule = match host {
+        Some(host) => HeaderRule::host(&host),
+        None => HeaderRule::new(),
+    };
+    let rule = match path_prefix {
+        Some(prefix) => rule.path_prefix(&prefix),
+        None => rule,
+    };
+    let alloc = std::alloc::Global;
+    match (header.key, header.value) {
+        (HeaderKeySpec::Text(key), HeaderValueSpec::Text(value)) => rule.header(&key, &value),
+        (HeaderKeySpec::Num(key), HeaderValueSpec::Text(value)) => {
+            rule.header_entry(HeaderKey::from(key), HeaderVal::from_text(&value, alloc))
+        }
+        (HeaderKeySpec::Text(key), HeaderValueSpec::Num(value)) => rule.header_entry(
+            HeaderKey::from_text(&key, alloc),
+            HeaderVal::from_u16(value),
+        ),
+        (HeaderKeySpec::Num(key), HeaderValueSpec::Num(value)) => rule.header_entry(
+            HeaderKey::from(key),
+            HeaderVal::from_u16(value),
+        ),
     }
 }
 
@@ -522,7 +555,6 @@ mod tests_ {
     ///   include Authorization plus host/path rules with a lower-cased host.
     #[test]
     fn cookie_auth_and_header_rule_options_() {
-        use crate::protocol::HeaderKeySpec;
         let cli = Cli::try_parse_from([
             "mptp_cli",
             "--target",
@@ -546,6 +578,7 @@ mod tests_ {
             "--header-when",
             "host:Example.COM",
             "x-host: 2",
+            "--follow-redirects",
             "call",
             "/items",
         ])
@@ -568,20 +601,25 @@ mod tests_ {
             Some(br#"{"user":"alice"}"#.as_slice())
         );
         assert_eq!(options.header_rules.len(), 3usize);
-        assert_eq!(options.header_rules[0usize].host, None);
-        assert_eq!(options.header_rules[0usize].path_prefix, None);
+        assert_eq!(options.header_rules[0usize].host_condition(), None);
+        assert_eq!(options.header_rules[0usize].path_prefix_condition(), None);
+        let (key, _) = options.header_rules[0usize]
+            .header_entries()
+            .next()
+            .expect("应有 Authorization 头");
         assert_eq!(
-            options.header_rules[0usize].headers[0usize].key,
-            HeaderKeySpec::Num(0xB2)
+            key.as_u16_or_str(),
+            &mptp_smux::U16OrStr::U16(0xB2)
         );
         assert_eq!(
-            options.header_rules[1usize].path_prefix.as_deref(),
+            options.header_rules[1usize].path_prefix_condition(),
             Some("/api")
         );
         assert_eq!(
-            options.header_rules[2usize].host.as_deref(),
+            options.header_rules[2usize].host_condition(),
             Some("example.com")
         );
+        assert!(options.follow_redirects);
     }
 
     /// 测试 `--help` / `--skill` 元信息参数无需目标、方法与位置即可解析。

@@ -25,7 +25,8 @@ use compio::{
     net::{TcpStream, UnixStream},
 };
 use mptp_client::{
-    AuthChallengePolicy, MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
+    AuthChallengePolicy, DEFAULT_REDIRECT_LIMIT, HeaderRules, MptpLoginRequestProvider,
+    MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient, RedirectPolicy,
 };
 use mptp_smux::{
     DefaultBump,
@@ -44,13 +45,14 @@ use smux_core::{
 };
 
 use crate::{
-    auth_::{LoginConfig_, LoginProvider_},
+    auth_::CliLoginExecutor_,
     cli::Method,
-    cookies_::{CliCookiePlugin_, CookieStore_},
+    cookies_::CookieStore_,
     error::CliError,
-    protocol::RequestHeader,
     target::{TargetSpec, format_host_port_},
 };
+
+pub use mptp_client::HeaderRule;
 
 /// 连接级环容量（字节）；与 `rpc_core_v1` 测试夹具保持同一量级。
 const K_RING_CAP_: usize = 64usize * 1024usize;
@@ -123,38 +125,6 @@ pub struct LoginOptions {
     pub body: Option<Vec<u8>>,
 }
 
-/// 一条按目标主机与请求路径匹配的自动请求头规则。
-///
-/// `host` 为 `Some` 时只对匹配该目标主机的连接生效；`path_prefix` 为 `Some` 时只对
-/// 以该前缀开头的请求 location 生效；两者都为 `Some` 时同时满足才生效。匹配到的头会
-/// 在用户显式 `-H` 头之前附加，显式头仍可覆盖同名头。
-#[derive(Clone, Debug)]
-pub struct HeaderRule {
-    /// 目标主机精确匹配（`None` 表示任意主机）。
-    pub host: Option<String>,
-    /// 请求路径前缀匹配（`None` 表示任意路径）。
-    pub path_prefix: Option<String>,
-    /// 匹配时附加的请求头。
-    pub headers: Vec<RequestHeader>,
-}
-
-impl HeaderRule {
-    /// 本规则是否匹配目标主机与请求位置。
-    fn matches_(&self, host: Option<&str>, location: &str) -> bool {
-        if let Some(wanted) = &self.host
-            && !host.is_some_and(|host| host.eq_ignore_ascii_case(wanted.as_str()))
-        {
-            return false;
-        }
-        if let Some(prefix) = &self.path_prefix
-            && !location.starts_with(prefix.as_str())
-        {
-            return false;
-        }
-        true
-    }
-}
-
 /// 连接级客户端选项：Cookie 存储、AuthChallenge 自动登录与按主机/路径自动附加头。
 #[derive(Clone, Debug)]
 pub struct ClientOptions {
@@ -169,8 +139,10 @@ pub struct ClientOptions {
     pub cookie_secure: bool,
     /// 401 认证挑战时触发自动登录的配置；`None` 表示不自动登录。
     pub login: Option<LoginOptions>,
-    /// 按目标主机 / 请求路径自动附加的请求头规则。
+    /// 按目标主机 / 请求路径自动附加的请求头规则（由 `mptp_client` 初始化器执行）。
     pub header_rules: Vec<HeaderRule>,
+    /// 是否跟随 301/302/303 重定向；默认不跟随。
+    pub follow_redirects: bool,
 }
 
 impl Default for ClientOptions {
@@ -181,6 +153,7 @@ impl Default for ClientOptions {
             cookie_secure: true,
             login: None,
             header_rules: Vec::new(),
+            follow_redirects: false,
         }
     }
 }
@@ -195,36 +168,13 @@ struct ConnectionState_ {
     /// 是否把连接视作 secure。
     secure_: bool,
     /// 自动登录配置。
-    login_: Option<Arc<LoginConfig_>>,
+    login_: Option<LoginOptions>,
     /// cookie 保存路径。
     cookie_save_: Option<PathBuf>,
     /// 自动请求头规则。
     header_rules_: Arc<Vec<HeaderRule>>,
-}
-
-impl ConnectionState_ {
-    /// 按目标主机与请求位置选择自动头，排用户显式头之前。
-    fn with_auto_headers_(
-        &self,
-        request: &crate::protocol::RequestSpec,
-    ) -> crate::protocol::RequestSpec {
-        if self.header_rules_.is_empty() {
-            return request.clone();
-        }
-        let mut auto_headers: Vec<RequestHeader> = Vec::new();
-        for rule in self.header_rules_.iter() {
-            if rule.matches_(self.host_.as_deref(), &request.location) {
-                auto_headers.extend(rule.headers.iter().cloned());
-            }
-        }
-        if auto_headers.is_empty() {
-            return request.clone();
-        }
-        auto_headers.extend(request.headers.iter().cloned());
-        let mut effective = request.clone();
-        effective.headers = auto_headers;
-        effective
-    }
+    /// 是否跟随重定向。
+    follow_redirects_: bool,
 }
 
 /// 连接的实际传输。
@@ -268,15 +218,15 @@ impl Connection {
         matches!(self.inner_, ConnectionInner_::Uds(_))
     }
 
-    /// 返回应用自动请求头规则后的请求副本（不发送）。
+    /// 返回请求副本（不发送）。
     ///
-    /// 用于请求报告：把按 host / path 命中的自动头显示出来；Cookie 插件在发送阶段
-    /// 另外挂入的 `Cookie` 头不包含在此副本里。
+    /// 自动请求头、Cookie 与凭据都由 `mptp_client` 在发送阶段注入，本副本只包含调用方
+    /// 显式给出的请求头，用于请求报告。
     pub fn effective_request(
         &self,
         request: &crate::protocol::RequestSpec,
     ) -> crate::protocol::RequestSpec {
-        self.state_.with_auto_headers_(request)
+        request.clone()
     }
 
     /// 在共享连接上发送一次通用请求。
@@ -297,13 +247,12 @@ impl Connection {
         request: &crate::protocol::RequestSpec,
         timeout: Option<std::time::Duration>,
     ) -> Result<crate::protocol::ResponseReport, CliError> {
-        let effective = self.state_.with_auto_headers_(request);
         let result = match &self.inner_ {
             ConnectionInner_::Tcp(shared) => {
                 send_with_plugins_::<ClientConn<TcpStream>>(
                     shared.clone(),
                     &self.state_,
-                    &effective,
+                    request,
                     timeout,
                 )
                 .await
@@ -312,7 +261,7 @@ impl Connection {
                 send_with_plugins_::<ClientConn<UnixStream>>(
                     shared.clone(),
                     &self.state_,
-                    &effective,
+                    request,
                     timeout,
                 )
                 .await
@@ -335,7 +284,7 @@ impl Connection {
     }
 }
 
-/// 用连接状态构造插件并发送一次请求。
+/// 用连接状态装配 `mptp_client` 插件/策略并发送一次请求。
 async fn send_with_plugins_<Conn>(
     shared: Shared<Conn, CoreAlloc>,
     state: &ConnectionState_,
@@ -345,20 +294,49 @@ async fn send_with_plugins_<Conn>(
 where
     Conn: CliConnection,
 {
-    let cookie_plugin =
-        CliCookiePlugin_::new_(state.store_.clone(), state.host_.as_deref(), state.secure_);
-    let provider = LoginProvider_ {
+    let mut header_rules = HeaderRules::new_in(Global);
+    for rule in state.header_rules_.iter() {
+        header_rules = header_rules.push(rule.clone());
+    }
+    let executor = CliLoginExecutor_ {
         shared_: shared.clone(),
         store_: state.store_.clone(),
         host_: state.host_.clone(),
         secure_: state.secure_,
-        login_: state.login_.clone(),
     };
+    let (login_method, login_location, login_body, auth_policy) = match state.login_.as_ref() {
+        Some(login) => (
+            login.method.access_method(),
+            login.location.as_deref(),
+            login.body.as_deref(),
+            AuthChallengePolicy::retry_on_missing_or_invalid(),
+        ),
+        None => (
+            crate::cli::Method::Post.access_method(),
+            Option::None,
+            Option::None,
+            AuthChallengePolicy::none(),
+        ),
+    };
+    let provider = MptpLoginRequestProvider::new(
+        executor,
+        Global,
+        login_method,
+        login_location,
+        login_body,
+    );
     let credentials = MptpTokenCredentialsPlugin::new(provider, Global);
+    let redirect_policy = if state.follow_redirects_ {
+        RedirectPolicy::limited(DEFAULT_REDIRECT_LIMIT)
+    } else {
+        RedirectPolicy::none()
+    };
     let plugins = MptpPlugins::empty()
-        .with_cookies(cookie_plugin)
+        .with_cookies(state.store_.plugin_(state.host_.as_deref(), state.secure_))
+        .with_request_initialiser(header_rules)
         .with_credentials(credentials)
-        .with_auth_challenge_policy(AuthChallengePolicy::retry_on_missing_or_invalid());
+        .with_auth_challenge_policy(auth_policy)
+        .with_redirect_policy(redirect_policy);
     crate::protocol::send_request_with_plugins(shared, plugins, request, timeout).await
 }
 
@@ -435,15 +413,10 @@ pub(crate) async fn connect_target_with_store(
         store_,
         host_,
         secure_: options.cookie_secure,
-        login_: options.login.as_ref().map(|login| {
-            Arc::new(LoginConfig_ {
-                location_: login.location.clone(),
-                method_: login.method,
-                body_: login.body.clone(),
-            })
-        }),
+        login_: options.login.clone(),
         cookie_save_: options.cookie_jar.clone(),
         header_rules_: Arc::new(options.header_rules.clone()),
+        follow_redirects_: options.follow_redirects,
     };
     match target {
         TargetSpec::Tcp { host, port } => {

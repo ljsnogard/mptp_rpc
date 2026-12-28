@@ -25,6 +25,57 @@ use crate::{
     x_deps::{abs_mptp, abs_str, mptp_wire},
 };
 
+/// 标准头名字与数值码的映射表。
+const K_STD_HEADERS_: &[(&str, u16)] = &[
+    ("Reserved", 0xA0u16),
+    ("Body_Size", 0xA1u16),
+    ("Body_Type", 0xA2u16),
+    ("Data_Type_Id", 0xA3u16),
+    ("Created_At", 0xA4u16),
+    ("Body_Transfer", 0xA5u16),
+    ("User_Agent", 0xB0u16),
+    ("Accept", 0xB1u16),
+    ("Authorization", 0xB2u16),
+    ("Cookie", 0xB3u16),
+    ("Forwarded", 0xB4u16),
+    ("Server", 0xD0u16),
+    ("Location", 0xD1u16),
+    ("Last_Modified", 0xD2u16),
+    ("Set_Cookie", 0xD3u16),
+    ("ETag", 0xD4u16),
+    ("Cache_Ctrl", 0xD5u16),
+    ("Expires", 0xD6u16),
+    ("Auth_Challenge", 0xD7u16),
+];
+
+/// 名字字节的规范化：`-` 视作 `_`，其余转小写。
+fn normalized_name_byte_(byte: u8) -> u8 {
+    match byte {
+        b'-' => b'_',
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+/// 两个头名字在规范化后是否相等。
+fn header_name_eq_(left: &str, right: &str) -> bool {
+    let mut left = left.bytes().map(normalized_name_byte_);
+    let mut right = right.bytes().map(normalized_name_byte_);
+    loop {
+        match (left.next(), right.next()) {
+            (Option::Some(a), Option::Some(b)) if a == b => {}
+            (Option::None, Option::None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// 按名字查标准头数值码。
+fn standard_header_code_(name: &str) -> Option<u16> {
+    K_STD_HEADERS_
+        .iter()
+        .find_map(|(candidate, code)| header_name_eq_(candidate, name).then_some(*code))
+}
+
 /// 请求初始化器契约。
 ///
 /// 初始化器按注册顺序执行，只修改请求上下文；它不能发送请求或读取响应。错误通过
@@ -176,7 +227,7 @@ where
 ///     .header("Authorization", "admin-token");
 /// let _ = rule;
 /// ```
-#[allow(dead_code)]
+#[derive(Clone, Debug)]
 pub struct HeaderRule<A = Global>
 where
     A: AllocatorClone + 'static,
@@ -255,12 +306,28 @@ where
         self
     }
 
-    /// 追加一个文本请求头。
+    /// 追加一个已构造的头键/头值。
     ///
-    /// Add a textual request header.
+    /// Add an already-built header key/value pair.
+    pub fn header_entry(mut self, key: HeaderKey<A>, value: HeaderVal<A>) -> Self {
+        self.headers_.push((key, value));
+        self
+    }
+
+    /// 追加一个按名字给出的文本请求头。
+    ///
+    /// 标准头名字（忽略大小写与 `-`/`_` 差异，例如 `Authorization`、`Body_Size`）会映射
+    /// 到协议数值键；其余名字按文本键保存。
+    ///
+    /// Add a textual request header given by name. Standard header names (case-insensitive
+    /// and treating `-`/`_` alike, such as `Authorization` or `Body_Size`) map to protocol
+    /// numeric keys; other names stay textual.
     pub fn header(mut self, name: &str, value: &str) -> Self {
         let alloc = self.alloc_.clone();
-        let key = HeaderKey::from_text(name, alloc.clone());
+        let key = match standard_header_code_(name) {
+            Option::Some(code) => HeaderKey::from(code),
+            Option::None => HeaderKey::from_text(name, alloc.clone()),
+        };
         let value = HeaderVal::from_text(value, alloc);
         self.headers_.push((key, value));
         self
@@ -273,6 +340,29 @@ where
         self.headers_
             .push((HeaderKey::from_num(key), HeaderVal::from_u16(value)));
         self
+    }
+
+    /// 规则配置的目标主机条件；`None` 表示任意主机。
+    ///
+    /// The configured target host condition, or `None` for any host.
+    pub fn host_condition(&self) -> Option<&str> {
+        self.host_.as_deref()
+    }
+
+    /// 规则配置的请求位置前缀条件；`None` 表示任意路径。
+    ///
+    /// The configured request-location prefix condition, or `None` for any path.
+    pub fn path_prefix_condition(&self) -> Option<&str> {
+        self.path_prefix_.as_deref()
+    }
+
+    /// 规则携带的请求头条目。
+    ///
+    /// The request header entries carried by this rule.
+    pub fn header_entries(
+        &self,
+    ) -> impl Iterator<Item = (&HeaderKey<A>, &HeaderVal<A>)> + '_ {
+        self.headers_.iter().map(|(key, value)| (key, value))
     }
 
     /// 本规则是否匹配给定目标主机与请求位置。
@@ -318,6 +408,112 @@ where
             request
                 .headers_mut()
                 .add_header(key_ref, header_value_ref_(value));
+        }
+        Result::Ok(())
+    }
+}
+
+/// 多条按目标 host/path 匹配规则组成的请求初始化器集合。
+///
+/// 规则按加入顺序依次应用；每条规则只填充请求尚未显式设置的相同头键。
+///
+/// A collection of host/path header rules acting as one request initialiser. Rules apply in
+/// insertion order and each only fills header keys the request does not already carry.
+///
+/// # Examples
+///
+/// ```
+/// use mptp_client::plugins::{HeaderRule, HeaderRules};
+///
+/// let rules = HeaderRules::new()
+///     .push(HeaderRule::host("api.example.com").header("x-client", "worker-7"))
+///     .push(HeaderRule::new().path_prefix("/admin").header("x-admin", "1"));
+/// assert_eq!(rules.len(), 2usize);
+/// ```
+pub struct HeaderRules<A = Global>
+where
+    A: AllocatorClone + 'static,
+{
+    /// 规则列表与其 allocator。
+    rules_: Vec<HeaderRule<A>, A>,
+
+    /// 集合自身的 allocator（保留给后续扩展）。
+    alloc_: A,
+}
+
+impl HeaderRules<Global> {
+    /// 构造空规则集合。
+    ///
+    /// Build an empty rule collection.
+    pub fn new() -> Self {
+        Self::new_in(Global)
+    }
+}
+
+impl Default for HeaderRules<Global> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<A> HeaderRules<A>
+where
+    A: AllocatorClone + 'static,
+{
+    /// 用给定 allocator 构造空规则集合。
+    ///
+    /// Build an empty rule collection with the given allocator.
+    pub fn new_in(alloc: A) -> Self {
+        let rules_ = Vec::new_in(alloc.clone());
+        HeaderRules {
+            rules_,
+            alloc_: alloc,
+        }
+    }
+
+    /// 追加一条规则。
+    ///
+    /// Append one rule.
+    pub fn push(mut self, rule: HeaderRule<A>) -> Self {
+        self.rules_.push(rule);
+        self
+    }
+
+    /// 规则数量。
+    ///
+    /// The number of rules.
+    pub fn len(&self) -> usize {
+        self.rules_.len()
+    }
+
+    /// 是否没有规则。
+    ///
+    /// Whether there are no rules.
+    pub fn is_empty(&self) -> bool {
+        self.rules_.is_empty()
+    }
+
+    /// 集合的 allocator 句柄副本。
+    ///
+    /// A copy of the collection's allocator handle.
+    pub fn alloc(&self) -> A {
+        self.alloc_.clone()
+    }
+}
+
+impl<A> TrMptpRequestInitialiser for HeaderRules<A>
+where
+    A: AllocatorClone + 'static,
+{
+    fn init_request<B>(
+        &self,
+        request: &mut MptpRequestContext<'_, B>,
+    ) -> Result<(), MptpClientError<B>>
+    where
+        B: AllocatorClone,
+    {
+        for rule in self.rules_.iter() {
+            rule.init_request(request)?;
         }
         Result::Ok(())
     }
@@ -424,6 +620,54 @@ mod tests_ {
             rule.init_request(&mut ctx).expect("初始化应成功");
         }
         assert!(headers.as_ref().expect("应保留头表").is_empty());
+    }
+
+    /// 测试规则的名字头解析为标准数值键，并可通过 HeaderRules 集合组合应用。
+    /// Test that rule header names resolve to standard numeric keys and compose through
+    /// HeaderRules.
+    ///
+    /// - 手段：用 `HeaderRule::header("Authorization", ...)` 与 `HeaderRules` 组合处理无头请求。
+    /// - 判断：请求头表中出现标准 `Authorization` 数值头的文本值。
+    ///
+    /// - Means: apply `HeaderRule::header("Authorization", ...)` and a composed
+    ///   `HeaderRules` collection to a header-less request.
+    /// - Verdict: the request header map contains the standard numeric `Authorization`
+    ///   header with the text value.
+    #[test]
+    fn header_rule_standard_names_and_collection_() {
+        let rules = HeaderRules::new()
+            .push(HeaderRule::new().header("Authorization", "admin-token"))
+            .push(HeaderRule::new().header("x-custom", "text"));
+        let alloc = Global;
+        let mut headers = Option::None;
+        let mut extensions = MptpRequestExtensions::new_in(alloc);
+        let mut entered = 0usize;
+        {
+            let mut ctx = MptpRequestContext::new_(
+                AccessMethod::View,
+                "/",
+                Option::None,
+                &mut headers,
+                RequestReplayability::NonReplayable,
+                &alloc,
+                &mut extensions,
+                &mut entered,
+            );
+            rules.init_request(&mut ctx).expect("初始化应成功");
+        }
+        let headers = headers.expect("应创建头表");
+        assert_eq!(
+            headers
+                .try_get_std_header(StdHeaderKey::Authorization)
+                .and_then(WireHeaderVal::as_text),
+            Option::Some("admin-token")
+        );
+        assert_eq!(
+            headers
+                .try_get_header(HeaderKeyRef::Text("x-custom"))
+                .and_then(WireHeaderVal::as_text),
+            Option::Some("text")
+        );
     }
 
     /// 测试默认初始化器不产生任何修改。

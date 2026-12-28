@@ -54,11 +54,12 @@ use compio::net::{TcpListener, TcpStream};
 use mptp_cli::{
     cli::Method,
     connection::{
-        ClientOptions, Connection, HeaderRule, LoginOptions, connect_target, connect_target_with,
+        ClientOptions, Connection, LoginOptions, connect_target, connect_target_with,
     },
     protocol::{HeaderReport, RequestHeader, RequestSpec, ResponseReport},
     target::TargetSpec,
 };
+use mptp_client::HeaderRule;
 use mptp_serving::{
     App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
     AuthMiddleware, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn,
@@ -1305,9 +1306,9 @@ async fn cookie_auto_attach_and_authorization_precedence_() {
 /// 测试 401 认证挑战按 login_location 自动登录并重试可重放请求。
 /// Test automatic login on a 401 challenge using login_location and retry.
 ///
-/// - 验证能力：`MptpTokenCredentialsPlugin` + `MptpAuthAttemptPolicy` 观察
-///   `Auth_Challenge`，以共享连接/jar 向挑战给出的 `login_location` 发登录请求，登录
-///   `Set-Cookie` 进入 jar，随后重试原 `View` 请求并成功。
+/// - 验证能力：`MptpTokenCredentialsPlugin` + `MptpLoginRequestProvider` +
+///   `AuthChallengePolicy` 观察 `Auth_Challenge`，以共享连接/jar 向挑战给出的
+///   `login_location` 发登录请求，登录 `Set-Cookie` 进入 jar，随后重试原 `View` 请求并成功。
 /// - 手段：用 `connect_target_with` 配置 `LoginOptions`（location 留空、方法 post、无
 ///   请求体），直接向只接受 `Call|View` 的 `/protected` 发 `View`，不带任何凭据头。
 /// - 判断：最终 200 且体为 `subject=carol;scopes=read`；登录处理器与受保护处理器各
@@ -1407,13 +1408,10 @@ async fn cookie_file_persistence_and_path_scope_() {
 #[compio::test]
 async fn auto_header_rules_match_host_and_path_() {
     let host = start_host_().await;
-    let auth_header = |text: &str| RequestHeader::parse(text).expect("测试请求头应合法");
     let options = ClientOptions {
-        header_rules: vec![HeaderRule {
-            host: Some("127.0.0.1".to_string()),
-            path_prefix: Some("/protected".to_string()),
-            headers: vec![auth_header("Authorization: token-read")],
-        }],
+        header_rules: vec![HeaderRule::host("127.0.0.1")
+            .path_prefix("/protected")
+            .header("Authorization", "token-read")],
         ..ClientOptions::default()
     };
     let connection = connect_target_with(&host.target_, &options)
@@ -1428,11 +1426,9 @@ async fn auto_header_rules_match_host_and_path_() {
     assert_eq!(admin.status, 401u16);
 
     let wrong_host = ClientOptions {
-        header_rules: vec![HeaderRule {
-            host: Some("example.invalid".to_string()),
-            path_prefix: Some("/protected".to_string()),
-            headers: vec![auth_header("Authorization: token-read")],
-        }],
+        header_rules: vec![HeaderRule::host("example.invalid")
+            .path_prefix("/protected")
+            .header("Authorization", "token-read")],
         ..ClientOptions::default()
     };
     let wrong = connect_target_with(&host.target_, &wrong_host)

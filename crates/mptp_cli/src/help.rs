@@ -47,6 +47,7 @@ Options:
         --header-when <CONDITION> <KEY: VALUE>
                                 Add a header when target host/path matches (repeatable)
                                   CONDITION: *, host:<host>, path:<prefix>
+        --follow-redirects      Follow 301/302/303 redirects (at most 10 hops)
         --skill                 Print AI-oriented usage text and exit
     -h, --help                  Print this help and exit
     -V, --version               Print version and exit
@@ -112,6 +113,8 @@ mptp_cli --target <URI> [options] <method> <location>
 - `--header-when <CONDITION> <KEY: VALUE>`（可重复）：按目标 host 或请求 path 前缀
   自动附加任意请求头；`CONDITION` 为 `*`、`host:<host>`、`path:<prefix>` 或
   `/prefix`。显式 `-H` 同名头优先。
+- `--follow-redirects`：显式启用 301/302/303 跟随（最多 10 跳）；301/302 保持原方法，
+  303 改为无体 `View`；缺省不跟随，3xx 原样返回。
 
 ## 请求头
 

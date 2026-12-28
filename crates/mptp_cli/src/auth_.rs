@@ -1,53 +1,35 @@
-//! `AuthChallenge` 自动登录 provider。
+//! CLI 登录请求执行器：把共享连接上的登录请求执行适配给 `mptp_client` 的通用 provider。
 //!
-//! 当可重放请求收到 `401 Unauthorized` 且带 `Auth_Challenge`（`MissingToken` /
-//! `InvalidToken`）时，`mptp_client` 的凭据插件会调用本模块的登录 provider：它以同一条
-//! 共享连接和同一个 cookie jar 发出登录请求（位置来自 `--login` 或挑战里的
-//! `login_location`），登录响应中的 `Set-Cookie` 由 cookie 插件自动写入 jar；客户端随后
-//! 重试原请求，`Cookie` 头按目标 host / 请求 path 自动附加。
+//! 登录位置/方法/请求体配置与登录策略都在 `mptp_client`；本模块只实现
+//! [`TrMptpLoginExecutor`]，用共享连接与共享 Cookie 存储发出一次登录请求，并把非 2xx
+//! 或传输失败映射成插件错误。这里不包含重试、策略或 Cookie 作用域逻辑。
 //!
-//! # `auth_`: auth-challenge login provider
+//! # `auth_`: CLI login-request executor adapter
 //!
-//! When a replayable request receives a 401 with a `MissingToken`/`InvalidToken`
-//! challenge, the credential plugin asks this provider to log in on the same shared
-//! connection and cookie jar. The login response's `Set-Cookie` is applied by the cookie
-//! plugin and the original request is retried automatically.
+//! Login location/method/body configuration and login policy live in `mptp_client`. This
+//! module only implements [`TrMptpLoginExecutor`]: it sends one login request over the
+//! shared connection and cookie store and maps non-2xx/transport failures to plugin errors.
+//! It contains no retry, policy or cookie-scope logic.
 
-use std::{alloc::Global, sync::Arc};
+use std::alloc::Global;
 
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
-    MptpPluginError, MptpPlugins, PluggableMptpClient,
-    TrMptpClientBumpExt, TrMptpCredentialProvider,
+    MptpLoginRequest, MptpPluginError, MptpPlugins, PluggableMptpClient, TrMptpClientBumpExt,
+    TrMptpLoginExecutor,
     x_deps::{
         abs_cancel::{self, TrCancellationToken, TrMayCancel},
         abs_mm::CoreAlloc,
-        abs_mptp::auth::TrAuthChallenge,
         abs_str,
         mm_ptr::Shared,
     },
 };
 use mptp_smux::{DefaultBump, client::MptpClient};
 
-use crate::{
-    cli::Method,
-    connection::CliConnection,
-    cookies_::{CliCookiePlugin_, CookieStore_},
-};
+use crate::{connection::CliConnection, cookies_::CookieStore_};
 
-/// 登录请求配置。
-#[derive(Clone, Debug)]
-pub(crate) struct LoginConfig_ {
-    /// 登录资源位置；`None` 时使用挑战中的 `login_location`。
-    pub(crate) location_: Option<String>,
-    /// 登录请求方法。
-    pub(crate) method_: Method,
-    /// 登录请求体。
-    pub(crate) body_: Option<Vec<u8>>,
-}
-
-/// `mptp_client` 凭据插件的登录 provider。
-pub(crate) struct LoginProvider_<Conn: CliConnection> {
+/// `mptp_client` 登录请求执行器的 CLI 实现。
+pub(crate) struct CliLoginExecutor_<Conn: CliConnection> {
     /// 与主请求共享的连接。
     pub(crate) shared_: Shared<Conn, CoreAlloc>,
     /// 与主请求共享的 cookie 存储。
@@ -56,64 +38,51 @@ pub(crate) struct LoginProvider_<Conn: CliConnection> {
     pub(crate) host_: Option<String>,
     /// 是否把连接视作 secure。
     pub(crate) secure_: bool,
-    /// 登录配置；`None` 表示未启用自动登录。
-    pub(crate) login_: Option<Arc<LoginConfig_>>,
 }
 
-impl<Conn> TrMptpCredentialProvider for LoginProvider_<Conn>
+impl<Conn> TrMptpLoginExecutor for CliLoginExecutor_<Conn>
 where
     Conn: CliConnection,
 {
     type Error = MptpPluginError<Global>;
 
-    fn login_async<'f, C>(
+    fn execute_login_async<'f, 'r>(
         &'f self,
-        challenge: &'f C,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), Self::Error>> + 'f
-    where
-        C: TrAuthChallenge + ?Sized,
-    {
-        LoginAsync::new(self, challenge)
+        request: &'f MptpLoginRequest<'r>,
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), Self::Error>> + 'f {
+        LoginExecuteAsync::new(self, request)
     }
 }
 
 /// 把任意可显示错误包装为插件失败文本。
 fn failed_<E: core::fmt::Display>(error: E) -> MptpPluginError<Global> {
-    MptpPluginError::Failed(abs_str::String::from_str_in(&error.to_string(), Global))
+    MptpPluginError::Failed(abs_str::String::from_str_in(
+        &error.to_string(),
+        Global,
+    ))
 }
 
-/// 登录 provider 的 step 函数。
+/// 登录请求执行器的 step 函数。
 #[allow(clippy::needless_lifetimes)]
-#[gen_may_cancel_future(Login, pub(crate), new(pub(crate)))]
-async fn login_async_<'f, Conn, C, K>(
-    provider: &'f LoginProvider_<Conn>,
-    challenge: &'f C,
+#[gen_may_cancel_future(LoginExecute, pub(crate), new(pub(crate)))]
+async fn login_execute_async_<'f, 'r, Conn, K>(
+    executor: &'f CliLoginExecutor_<Conn>,
+    request: &'f MptpLoginRequest<'r>,
     cancel: K,
 ) -> Result<(), MptpPluginError<Global>>
 where
     Conn: CliConnection,
-    C: TrAuthChallenge + ?Sized,
     K: TrCancellationToken,
 {
-    let Some(login) = provider.login_.as_ref() else {
-        return Result::Err(MptpPluginError::Unavailable);
-    };
-    let Some(location) = login
-        .location_
-        .as_deref()
-        .or_else(|| challenge.login_location())
-    else {
-        return Result::Err(MptpPluginError::Unavailable);
-    };
-    let plugins = MptpPlugins::empty().with_cookies(CliCookiePlugin_::new_(
-        provider.store_.clone(),
-        provider.host_.as_deref(),
-        provider.secure_,
-    ));
-    let low = MptpClient::<rpc_core_v1::ClientConfig<Conn>>::new(provider.shared_.clone());
+    let plugins = MptpPlugins::empty().with_cookies(
+        executor
+            .store_
+            .plugin_(executor.host_.as_deref(), executor.secure_),
+    );
+    let low = MptpClient::<rpc_core_v1::ClientConfig<Conn>>::new(executor.shared_.clone());
     let client: PluggableMptpClient<_, _, DefaultBump> = PluggableMptpClient::new(low, plugins);
-    let builder = client.request(login.method_.access_method(), location);
-    let sent = if let Some(body) = login.body_.as_deref() {
+    let builder = client.request(request.method(), request.location());
+    let sent = if let Some(body) = request.body() {
         builder
             .body_bytes(body)
             .send_async()
@@ -136,6 +105,6 @@ where
     if (200u16..300u16).contains(&status) {
         Result::Ok(())
     } else {
-        Result::Err(failed_(format!("登录返回状态 {}", status)))
+        Result::Err(failed_(format!("登录返回状态 {status}")))
     }
 }

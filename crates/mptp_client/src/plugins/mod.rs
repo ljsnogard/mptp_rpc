@@ -32,7 +32,8 @@ pub use credentials_::{
 };
 pub use error_::MptpPluginError;
 pub use initialiser_::{
-    HeaderRule, NoRequestInitialiser, RequestInitialiserChain, TrMptpRequestInitialiser,
+    HeaderRule, HeaderRules, NoRequestInitialiser, RequestInitialiserChain,
+    TrMptpRequestInitialiser,
 };
 pub use login_request_::{
     MptpLoginRequest, MptpLoginRequestProvider, TrMptpLoginExecutor,

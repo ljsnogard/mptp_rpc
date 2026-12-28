@@ -35,6 +35,7 @@ extern crate std;
 mod capture_;
 mod client_error_;
 mod clock_;
+pub mod cookies;
 pub mod middleware;
 mod pluggable_;
 pub mod plugins;
@@ -50,7 +51,7 @@ pub use middleware::{
 pub use pluggable_::{PluggableMptpClient, PluggableRoundtrip};
 pub use plugins::{
     AuthChallengeAction, AuthChallengeContext, AuthChallengePolicy, CustomRedirectPolicy,
-    DEFAULT_REDIRECT_LIMIT, HeaderRule, MptpCookiePlugin, MptpCookieTargetSpec,
+    DEFAULT_REDIRECT_LIMIT, HeaderRule, HeaderRules, MptpCookiePlugin, MptpCookieTargetSpec,
     MptpLoginRequest, MptpLoginRequestProvider, MptpPluginError, MptpPlugins, MptpRequestMeta,
     MptpTokenCredentialsPlugin, NoCookies, NoCredentials, NoRequestInitialiser, RedirectAction,
     RedirectContext, RedirectPolicy, RequestInitialiserChain, TrMptpAuthChallengePolicy,

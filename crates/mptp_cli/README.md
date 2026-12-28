@@ -5,8 +5,8 @@
 **compio**，目标地址支持 TCP、UDS 与 SOCKS5。
 
 当前是**雏形**：覆盖通用请求/回复、三种目标地址、JSON/文本/raw 输出、ratatui 交互
-界面，以及 Cookie jar、AuthChallenge 自动登录重试与按 host/path 自动附加请求头；尚未
-实现 MPTP suffix 流、失败重连、多请求并发与 TUI 自动化测试。
+界面，以及 Cookie jar、AuthChallenge 自动登录重试、按 host/path 自动附加请求头与显式
+3xx 跟随；尚未实现 MPTP suffix 流、失败重连、多请求并发与 TUI 自动化测试。
 
 ## 复用的已有实现
 
@@ -18,9 +18,12 @@
 - 客户端配置、共享连接分配策略、ring 准备工厂与缺省服务垛口直接复用
   `rpc_core_v1::{ClientConfig, ClientPrepFactory}`，CLI 只写连接装配与命令层；
 - 头与前缀类型来自 `mptp_wire` / `mptp_smux`；
-- Cookie 存储与自动附加使用 `mptp_wire` 的 `InMemCookiesJar` 与 `mptp_client` 的
-  `MptpCookiePlugin`；401 `Auth_Challenge` 自动登录使用 `MptpTokenCredentialsPlugin` +
-  `MptpAuthAttemptPolicy`；
+- 协议策略全部由 `mptp_client` 提供：Cookie 作用域/记录/行文本持久化核心
+  （`mptp_client::cookies`）、`MptpCookiePlugin`/`MptpCookieRecordPlugin`、
+  `MptpTokenCredentialsPlugin` + `MptpLoginRequestProvider` +
+  `AuthChallengePolicy::retry_on_missing_or_invalid()`、`HeaderRule`/`HeaderRules` 请求
+  初始化器与 `RedirectPolicy`；`mptp_cli` 只把参数映射成这些配置，并实现共享连接上的
+  `TrMptpLoginExecutor`、标准库文件/锁/墙钟适配与输出/TUI；
 - 示例服务器的路由与 handler 装配复用 `mptp_serving` 的
   `RadixRouter` / `Endpoint` / `MptpServlet` 与 `rpc_core_v1::ServingConfig`；
 - JSON 输出序列化使用 denco 家族（`denco_macro` 派生 + `json_denco` 编码 +
@@ -114,21 +117,28 @@ mptp_cli --target tcp://127.0.0.1:9000 \
   --header-when 'path:/admin' 'Authorization: admin-token' call /admin
 mptp_cli --target tcp://127.0.0.1:9000 \
   --header-when 'host:example.com' 'x-tenant: acme' call /echo
+
+# 显式跟随 301/302/303（最多 10 跳）；不传时 3xx 原样返回
+mptp_cli --target tcp://127.0.0.1:9000 --follow-redirects view /rooms/old
 ```
 
 - `-b, --cookie <PATH>`：启动时加载 cookie 文件（由 `--cookie-jar` 写出）。
 - `-c, --cookie-jar <PATH>`：每次请求结束后保存存活 cookie。
 - Cookie 按目标 host、host-only / Domain、请求 path、Secure 与过期时间匹配；响应
-  （包括登录、401/403 与成功响应）里的 `Set-Cookie` 自动写回 jar。
+  （包括登录、401/403 与成功响应）里的 `Set-Cookie` 自动写回 jar。作用域、记录与文件行
+  文本格式均由 `mptp_client::cookies` 核心实现；CLI 只负责文件读写、墙钟与标准库锁适配。
 - 缺省把连接视作 Secure（`--insecure-cookies` 设为非 Secure）：MPTP 当前没有 TLS，
   这是为了让 `AuthToken` 等 Secure cookie 能在受信任测试环境工作；设为非 Secure 时
   Secure cookie 不会被存储或发送。
 - `--login <LOCATION>`：自动登录资源位置；省略时使用 `Auth_Challenge` 里的
   `login_location`。`--login-method` 缺省 `post`，`--login-data` /
   `--login-data-file` 提供登录请求体。
-- 自动登录与重试遵循 `mptp_client` 的尝试策略：仅对可重放且非流式的 `head` / `view`
+- 自动登录与重试遵循 `mptp_client` 的认证挑战策略：仅对可重放且非流式的 `head` / `view`
   请求在 401 `MissingToken` / `InvalidToken` 挑战后自动登录并重试一次；`403` 或
   `Call` / `Post` 等非重放请求只返回当前回复。
+- `--follow-redirects`：显式启用重定向策略（`RedirectPolicy::limited(10)`）；301/302
+  保持原方法并在可重放门控下重放请求体，303 改为无体 `View`；`Location` 非法/缺失、
+  循环或超过上限时不自动跟随，超过 `limited` 上限返回策略错误。
 - `--auth-token <TOKEN>`：自动附带 `Authorization: <TOKEN>` 头。
 - `--header-when <CONDITION> <KEY: VALUE>`：可重复的自动请求头规则；`CONDITION` 可为
   `*`、`host:<host>`、`path:<prefix>` 或直接 `/prefix`。匹配到的头排在用户显式 `-H`
