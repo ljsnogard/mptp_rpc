@@ -11,11 +11,14 @@
 use std::{fs, io::Read, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
-use mptp_client::x_deps::mptp_wire::{HeaderKey, HeaderVal};
+use mptp_client::{
+    HeaderRule,
+    x_deps::mptp_wire::{HeaderKey, HeaderVal},
+};
 use mptp_smux::x_deps::abs_mptp::spec::access_method::AccessMethod;
 
 use crate::{
-    connection::{ClientOptions, HeaderRule, LoginOptions},
+    connection::{ClientOptions, LoginOptions},
     error::CliError,
     output::OutputFormat,
     protocol::{HeaderKeySpec, HeaderValueSpec, RequestHeader, RequestSpec},

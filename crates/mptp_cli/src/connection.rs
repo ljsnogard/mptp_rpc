@@ -25,8 +25,9 @@ use compio::{
     net::{TcpStream, UnixStream},
 };
 use mptp_client::{
-    AuthChallengePolicy, DEFAULT_REDIRECT_LIMIT, HeaderRules, MptpLoginRequestProvider,
-    MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient, RedirectPolicy,
+    AuthChallengePolicy, DEFAULT_REDIRECT_LIMIT, HeaderRule, HeaderRules,
+    MptpLoginRequestProvider, MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
+    RedirectPolicy,
 };
 use mptp_smux::{
     DefaultBump,
@@ -51,8 +52,6 @@ use crate::{
     error::CliError,
     target::{TargetSpec, format_host_port_},
 };
-
-pub use mptp_client::HeaderRule;
 
 /// 连接级环容量（字节）；与 `rpc_core_v1` 测试夹具保持同一量级。
 const K_RING_CAP_: usize = 64usize * 1024usize;
