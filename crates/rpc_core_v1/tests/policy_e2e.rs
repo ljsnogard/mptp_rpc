@@ -36,7 +36,7 @@ use denco_macro::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
     AuthChallengePolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
-    MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
+    MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient, RedirectPolicy,
     TrMptpClientBumpExt, TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock,
     TrMptpPluginsManager,
 };
@@ -51,8 +51,8 @@ use mptp_serving::{
     },
 };
 use mptp_smux::{
-    K_DEFAULT_SERVING_DOCK, ServeError, client::MptpClient, serving::MptpServlet,
-    x_deps::abs_smux::conn::TrConnection,
+    DefaultBump as ClientBump_, K_DEFAULT_SERVING_DOCK, ServeError, client::MptpClient,
+    serving::MptpServlet, x_deps::abs_smux::conn::TrConnection,
 };
 use mptp_wire::{
     Headers, RequestPrefix,
@@ -77,7 +77,7 @@ use rpc_core_v1::{
             client::{TrMptpClient, TrRoundtripSession},
             cookies::Expiration,
             messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix},
-            spec::{Status, StdHeaderKey, access_method::AccessMethod},
+            spec::{Status, StdHeaderKey, TrHeaders, access_method::AccessMethod},
         },
         mm_ptr::Shared,
     },
@@ -149,6 +149,9 @@ struct TestState {
     /// `/challenge-body` handler 命中次数。
     challenge_hits_: AtomicUsize,
 
+    /// 重定向目标 handler 观察到的请求方法与该请求是否携带 Cookie 头。
+    redirect_seen_: Mutex<Vec<(AccessMethod, bool)>>,
+
     /// 最近一次验证器看到的 token。
     last_token_: Mutex<Vec<u8>>,
 
@@ -183,6 +186,7 @@ impl TestState {
                 protected_hits_: AtomicUsize::new(0usize),
                 login_hits_: AtomicUsize::new(0usize),
                 challenge_hits_: AtomicUsize::new(0usize),
+                redirect_seen_: Mutex::new(Vec::new()),
                 last_token_: Mutex::new(Vec::new()),
                 last_source_: Mutex::new(Option::None),
                 last_location_: Mutex::new(String::new()),
@@ -541,6 +545,103 @@ impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
     }
 }
 
+/// 返回固定 3xx 状态与 `Location` 的无体 handler。
+struct RedirectResponseHandler_ {
+    /// 回复状态。
+    status_: Status,
+
+    /// 回复 `Location` 文本。
+    location_: &'static str,
+}
+
+impl TrEndpointHandler<TestServerCfg> for RedirectResponseHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        let status_ = self.status_;
+        let location_ = self.location_;
+        async move {
+            let mut builder = ctx.session_mut().response(status_);
+            builder.header_text(StdHeaderKey::Location, location_);
+            builder.no_body_async().await?;
+            Result::Ok(())
+        }
+    }
+}
+
+/// 重定向目标 handler：记录请求方法与是否携带 `Cookie`，回 200 无体。
+struct RedirectTargetHandler_;
+
+impl TrEndpointHandler<TestServerCfg> for RedirectTargetHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let method = ctx.method();
+            let cookie_present = ctx
+                .headers()
+                .try_get_std_header(StdHeaderKey::Cookie)
+                .is_some();
+            state
+                .redirect_seen_
+                .lock()
+                .expect("测试锁未中毒")
+                .push((method, cookie_present));
+            ctx.session_mut()
+                .response(Status::Ok)
+                .no_body_async()
+                .await?;
+            Result::Ok(())
+        }
+    }
+}
+
+/// 设置 `/redir-target` 作用域 Cookie 并返回 302 的 handler。
+struct RedirectCookieHandler_;
+
+impl TrEndpointHandler<TestServerCfg> for RedirectCookieHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let alloc = ctx.session().allocator();
+            let directive = SetCookieDirective::new(
+                CookieKey::from_text("scoped", alloc.clone()),
+                CookieValue::from_num(1u16),
+                Expiration::Session,
+                false,
+            )
+            .with_path("/redir-target", alloc);
+            let header = set_cookie_directive_to_header_val(&directive, ctx.session().allocator())
+                .map_err(|err| ServeError::Target {
+                    detail: err.to_string(),
+                })?;
+            ctx.pending_headers_mut()
+                .add(StdHeaderKey::Set_Cookie, header);
+            let mut builder = ctx.session_mut().response(Status::Found);
+            builder.header_text(StdHeaderKey::Location, "/redir-target");
+            builder.no_body_async().await?;
+            Result::Ok(())
+        }
+    }
+}
+
 fn request_bump_() -> DefaultBump {
     BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(Global, PageSize::P2K)
         .expect("测试 bump 初始化")
@@ -633,6 +734,90 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             Arc::new_in(TypedPushHandler_, bump.clone()),
         ))
         .expect("绑定 typed-push")
+        .bind_endpoint(Endpoint::new(
+            "redir-301",
+            MethodSet::ALL,
+            Arc::new_in(
+                RedirectResponseHandler_ {
+                    status_: Status::MovedPermanently,
+                    location_: "/redir-target",
+                },
+                bump.clone(),
+            ),
+        ))
+        .expect("绑定 redir-301")
+        .bind_endpoint(Endpoint::new(
+            "redir-302",
+            MethodSet::ALL,
+            Arc::new_in(
+                RedirectResponseHandler_ {
+                    status_: Status::Found,
+                    location_: "/redir-target",
+                },
+                bump.clone(),
+            ),
+        ))
+        .expect("绑定 redir-302")
+        .bind_endpoint(Endpoint::new(
+            "redir-303",
+            MethodSet::ALL,
+            Arc::new_in(
+                RedirectResponseHandler_ {
+                    status_: Status::SeeOther,
+                    location_: "/redir-target",
+                },
+                bump.clone(),
+            ),
+        ))
+        .expect("绑定 redir-303")
+        .bind_endpoint(Endpoint::new(
+            "redir-loop",
+            MethodSet::ALL,
+            Arc::new_in(
+                RedirectResponseHandler_ {
+                    status_: Status::Found,
+                    location_: "/redir-loop",
+                },
+                bump.clone(),
+            ),
+        ))
+        .expect("绑定 redir-loop")
+        .bind_endpoint(Endpoint::new(
+            "redir-chain-1",
+            MethodSet::ALL,
+            Arc::new_in(
+                RedirectResponseHandler_ {
+                    status_: Status::Found,
+                    location_: "/redir-chain-2",
+                },
+                bump.clone(),
+            ),
+        ))
+        .expect("绑定 redir-chain-1")
+        .bind_endpoint(Endpoint::new(
+            "redir-chain-2",
+            MethodSet::ALL,
+            Arc::new_in(
+                RedirectResponseHandler_ {
+                    status_: Status::Found,
+                    location_: "/redir-target",
+                },
+                bump.clone(),
+            ),
+        ))
+        .expect("绑定 redir-chain-2")
+        .bind_endpoint(Endpoint::new(
+            "redir-cookie",
+            MethodSet::ALL,
+            Arc::new_in(RedirectCookieHandler_, bump.clone()),
+        ))
+        .expect("绑定 redir-cookie")
+        .bind_endpoint(Endpoint::new(
+            "redir-target",
+            MethodSet::ALL,
+            Arc::new_in(RedirectTargetHandler_, bump.clone()),
+        ))
+        .expect("绑定 redir-target")
 }
 
 /// 在真实连接上执行一段客户端动作；服务端监听循环与之并发运行。
@@ -1000,6 +1185,161 @@ fn replayable_call_prefix_(location: &'static str, body: &[u8]) -> ReplayableCal
     ReplayableCallPrefix_ {
         inner_: raw_prefix_(location, AccessMethod::Call, body),
     }
+}
+
+/// 用标准可插拔客户端完成一次原始调用并返回状态或客户端错误；支持请求体。
+async fn raw_exchange_result_<P, R>(
+    client: &PluggableMptpClient<TestClientCfg, P>,
+    prefix: R,
+    body: &[u8],
+) -> Result<Status, MptpClientError<ClientBump_>>
+where
+    P: TrMptpPluginsManager,
+    R: TrRequestPrefix,
+{
+    let mut session = client
+        .request_roundtrip_async(prefix)
+        .may_cancel_with(NonCancellableToken::new())
+        .await?;
+    if !body.is_empty() {
+        let mut body_reader = SliceBuffRead::new(body);
+        let _ = session
+            .send_req_body_async(&mut body_reader)
+            .may_cancel_with(NonCancellableToken::new())
+            .await?;
+    }
+    let response = session
+        .recv_resp_prefix_async()
+        .may_cancel_with(NonCancellableToken::new())
+        .await?;
+    Result::Ok(TrResponsePrefix::status(&response))
+}
+
+/// 真实连接上的 3xx 场景：302 保持方法/重放体、303 改无体 View、不可重放门控、
+/// 循环与 limited 上限、Cookie path 重新匹配与默认不跟随。
+async fn raw_pluggable_redirect_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+        Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+    with_connection_(state, move |client, other_client, state| async move {
+        let follow_plugins = MptpPlugins::empty()
+            .with_cookies(MptpCookiePlugin::new(
+                jar.clone(),
+                clock.clone(),
+                Global,
+                Option::Some("test.local"),
+                true,
+            ))
+            .with_redirect_policy(RedirectPolicy::limited(1));
+        let follow_client = PluggableMptpClient::new(client, follow_plugins);
+        let nofollow_plugins = MptpPlugins::empty().with_cookies(MptpCookiePlugin::new(
+            jar,
+            clock,
+            Global,
+            Option::Some("test.local"),
+            true,
+        ));
+        let nofollow_client = PluggableMptpClient::new(other_client, nofollow_plugins);
+
+        // 302：可重放 Call 保持方法与请求体重放。
+        let status = raw_exchange_result_(
+            &follow_client,
+            replayable_call_prefix_("/redir-302", b"payload"),
+            b"payload",
+        )
+        .await
+        .expect("302 跟随应成功");
+        assert_eq!(status, Status::Ok);
+        assert_eq!(
+            state
+                .redirect_seen_
+                .lock()
+                .expect("测试锁未中毒")
+                .last()
+                .expect("应命中重定向目标")
+                .0,
+            AccessMethod::Call
+        );
+
+        // 303：即使原请求不可重放，也改成无体 View。
+        let status = raw_exchange_result_(
+            &follow_client,
+            raw_prefix_("/redir-303", AccessMethod::Call, b"payload"),
+            b"payload",
+        )
+        .await
+        .expect("303 跟随应成功");
+        assert_eq!(status, Status::Ok);
+        assert_eq!(
+            state
+                .redirect_seen_
+                .lock()
+                .expect("测试锁未中毒")
+                .last()
+                .expect("应命中重定向目标")
+                .0,
+            AccessMethod::View
+        );
+
+        // 不可重放的 302 不跟随，返回 302 响应。
+        let status = raw_exchange_result_(
+            &follow_client,
+            raw_prefix_("/redir-302", AccessMethod::Call, b"payload"),
+            b"payload",
+        )
+        .await
+        .expect("应返回 302 响应");
+        assert_eq!(status, Status::Found);
+
+        // 循环目标不跟随，返回 302 响应。
+        let status = raw_exchange_result_(
+            &follow_client,
+            raw_prefix_("/redir-loop", AccessMethod::View, b""),
+            b"",
+        )
+        .await
+        .expect("应返回 302 响应");
+        assert_eq!(status, Status::Found);
+
+        // limited(1) 下第二跳超过策略上限，返回策略错误。
+        let error = raw_exchange_result_(
+            &follow_client,
+            raw_prefix_("/redir-chain-1", AccessMethod::View, b""),
+            b"",
+        )
+        .await
+        .expect_err("超过 limited 上限应报错");
+        assert!(
+            matches!(error, MptpClientError::Redirect("too many redirects")),
+            "实际错误：{error:?}"
+        );
+
+        // 302 响应设置 `/redir-target` 作用域 Cookie，跟随后的新 path 应能匹配并附加。
+        let status = raw_exchange_result_(
+            &follow_client,
+            raw_prefix_("/redir-cookie", AccessMethod::View, b""),
+            b"",
+        )
+        .await
+        .expect("Cookie 重定向应成功");
+        assert_eq!(status, Status::Ok);
+        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+        let last = seen.last().expect("应命中重定向目标");
+        assert_eq!(last.0, AccessMethod::View);
+        assert!(last.1, "跟随重定向后应按新 path 附加 Cookie");
+
+        // 默认策略不跟随 3xx。
+        let status = raw_exchange_result_(
+            &nofollow_client,
+            replayable_call_prefix_("/redir-302", b"payload"),
+            b"payload",
+        )
+        .await
+        .expect("应返回 302 响应");
+        assert_eq!(status, Status::Found);
+    })
+    .await;
 }
 
 /// 用标准可插拔客户端完成一次受保护调用：cookie 插件自动携带/更新 `Set-Cookie`，
@@ -1592,6 +1932,28 @@ fn policy_e2e_raw_pluggable_cancel_acquire_() {
 /// - Verdict: all four responses are 200 and the server public handler runs four times,
 ///   proving the method sugar, sized/chunked bodies, suffix and explicit close all went
 ///   through the generic layer rather than the old smux `RequestBuilder`.
+/// 测试真实连接上的 301/302/303 语义、默认不跟随、limited 上限、循环保护与 Cookie path 重匹配。
+/// Test real-connection 301/302/303 semantics, no-follow default, limited hops, loop
+/// protection and cookie path re-matching.
+///
+/// - 手段：装配带 Cookie 插件与 `RedirectPolicy::limited(1)` 的标准客户端，向测试路由的
+///   重定向端点发起请求，并记录目标 handler 看到的方法与 Cookie。
+/// - 判断：302 可重放 Call 保持方法与请求体；303 改为无体 View；不可重放 302 与循环目标
+///   返回 302；超过 limited 返回策略错误；跟随后的新 path 能匹配刚写入的作用域 Cookie；
+///   未安装重定向策略的客户端原样返回 3xx。
+///
+/// - Means: build a standard client with the cookie plugin and
+///   `RedirectPolicy::limited(1)`, send requests to test-route redirect endpoints and
+///   record the method/cookie seen by the target handler.
+/// - Verdict: a replayable 302 Call keeps its method and body; 303 becomes a bodyless
+///   View; non-replayable 302 and loop targets return 302; exceeding limited yields a
+///   policy error; the followed path matches the scoped cookie just written; and a client
+///   without a redirect policy returns 3xx unchanged.
+#[test]
+fn policy_e2e_raw_pluggable_redirect_() {
+    run_isolated_(|| raw_pluggable_redirect_scenario_());
+}
+
 #[test]
 fn policy_e2e_generic_request_builder_() {
     run_isolated_(generic_request_builder_scenario_);

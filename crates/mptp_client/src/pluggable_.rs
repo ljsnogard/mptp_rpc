@@ -46,7 +46,10 @@ use mptp_smux::{
         config::{ChannelRx, TrConfig},
     },
 };
-use mptp_wire::{Headers, RequestPrefix, ResponsePrefix, cookies::CookieRequestTarget};
+use mptp_wire::{
+    HeaderVal, Headers, RequestPrefix, ResponsePrefix,
+    cookies::{CookieRequestTarget, normalize_path},
+};
 
 use crate::{
     capture_::CaptureReader_,
@@ -56,9 +59,9 @@ use crate::{
         MptpResponseContext, TrMptpClientMiddleware,
     },
     plugins::{
-        AuthChallengeAction, AuthChallengeContext, MptpRequestMeta, TrMptpAuthChallengePolicy,
-        TrMptpCookiesPlugin, TrMptpCredentialsPlugin, TrMptpPluginsManager,
-        TrMptpRequestInitialiser,
+        AuthChallengeAction, AuthChallengeContext, MptpRequestMeta, RedirectAction,
+        RedirectContext, TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpCredentialsPlugin,
+        TrMptpPluginsManager, TrMptpRedirectPolicy, TrMptpRequestInitialiser,
     },
     util_::{copy_headers_, header_value_ref_},
     x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2, mptp_wire},
@@ -286,8 +289,11 @@ where
     /// 中间件后置（响应或错误）钩子是否已经执行。
     post_done_: bool,
 
-    /// 已跟随的重定向跳数（供后续 3xx 处理使用）。
+    /// 已跟随的重定向跳数。
     redirect_hops_: u32,
+
+    /// 已跟随的重定向目标链（方法与规范化路径），用于策略上下文与循环检测。
+    redirect_history_: Vec<RedirectHop_<B>, B>,
 }
 
 impl<'a, C, P, B> TrRoundtripSession<'a, C> for PluggableRoundtrip<'a, C, P, B>
@@ -599,13 +605,92 @@ where
 }
 
 /// 一次回复观察后的客户端动作。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AttemptDecision_ {
+enum AttemptDecision_<B>
+where
+    B: AllocatorClone,
+{
     /// 返回当前回复（可能是最终 401/403/3xx 等）。
     Return,
 
     /// 凭据已获取，应释放旧会话并重试一次。
     Retry,
+
+    /// 按 3xx 语义重建请求并跟随到新的同连接路径。
+    Redirect {
+        /// 新请求方法（303 为 `View`，301/302 保持原方法）。
+        method_: AccessMethod,
+
+        /// 规范化的同连接目标路径。
+        location_: AllocString<B>,
+
+        /// 是否丢弃请求体/请求后缀（303）。
+        drop_body_: bool,
+    },
+}
+
+impl<B> PartialEq for AttemptDecision_<B>
+where
+    B: AllocatorClone,
+{
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (AttemptDecision_::Return, AttemptDecision_::Return) => true,
+            (AttemptDecision_::Retry, AttemptDecision_::Retry) => true,
+            (
+                AttemptDecision_::Redirect {
+                    method_: left_method,
+                    location_: left_location,
+                    drop_body_: left_drop_body,
+                },
+                AttemptDecision_::Redirect {
+                    method_: right_method,
+                    location_: right_location,
+                    drop_body_: right_drop_body,
+                },
+            ) => {
+                left_method == right_method
+                    && left_location.as_str() == right_location.as_str()
+                    && left_drop_body == right_drop_body
+            }
+            _ => false,
+        }
+    }
+}
+
+impl<B> Eq for AttemptDecision_<B> where B: AllocatorClone {}
+
+impl<B> core::fmt::Debug for AttemptDecision_<B>
+where
+    B: AllocatorClone,
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            AttemptDecision_::Return => formatter.write_str("Return"),
+            AttemptDecision_::Retry => formatter.write_str("Retry"),
+            AttemptDecision_::Redirect {
+                method_,
+                location_,
+                drop_body_,
+            } => formatter
+                .debug_struct("Redirect")
+                .field("method", method_)
+                .field("location", &location_.as_str())
+                .field("drop_body", drop_body_)
+                .finish(),
+        }
+    }
+}
+
+/// 一次已跟随的重定向目标记录。
+struct RedirectHop_<B>
+where
+    B: AllocatorClone,
+{
+    /// 跟随后的请求方法。
+    method_: AccessMethod,
+
+    /// 跟随后的规范化目标路径。
+    location_: AllocString<B>,
 }
 
 /// 方法是否属于流式操作（不参与自动认证重试与同方法重定向重放）。
@@ -627,10 +712,29 @@ where
     headers.is_chunked()
 }
 
+/// 引擎允许跟随 301/302/303 的硬上限；策略无法绕过该上限无限重定向。
+const K_REDIRECT_HARD_LIMIT_: u32 = 64u32;
+
+/// 计算当前请求是否允许按原方法重放（认证恢复与 301/302 共用）。
+///
+/// 只有可重放、非流式、请求体已完整发出且已捕获、未开始请求后缀时才允许。
+fn replay_request_permitted_<B>(
+    template: &RequestTemplate_<B>,
+    body_sent: bool,
+    body_captured: bool,
+    suffix_started: bool,
+) -> bool
+where
+    B: AllocatorClone,
+{
+    let streaming = is_streaming_method_(template.method_);
+    let replayable = template.replayability_ == RequestReplayability::Replayable;
+    replayable && !streaming && !suffix_started && body_sent && body_captured
+}
+
 /// 计算客户端是否允许按认证挑战恢复重试。
 ///
-/// 只有可重放、非流式、请求体已完整发出且已捕获、未开始请求后缀、尚未用过认证恢复时
-/// 才允许；这是策略无法绕过的硬门控。
+/// 在重放硬门控之外，还要求尚未用过认证恢复；这是策略无法绕过的硬门控。
 fn auth_recovery_permitted_<B>(
     template: &RequestTemplate_<B>,
     body_sent: bool,
@@ -641,9 +745,46 @@ fn auth_recovery_permitted_<B>(
 where
     B: AllocatorClone,
 {
-    let streaming = is_streaming_method_(template.method_);
-    let replayable = template.replayability_ == RequestReplayability::Replayable;
-    replayable && !streaming && !suffix_started && body_sent && body_captured && !auth_recovery_used
+    replay_request_permitted_(template, body_sent, body_captured, suffix_started)
+        && !auth_recovery_used
+}
+
+/// 校验并规范化 `Location` 文本为同连接路径。
+///
+/// 空串、不以 `/` 开头、以 `//` 开头（authority 形态）或包含 NUL/CR/LF 的值都视为非法
+/// 并返回 `None`；不解析 scheme/authority/绝对 URI。
+fn redirect_target_path_<B>(raw: &str, alloc: B) -> Option<AllocString<B>>
+where
+    B: AllocatorClone,
+{
+    if raw.is_empty() || !raw.starts_with('/') || raw.starts_with("//") {
+        return Option::None;
+    }
+    if raw.bytes().any(|byte| byte == 0u8 || byte == b'\r' || byte == b'\n') {
+        return Option::None;
+    }
+    Option::Some(normalize_path(raw, alloc))
+}
+
+/// 目标（方法 + 规范化路径）是否已在当前逻辑操作的访问序列中出现过。
+///
+/// 访问序列包含当前模板请求与已跟随的重定向目标；命中即视为循环，引擎退化为返回当前
+/// 3xx 响应而不是继续跟随。
+fn redirect_would_loop_<B>(
+    template: &RequestTemplate_<B>,
+    history: &[RedirectHop_<B>],
+    method: AccessMethod,
+    location: &str,
+) -> bool
+where
+    B: AllocatorClone,
+{
+    if template.method_ == method && template.location_.as_str() == location {
+        return true;
+    }
+    history
+        .iter()
+        .any(|hop| hop.method_ == method && hop.location_.as_str() == location)
 }
 
 /// 把工作头表中的某个键恢复成模板中的全部值。
@@ -879,8 +1020,12 @@ where
     })
 }
 
-/// 回复前缀到达后的观察：cookie apply → credential observe → 认证挑战策略/获取凭据。
-// 观察流水线需要同时携带插件、模板、目标、状态/头、计数、epoch 与取消门控；
+/// 回复前缀到达后的观察：cookie apply → credential observe → 3xx/认证策略。
+///
+/// 3xx 优先走重定向策略（Location 校验、规范化、策略动作与硬门控都在这里判定）；
+/// 其它状态在凭据插件观察到挑战时交给认证挑战策略。策略决定后，请求重建、凭据获取、
+/// 重放与重定向循环由调用它的引擎循环执行。
+// 观察流水线需要同时携带插件、模板、目标、状态/头、计数/历史、epoch 与取消门控；
 // 拆成参数结构会掩盖“这是一个完整观察”的语义，因此保留完整参数列表。
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_lifetimes)]
@@ -892,10 +1037,12 @@ async fn observe_response_async_<'f, P, B, K>(
     response_headers: Option<&'f Headers<B>>,
     attempts_made: u32,
     redirect_hops: u32,
+    redirect_history: &[RedirectHop_<B>],
     seen_epoch: u64,
+    auth_permitted: bool,
     replay_permitted: bool,
     cancel: K,
-) -> Result<AttemptDecision_, MptpClientError<B>>
+) -> Result<AttemptDecision_<B>, MptpClientError<B>>
 where
     P: TrMptpPluginsManager,
     B: AllocatorClone + Send + Sync,
@@ -933,6 +1080,65 @@ where
         }
         Option::None => Option::None,
     };
+
+    if status == Status::MovedPermanently
+        || status == Status::Found
+        || status == Status::SeeOther
+    {
+        let raw_location = response_headers
+            .and_then(|headers| headers.try_get_std_header(StdHeaderKey::Location))
+            .and_then(HeaderVal::as_text)
+            .unwrap_or("");
+        let target_path = redirect_target_path_(raw_location, template.alloc_handle_());
+        let mut previous_locations = Vec::new_in(template.alloc_handle_());
+        for hop in redirect_history {
+            previous_locations.push(hop.location_.as_str());
+        }
+        let action = {
+            let policy = plugins.redirect_policy();
+            let context = RedirectContext::new_(
+                status,
+                raw_location,
+                target_path.as_ref().map(|path| path.as_str()),
+                &previous_locations,
+                attempts_made,
+            );
+            policy.on_redirect(&context)
+        };
+        match action {
+            RedirectAction::Return | RedirectAction::Stop => {
+                return Result::Ok(AttemptDecision_::Return);
+            }
+            RedirectAction::Error(message) => {
+                return Result::Err(MptpClientError::Redirect(message));
+            }
+            RedirectAction::Follow => {
+                let Option::Some(target_path) = target_path else {
+                    return Result::Ok(AttemptDecision_::Return);
+                };
+                if redirect_hops >= K_REDIRECT_HARD_LIMIT_ {
+                    return Result::Ok(AttemptDecision_::Return);
+                }
+                let (method_, drop_body_) = if status == Status::SeeOther {
+                    (AccessMethod::View, true)
+                } else {
+                    (template.method_, false)
+                };
+                if !drop_body_ && !replay_permitted {
+                    return Result::Ok(AttemptDecision_::Return);
+                }
+                if redirect_would_loop_(template, redirect_history, method_, target_path.as_str()) {
+                    return Result::Ok(AttemptDecision_::Return);
+                }
+                return Result::Ok(AttemptDecision_::Redirect {
+                    method_,
+                    location_: target_path,
+                    drop_body_,
+                });
+            }
+        }
+    }
+
     let Option::Some(challenge) = challenge.as_ref() else {
         return Result::Ok(AttemptDecision_::Return);
     };
@@ -941,7 +1147,7 @@ where
         let context = AuthChallengeContext::new_(status, challenge, attempts_made, redirect_hops);
         policy.on_auth_challenge(&context)
     };
-    if !replay_permitted || action != AuthChallengeAction::AcquireCredentialThenRetry {
+    if !auth_permitted || action != AuthChallengeAction::AcquireCredentialThenRetry {
         return Result::Ok(AttemptDecision_::Return);
     }
     if cancel.is_cancelled() {
@@ -1000,6 +1206,7 @@ where
     };
     let alloc = template.alloc_handle_();
     if let MptpMiddlewareAction::ShortCircuit(status) = action {
+        let redirect_history_ = Vec::new_in(alloc.clone());
         let capture_ = Vec::new_in(alloc);
         let seen_epoch = client.plugins_.credentials().epoch();
         return Result::Ok(PluggableRoundtrip {
@@ -1022,6 +1229,7 @@ where
             short_circuited_: true,
             post_done_: false,
             redirect_hops_: 0u32,
+            redirect_history_,
         });
     }
 
@@ -1061,6 +1269,7 @@ where
     };
     let body_declared_ = body_declared_(&template);
     let capture_ = Vec::new_in(template.alloc_handle_());
+    let redirect_history_ = Vec::new_in(template.alloc_handle_());
     Result::Ok(PluggableRoundtrip {
         client_: client,
         inner_: Option::Some(inner_),
@@ -1081,6 +1290,7 @@ where
         short_circuited_: false,
         post_done_: false,
         redirect_hops_: 0u32,
+        redirect_history_,
     })
 }
 
@@ -1265,7 +1475,7 @@ where
     }
 }
 
-/// 标准会话读取回复前缀并运行回复观察。
+/// 标准会话读取回复前缀并运行回复观察、认证恢复与 3xx 跟随。
 #[allow(clippy::needless_lifetimes)]
 #[gen_may_cancel_future(PluggableRecvRespPrefix, pub, new(pub(crate)))]
 async fn pluggable_recv_resp_prefix_async_<'a, 'f, C, P, B, K>(
@@ -1330,7 +1540,13 @@ where
             return Result::Err(session.finish_error_(error));
         }
 
-        let replay_permitted = auth_recovery_permitted_(
+        let replay_permitted = replay_request_permitted_(
+            &session.template_,
+            session.body_sent_,
+            session.body_captured_,
+            session.suffix_started_,
+        );
+        let auth_permitted = auth_recovery_permitted_(
             &session.template_,
             session.body_sent_,
             session.body_captured_,
@@ -1346,7 +1562,9 @@ where
             response.headers(),
             session.attempts_made_,
             session.redirect_hops_,
+            &session.redirect_history_,
             session.seen_epoch_,
+            auth_permitted,
             replay_permitted,
             cancel.child_token(),
         )
@@ -1355,18 +1573,49 @@ where
             Result::Ok(decision) => decision,
             Result::Err(error) => return Result::Err(session.finish_error_(error)),
         };
-        if decision == AttemptDecision_::Return {
-            return session.finish_response_(response);
-        }
+        let redirect_plan_ = match decision {
+            AttemptDecision_::Return => return session.finish_response_(response),
+            AttemptDecision_::Retry => {
+                session.auth_recovery_used_ = true;
+                Option::None
+            }
+            AttemptDecision_::Redirect {
+                method_,
+                location_,
+                drop_body_,
+            } => Option::Some((method_, location_, drop_body_)),
+        };
         if cancel.is_cancelled() {
             let error = MptpClientError::Cancelled;
             return Result::Err(session.finish_error_(error));
         }
 
-        // 认证恢复已经成功；释放旧会话（不等待/不排空其回复体），再建立唯一一次重试。
-        session.auth_recovery_used_ = true;
+        // 释放旧会话（不等待/不排空其回复体），再按动作更新请求模板并建立新尝试。
         drop(response);
         session.inner_ = Option::None;
+        if let Option::Some((method_, location_, drop_body_)) = redirect_plan_ {
+            if drop_body_ {
+                session.template_.method_ = method_;
+                session.template_.replayability_ = RequestReplayability::Replayable;
+                if let Option::Some(headers) = session.template_.headers_.as_mut() {
+                    let _ = headers.remove(StdHeaderKey::Body_Size);
+                    let _ = headers.remove(StdHeaderKey::Body_Transfer);
+                }
+                session.body_declared_ = false;
+                session.body_sent_ = true;
+                session.body_captured_ = true;
+                session.capture_.clear();
+                session.capture_consumed_ = 0usize;
+                session.suffix_started_ = false;
+            }
+            let redirect_hop_ = RedirectHop_ {
+                method_,
+                location_: location_.clone(),
+            };
+            session.template_.location_ = location_;
+            session.redirect_history_.push(redirect_hop_);
+            session.redirect_hops_ = session.redirect_hops_.saturating_add(1u32);
+        }
         if cancel.is_cancelled() {
             let error = MptpClientError::Cancelled;
             return Result::Err(session.finish_error_(error));
@@ -1557,8 +1806,8 @@ mod tests_ {
         plugins::{
             AuthChallengeAction, AuthChallengeContext, AuthChallengePolicy, HeaderRule,
             MptpCookieTargetSpec, MptpPluginError, MptpPlugins, MptpTokenCredentialsPlugin,
-            TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpCredentialProvider,
-            TrMptpCredentialsPlugin,
+            RedirectPolicy, TrMptpAuthChallengePolicy, TrMptpCookiesPlugin,
+            TrMptpCredentialProvider, TrMptpCredentialsPlugin,
         },
         x_deps::{abs_mm, mm_ptr},
     };
@@ -1919,7 +2168,7 @@ mod tests_ {
         seen_epoch: u64,
         retry_permitted: bool,
         cancel: K,
-    ) -> Result<AttemptDecision_, MptpClientError<B>>
+    ) -> Result<AttemptDecision_<B>, MptpClientError<B>>
     where
         P: TrMptpPluginsManager,
         B: AllocatorClone + Send + Sync,
@@ -1933,7 +2182,9 @@ mod tests_ {
             response_headers,
             1u32,
             0u32,
+            &[],
             seen_epoch,
+            retry_permitted,
             retry_permitted,
             cancel,
         )
@@ -3122,6 +3373,294 @@ mod tests_ {
         );
         assert!(matches!(mapped, MptpClientError::Redirect("second")));
         assert_eq!(events.borrow().as_slice(), &["error"]);
+    }
+
+    /// 用给定 Location 文本对观察函数执行一次 3xx 观察。
+    #[allow(clippy::too_many_arguments)]
+    async fn observe_redirect_async_<P>(
+        plugins: &P,
+        template: &RequestTemplate_<alloc::alloc::Global>,
+        status: Status,
+        location: &str,
+        history: &[RedirectHop_<alloc::alloc::Global>],
+        redirect_hops: u32,
+        auth_permitted: bool,
+        replay_permitted: bool,
+    ) -> Result<AttemptDecision_<alloc::alloc::Global>, MptpClientError<alloc::alloc::Global>>
+    where
+        P: TrMptpPluginsManager,
+    {
+        let mut headers = Headers::new_in(alloc::alloc::Global);
+        headers.add(
+            StdHeaderKey::Location,
+            HeaderVal::from_text(location, alloc::alloc::Global),
+        );
+        observe_response_async_(
+            plugins,
+            template,
+            Option::None,
+            status,
+            Option::Some(&headers),
+            1u32,
+            redirect_hops,
+            history,
+            0u64,
+            auth_permitted,
+            replay_permitted,
+            NonCancellableToken::new(),
+        )
+        .await
+    }
+
+    /// 测试 Location 校验只接受同连接路径并做 canonical path 规范化。
+    /// Test that Location validation accepts only same-connection paths and normalizes
+    /// them with the canonical path rule.
+    ///
+    /// - 手段：对合法路径、相对路径、authority 形态、绝对 URI 与含控制字符的文本调用校验助手。
+    /// - 判断：合法路径按 `normalize_path` 规范化；其余返回 `None`。
+    ///
+    /// - Means: call the validation helper on valid paths, relative paths, authority-like
+    ///   values, absolute URIs and control characters.
+    /// - Verdict: valid paths are normalized by `normalize_path`; everything else is `None`.
+    #[test]
+    fn redirect_location_validation_and_normalization_() {
+        let alloc = alloc::alloc::Global;
+        assert_eq!(
+            redirect_target_path_("/a/../b", alloc).expect("合法").as_str(),
+            "/b"
+        );
+        assert_eq!(
+            redirect_target_path_("/a//b/", alloc).expect("合法").as_str(),
+            "/a/b/"
+        );
+        assert_eq!(redirect_target_path_("/", alloc).expect("合法").as_str(), "/");
+        assert!(redirect_target_path_("", alloc).is_none());
+        assert!(redirect_target_path_("relative", alloc).is_none());
+        assert!(redirect_target_path_("//host/path", alloc).is_none());
+        assert!(redirect_target_path_("http://host/x", alloc).is_none());
+        assert!(redirect_target_path_("/bad\r\n", alloc).is_none());
+    }
+
+    /// 测试 301/302/303 的策略动作、可重放门控、循环与跳数保护。
+    /// Test policy actions, replay gating, loop and hop protection for 301/302/303.
+    ///
+    /// - 手段：分别对默认策略、limited 策略、301/302/303、不可重放请求、循环目标与硬上限
+    ///   调用 3xx 观察。
+    /// - 判断：默认不跟随；302 保持方法；303 改无体 View（不要求原请求可重放）；不可重放
+    ///   的 301/302 退化为返回；循环与超过硬上限也退化为返回；超过 limited 返回策略错误。
+    ///
+    /// - Means: call the 3xx observation for the default policy, limited policy,
+    ///   301/302/303, non-replayable requests, a loop target and the hard limit.
+    /// - Verdict: default does not follow; 302 keeps the method; 303 becomes a bodyless
+    ///   View without requiring replayability; non-replayable 301/302 degrade to return;
+    ///   loops and the hard limit also degrade; exceeding limited yields a policy error.
+    #[tokio::test]
+    async fn redirect_policy_actions_and_gates_in_observation_() {
+        let events = events_();
+        let credentials = || credentials_(&events, false, false, false);
+
+        // 默认策略不跟随。
+        let default_plugins = plugins_(
+            cookies_(&events, Option::None),
+            credentials(),
+            AuthChallengePolicy::none(),
+        );
+        let view_template = template_(prefix_());
+        let decision = observe_redirect_async_(
+            &default_plugins,
+            &view_template,
+            Status::Found,
+            "/next",
+            &[],
+            0u32,
+            false,
+            true,
+        )
+        .await
+        .expect("观察应成功");
+        assert_eq!(decision, AttemptDecision_::Return);
+
+        // limited 策略跟随 302，保持原方法。
+        let follow_plugins = plugins_(
+            cookies_(&events, Option::None),
+            credentials(),
+            AuthChallengePolicy::none(),
+        )
+        .with_redirect_policy(RedirectPolicy::limited(2));
+        let decision = observe_redirect_async_(
+            &follow_plugins,
+            &view_template,
+            Status::Found,
+            "/a/../next",
+            &[],
+            0u32,
+            false,
+            true,
+        )
+        .await
+        .expect("观察应成功");
+        match decision {
+            AttemptDecision_::Redirect {
+                method_,
+                location_,
+                drop_body_,
+            } => {
+                assert_eq!(method_, AccessMethod::View);
+                assert_eq!(location_.as_str(), "/next");
+                assert!(!drop_body_);
+            }
+            other => panic!("应返回 Redirect，实际 {other:?}"),
+        }
+
+        // 303 即使原请求不可重放也改为无体 View。
+        let call_template = template_(RequestPrefix::new_in(
+            AccessMethod::Call,
+            "/submit",
+            alloc::alloc::Global,
+        ));
+        let decision = observe_redirect_async_(
+            &follow_plugins,
+            &call_template,
+            Status::SeeOther,
+            "/result",
+            &[],
+            0u32,
+            false,
+            false,
+        )
+        .await
+        .expect("观察应成功");
+        match decision {
+            AttemptDecision_::Redirect {
+                method_,
+                location_,
+                drop_body_,
+            } => {
+                assert_eq!(method_, AccessMethod::View);
+                assert_eq!(location_.as_str(), "/result");
+                assert!(drop_body_);
+            }
+            other => panic!("应返回 Redirect，实际 {other:?}"),
+        }
+
+        // 不可重放的 301/302 退化为返回。
+        let decision = observe_redirect_async_(
+            &follow_plugins,
+            &call_template,
+            Status::MovedPermanently,
+            "/result",
+            &[],
+            0u32,
+            false,
+            false,
+        )
+        .await
+        .expect("观察应成功");
+        assert_eq!(decision, AttemptDecision_::Return);
+
+        // 非法 Location 不跟随。
+        let decision = observe_redirect_async_(
+            &follow_plugins,
+            &view_template,
+            Status::Found,
+            "//other-host/path",
+            &[],
+            0u32,
+            false,
+            true,
+        )
+        .await
+        .expect("观察应成功");
+        assert_eq!(decision, AttemptDecision_::Return);
+
+        // 循环目标（与当前模板相同）不跟随。
+        let loop_template = template_(RequestPrefix::new_in(
+            AccessMethod::View,
+            "/loop",
+            alloc::alloc::Global,
+        ));
+        let decision = observe_redirect_async_(
+            &follow_plugins,
+            &loop_template,
+            Status::Found,
+            "/loop",
+            &[],
+            0u32,
+            false,
+            true,
+        )
+        .await
+        .expect("观察应成功");
+        assert_eq!(decision, AttemptDecision_::Return);
+
+        // 已跟随历史中出现过的目标也视为循环。
+        let history = vec![RedirectHop_ {
+            method_: AccessMethod::View,
+            location_: AllocString::from_str_in("/loop", alloc::alloc::Global),
+        }];
+        let other_template = template_(RequestPrefix::new_in(
+            AccessMethod::View,
+            "/start",
+            alloc::alloc::Global,
+        ));
+        let decision = observe_redirect_async_(
+            &follow_plugins,
+            &other_template,
+            Status::Found,
+            "/loop",
+            &history,
+            1u32,
+            false,
+            true,
+        )
+        .await
+        .expect("观察应成功");
+        assert_eq!(decision, AttemptDecision_::Return);
+
+        // limited 策略达到上限时返回策略错误。
+        let mut history = Vec::new();
+        for index in 0..2usize {
+            let mut location = AllocString::new_in(alloc::alloc::Global);
+            location.push_str(if index == 0usize { "/a" } else { "/b" });
+            history.push(RedirectHop_ {
+                method_: AccessMethod::View,
+                location_: location,
+            });
+        }
+        let error = observe_redirect_async_(
+            &follow_plugins,
+            &other_template,
+            Status::Found,
+            "/c",
+            &history,
+            2u32,
+            false,
+            true,
+        )
+        .await
+        .expect_err("超过 limited 应报错");
+        assert!(matches!(error, MptpClientError::Redirect("too many redirects")));
+
+        // 策略允许但超过引擎硬上限时退化为返回。
+        let open_plugins = plugins_(
+            cookies_(&events, Option::None),
+            credentials(),
+            AuthChallengePolicy::none(),
+        )
+        .with_redirect_policy(RedirectPolicy::limited(1000));
+        let decision = observe_redirect_async_(
+            &open_plugins,
+            &other_template,
+            Status::Found,
+            "/c",
+            &[],
+            K_REDIRECT_HARD_LIMIT_,
+            false,
+            true,
+        )
+        .await
+        .expect("观察应成功");
+        assert_eq!(decision, AttemptDecision_::Return);
     }
 
     /// 测试标准客户端类型实现 `TrMptpClient`，无需具体连接即可完成类型级验证。
