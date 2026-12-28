@@ -1,24 +1,23 @@
 //! 客户端操作策略与服务端认证 / Cookie 的真实连接端到端集成测试。
 //!
 //! 测试在真实 tokio TCP socket 上装配 `smux_core` 连接、服务端 `MptpServlet` +
-//! `RadixRouter` + `AuthMiddleware` 与客户端 `MptpClient` + `ClientPolicy`，覆盖公共 /
-//! 受保护资源、401/403 挑战、pending response headers、cookie 自动携带与更新、认证重试、
-//! 预算、取消与 singleflight；同时覆盖 `mptp_client::PluggableMptpClient` 新插件客户端的
+//! `RadixRouter` + `AuthMiddleware` 与 `mptp_client::PluggableMptpClient` 新插件客户端的
 //! 标准路径（401 重试与旧会话释放、cookie 轮换/过期、suffix/流式、取消、预算与
 //! singleflight）。
 //!
 //! # `policy_e2e`: real-connection integration tests for client policy and server auth
 //!
 //! These tests wire a real tokio TCP + `smux_core` connection into a server `MptpServlet`
-//! (router + auth middleware) and a client `MptpClient` + `ClientPolicy`, covering public
-//! and protected resources, 401/403 challenges, pending headers, cookie attach/update,
-//! auth retry, budgets, cancellation and singleflight. They also cover the standard
-//! `mptp_client::PluggableMptpClient` plugin path (401 retry and old-session release, cookie
-//! rotation/expiry, suffix/streaming, cancellation, budget and singleflight).
+//! (router + auth middleware) and the standard `mptp_client::PluggableMptpClient` plugin
+//! path (401 retry and old-session release, cookie rotation/expiry, suffix/streaming,
+//! cancellation, budget and singleflight).
 
 #![feature(allocator_ext)]
 #![feature(impl_trait_in_assoc_type)]
+// 测试 handler 保留显式 `impl Future` 返回，覆盖作者 trait 的非 async-fn 形状。
+#![allow(clippy::manual_async_fn)]
 
+use core::{alloc::Allocator, future::Future};
 use std::{
     alloc::Global,
     net::SocketAddr,
@@ -33,6 +32,7 @@ use abs_art_facade::TrLocalScope;
 use abs_art_mock_clock::{ManualClock, ManualClockApi};
 use buffex_tokio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use cantok_rs::CancellationSource;
+use denco_macro::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
     MptpAuthAttemptPolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
@@ -41,11 +41,14 @@ use mptp_client::{
     TrMptpPluginsManager,
 };
 use mptp_serving::{
-    AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity, AuthMiddleware,
-    DefaultBump, Endpoint, HandlerFuture, MethodSet, MiddlewareFuture, MptpContext, NextFn,
-    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrMiddleware, box_future_,
-    issue_auth_token_cookie_header,
-    x_deps::bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
+    App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
+    AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn,
+    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt,
+    TrFromRequestParts, TrMiddleware, bump_future_, issue_auth_token_cookie_header,
+    x_deps::{
+        abs_str,
+        bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
+    },
 };
 use mptp_smux::{
     K_DEFAULT_SERVING_DOCK, ServeError, client::MptpClient, serving::MptpServlet,
@@ -60,23 +63,19 @@ use mptp_wire::{
     },
 };
 use rpc_core_v1::{
-    client::{
-        AuthManager, ClientPolicy, CredentialError, CredentialRequest, NoCredentialManager,
-        OperationCapabilities, PolicyCallOutcome, TrCredentialManager, TrCredentialProvider,
-        call_endpoint_typed_with_policy_async,
-    },
-    messaging::RpcError,
+    client::{call_endpoint_async, open_push_async},
     serving::{decode_body_async, write_ok_async},
-    stream::{BodyCodec, RpcDataTypeInfo},
+    stream::{BodyCodec, RpcDataTypeInfo, StreamError, TrDataTypeId, TypedJustFlux},
     x_deps::{
         abs_art_facade,
+        abs_async_iter::{TrAsyncIterator, TrFlux},
         abs_buff::SliceBuffRead,
-        abs_cancel::{CancelledToken, NonCancellableToken, TrCancellationToken, TrMayCancel},
+        abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel},
         abs_mm::CoreAlloc,
         abs_mptp::{
             auth::{AuthChallengeError, TrAuthChallenge},
             client::{TrMptpClient, TrRoundtripSession},
-            cookies::{Expiration, TrCookiesJar},
+            cookies::Expiration,
             messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix},
             spec::{Status, StdHeaderKey, access_method::AccessMethod},
         },
@@ -93,9 +92,6 @@ use smux_core::{
     metrics::NoMetrics,
 };
 use tokio::net::{TcpListener, TcpStream};
-
-/// 请求 / 回复的类型元信息：只要求 MessagePack，不固定 Data_Type_Id。
-const K_TEST_INFO: RpcDataTypeInfo = RpcDataTypeInfo::new(BodyCodec::MsgPack);
 
 /// 测试连接的 ring 容量。
 const K_TEST_RING_CAP: usize = 64usize * 1024usize;
@@ -120,10 +116,24 @@ type TestClientCfg = rpc_core_v1::ClientConfig<TestConn>;
 type TestServerCfg = rpc_core_v1::ServingConfig<TestConn>;
 
 /// 测试 router。
-type TestRouter = RadixRouter<TestServerCfg, TestState>;
+type TestRouter = RadixRouter<TestServerCfg>;
 
 /// 测试 servlet。
 type TestServlet = MptpServlet<TestServerCfg, TestRouter>;
+
+/// typed Push 的流元素。
+#[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
+struct PushItem {
+    /// 文本。
+    text: String,
+}
+
+/// 带 allocator 泛型的测试 DTO：客户端与服务端各自用自己的 arena 收发。
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+struct ArenaText<B: Allocator> {
+    /// 文本内容。
+    text: abs_str::String<B>,
+}
 
 /// 服务端共享的测试状态：命中次数与最近一次验证到的凭据。
 struct TestState {
@@ -148,23 +158,42 @@ struct TestState {
     /// 最近一次 `/public` handler 看到的规范路径。
     last_location_: Mutex<String>,
 
+    /// typed Push handler 收到的文本。
+    push_texts_: Mutex<Vec<String>>,
+
     /// 为真时验证器对所有凭据都返回 `Invalid`。
     reject_all_: bool,
+
+    /// `/arena-echo` handler 解码请求体之前的 arena live bytes。
+    arena_before_: AtomicUsize,
+
+    /// `/arena-echo` handler 解码请求体之后的 arena live bytes。
+    arena_during_: AtomicUsize,
+
+    /// 本连接 `MptpServlet` 的 arena 句柄（测试观察回收）。
+    server_bump_: Mutex<Option<DefaultBump>>,
 }
 
 impl TestState {
     /// 构造一份测试状态。
     fn new_(reject_all: bool) -> TestStateArc {
-        Arc::new_in(TestState {
-            public_hits_: AtomicUsize::new(0usize),
-            protected_hits_: AtomicUsize::new(0usize),
-            login_hits_: AtomicUsize::new(0usize),
-            challenge_hits_: AtomicUsize::new(0usize),
-            last_token_: Mutex::new(Vec::new()),
-            last_source_: Mutex::new(Option::None),
-            last_location_: Mutex::new(String::new()),
-            reject_all_: reject_all,
-        }, request_bump_())
+        Arc::new_in(
+            TestState {
+                public_hits_: AtomicUsize::new(0usize),
+                protected_hits_: AtomicUsize::new(0usize),
+                login_hits_: AtomicUsize::new(0usize),
+                challenge_hits_: AtomicUsize::new(0usize),
+                last_token_: Mutex::new(Vec::new()),
+                last_source_: Mutex::new(Option::None),
+                last_location_: Mutex::new(String::new()),
+                push_texts_: Mutex::new(Vec::new()),
+                reject_all_: reject_all,
+                arena_before_: AtomicUsize::new(0usize),
+                arena_during_: AtomicUsize::new(0usize),
+                server_bump_: Mutex::new(Option::None),
+            },
+            request_bump_(),
+        )
     }
 }
 
@@ -209,70 +238,154 @@ impl TrAuthVerifier for TestVerifier {
 /// 未匹配路径的兜底 handler：回 404。
 struct FallbackHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for FallbackHandler_ {
+impl TrEndpointHandler<TestServerCfg> for FallbackHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        async move {
             ctx.session_mut()
                 .response(Status::NotFound)
                 .no_body_async()
                 .await?;
             Result::Ok(())
-        })
+        }
+    }
+}
+
+/// `/typed-push` handler：读取请求 suffix 中的 `PushItem`，回 200 无体。
+struct TypedPushHandler_;
+
+impl TrEndpointHandler<TestServerCfg> for TypedPushHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let texts = {
+                let view = ctx.req_suffix_async().await?;
+                let mut flux = TypedJustFlux::<_, PushItem>::new(view);
+                let mut items = flux.pull_async().await;
+                let mut texts = Vec::new();
+                loop {
+                    match items.next_async().await {
+                        Ok(just) => texts.push(just.take().text),
+                        Err(StreamError::Decode(_)) => break,
+                        Err(err) => {
+                            return Err(ServeError::Target {
+                                detail: err.to_string(),
+                            });
+                        }
+                    }
+                }
+                texts
+            };
+            *state.push_texts_.lock().expect("测试锁未中毒") = texts;
+            ctx.session_mut()
+                .response(Status::Ok)
+                .no_body_async()
+                .await?;
+            Result::Ok(())
+        }
+    }
+}
+
+/// `/arena-echo` handler：用 ctx bump 解码 allocator 泛型 DTO 并原样回写。
+struct ArenaEchoHandler_;
+
+impl TrEndpointHandler<TestServerCfg> for ArenaEchoHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let before = ctx.bump().stats().live_bytes;
+            let decode_alloc = ctx.bump_clone();
+            let value: ArenaText<DefaultBump> =
+                decode_body_async(ctx.session_mut(), decode_alloc).await?;
+            let during = ctx.bump().stats().live_bytes;
+            state.arena_before_.store(before, Ordering::SeqCst);
+            state.arena_during_.store(during, Ordering::SeqCst);
+            write_ok_async(ctx.session_mut(), &value).await?;
+            Result::Ok(())
+        }
     }
 }
 
 /// `/public` handler：无需认证，回显请求体。
 struct PublicHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for PublicHandler_ {
+impl TrEndpointHandler<TestServerCfg> for PublicHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
-            let _ = ctx.state().public_hits_.fetch_add(1usize, Ordering::SeqCst);
-            *ctx.state().last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
-            let name: String = decode_body_async(ctx.session_mut()).await?;
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let app_marker =
+                <App<u64> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试应用服务已装配")
+                    .into_inner();
+            assert_eq!(app_marker, 42u64);
+            let _ = state.public_hits_.fetch_add(1usize, Ordering::SeqCst);
+            *state.last_location_.lock().expect("测试锁未中毒") = ctx.location().to_string();
+            let name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let reply = std::format!("public:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
 /// `/protected` handler：只在认证通过后执行，回显请求体。
 struct ProtectedHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
+impl TrEndpointHandler<TestServerCfg> for ProtectedHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
-            let _ = ctx
-                .state()
-                .protected_hits_
-                .fetch_add(1usize, Ordering::SeqCst);
-            let name: String = decode_body_async(ctx.session_mut()).await?;
+        async move {
+            let state =
+                <Conn<TestStateArc> as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("测试连接状态已装配")
+                    .into_inner();
+            let _ = state.protected_hits_.fetch_add(1usize, Ordering::SeqCst);
+            let caller =
+                <AuthIdentity as TrFromRequestParts<TestServerCfg>>::from_request_parts(ctx)
+                    .expect("认证中间件应写入身份");
+            assert_eq!(caller.subject(), b"u");
+            let name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let reply = std::format!("protected:{name}");
             write_ok_async(ctx.session_mut(), &reply).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
@@ -281,21 +394,21 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ProtectedHandler_ {
 /// 用于验证 401 回复体未读时，旧会话释放后服务端仍能接受重试的新会话。
 struct ChallengeBodyHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
+impl TrEndpointHandler<TestServerCfg> for ChallengeBodyHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
-            let _ = ctx
-                .state()
-                .challenge_hits_
-                .fetch_add(1usize, Ordering::SeqCst);
-            let _name: String = decode_body_async(ctx.session_mut()).await?;
+        async move {
+            let state = ctx
+                .connection_services()
+                .get::<TestStateArc>()
+                .expect("测试状态已装配");
+            let _ = state.challenge_hits_.fetch_add(1usize, Ordering::SeqCst);
+            let _name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let alloc = ctx.session().allocator();
             let challenge = AuthChallenge::new(AuthChallengeError::MissingToken, alloc.clone());
             let challenge_header =
@@ -310,25 +423,28 @@ impl TrEndpointHandler<TestServerCfg, TestState> for ChallengeBodyHandler_ {
             let mut reader = SliceBuffRead::new(&body[..]);
             builder.sized_async(&mut reader, body.len()).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
 /// `/login` handler：公共资源，签发 `token-1`。
 struct LoginHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for LoginHandler_ {
+impl TrEndpointHandler<TestServerCfg> for LoginHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
-            let _ = ctx.state().login_hits_.fetch_add(1usize, Ordering::SeqCst);
-            let _name: String = decode_body_async(ctx.session_mut()).await?;
+        async move {
+            let state = ctx
+                .connection_services()
+                .get::<TestStateArc>()
+                .expect("测试状态已装配");
+            let _ = state.login_hits_.fetch_add(1usize, Ordering::SeqCst);
+            let _name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"token-1", alloc.clone()).map_err(|err| {
                 ServeError::Target {
@@ -348,24 +464,23 @@ impl TrEndpointHandler<TestServerCfg, TestState> for LoginHandler_ {
                 .add(StdHeaderKey::Set_Cookie, header);
             write_ok_async(ctx.session_mut(), &"login-ok".to_string()).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
 /// `/rotate` handler：认证通过后签发 `token-2`，验证成功响应上的轮换。
 struct RotateHandler_;
 
-impl TrEndpointHandler<TestServerCfg, TestState> for RotateHandler_ {
+impl TrEndpointHandler<TestServerCfg> for RotateHandler_ {
     fn handle<'f, 'x>(
         &'x self,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-    ) -> HandlerFuture<'x>
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
     where
         'f: 'x,
     {
-        let bump = ctx.bump_clone();
-        box_future_(bump, async move {
-            let _name: String = decode_body_async(ctx.session_mut()).await?;
+        async move {
+            let _name: String = decode_body_async(ctx.session_mut(), Global).await?;
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"token-2", alloc.clone()).map_err(|err| {
                 ServeError::Target {
@@ -385,25 +500,25 @@ impl TrEndpointHandler<TestServerCfg, TestState> for RotateHandler_ {
                 .add(StdHeaderKey::Set_Cookie, header);
             write_ok_async(ctx.session_mut(), &"rotated".to_string()).await?;
             Result::Ok(())
-        })
+        }
     }
 }
 
 /// 在 `/protected` 请求上预先挂一条 pending `Set-Cookie`，验证短路响应也会合并 pending 头。
 struct ProbeMiddleware_;
 
-impl TrMiddleware<TestServerCfg, TestState> for ProbeMiddleware_ {
+impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
     fn call<'x, 'f>(
         &'x self,
-        _endpoint: &'x Endpoint<TestServerCfg, TestState>,
-        ctx: &'x mut MptpContext<'f, TestServerCfg, TestState>,
-        next: &'x mut NextFn<'x, 'f, TestServerCfg, TestState>,
+        _endpoint: &'x Endpoint<TestServerCfg>,
+        ctx: &'x mut MptpContext<'f, TestServerCfg>,
+        next: &'x mut NextFn<'x, 'f, TestServerCfg>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        box_future_(bump, async move {
+        bump_future_(bump, async move {
             if ctx.location() == "/protected" {
                 let alloc = ctx.session().allocator();
                 let directive = SetCookieDirective::new(
@@ -434,9 +549,14 @@ fn request_bump_() -> DefaultBump {
 /// 装配测试 router：探针中间件 → 认证中间件 → 端点。
 fn build_router_(state: TestStateArc) -> TestRouter {
     let bump = request_bump_();
-    let root: Arc<dyn TrEndpointHandler<TestServerCfg, TestState>, DefaultBump> =
+    let root: Arc<dyn TrEndpointHandlerBumpExt<TestServerCfg>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump.clone());
-    let router = RadixRouter::<TestServerCfg, TestState>::new_with_state(root, Arc::clone(&state));
+    let mut app_store = AppServices::new_in(bump.clone());
+    app_store.insert(42u64);
+    let app_services = Arc::new_in(app_store, bump.clone());
+    let mut connection_services = AppServices::new_connection_in(&app_services, bump.clone());
+    connection_services.insert(Arc::clone(&state));
+    let router = RadixRouter::<TestServerCfg>::new_in(root, connection_services, bump.clone());
     let router = router
         .use_middleware(ProbeMiddleware_)
         .use_middleware(AuthMiddleware::new(TestVerifier { state_: state }));
@@ -460,13 +580,21 @@ fn build_router_(state: TestStateArc) -> TestRouter {
         ))
         .expect("绑定 public")
         .bind_endpoint(
-            Endpoint::new("protected", MethodSet::CALL, Arc::new_in(ProtectedHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "protected",
+                MethodSet::CALL,
+                Arc::new_in(ProtectedHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 protected")
         .bind_endpoint(
-            Endpoint::new("rotate", MethodSet::CALL, Arc::new_in(RotateHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "rotate",
+                MethodSet::CALL,
+                Arc::new_in(RotateHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 rotate")
         .bind_endpoint(Endpoint::new(
@@ -475,87 +603,36 @@ fn build_router_(state: TestStateArc) -> TestRouter {
             Arc::new_in(ChallengeBodyHandler_, bump.clone()),
         ))
         .expect("绑定 challenge-body")
+        .bind_endpoint(Endpoint::new(
+            "arena-echo",
+            MethodSet::CALL,
+            Arc::new_in(ArenaEchoHandler_, bump.clone()),
+        ))
+        .expect("绑定 arena-echo")
         .bind_endpoint(
-            Endpoint::new("stream-pull", MethodSet::PULL, Arc::new_in(FallbackHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "stream-pull",
+                MethodSet::PULL,
+                Arc::new_in(FallbackHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 stream-pull")
         .bind_endpoint(
-            Endpoint::new("stream-push", MethodSet::PUSH, Arc::new_in(FallbackHandler_, bump.clone()))
-                .with_metadata(require_read()),
+            Endpoint::new(
+                "stream-push",
+                MethodSet::PUSH,
+                Arc::new_in(FallbackHandler_, bump.clone()),
+            )
+            .with_metadata(require_read()),
         )
         .expect("绑定 stream-push")
-}
-
-/// 一次带策略的 typed unary 调用辅助。
-async fn call_generic_<M>(
-    client: &MptpClient<TestClientCfg>,
-    policy: &ClientPolicy<M>,
-    location: &'static str,
-    body: &str,
-    capabilities: OperationCapabilities,
-    extra_headers: Option<&Headers<Global>>,
-) -> PolicyCallOutcome<String>
-where
-    M: TrCredentialManager,
-{
-    call_endpoint_typed_with_policy_async(
-        client,
-        AccessMethod::Call,
-        location,
-        &K_TEST_INFO,
-        body.to_string(),
-        extra_headers,
-        policy,
-        capabilities,
-        Duration::ZERO,
-    )
-    .may_cancel_with(NonCancellableToken::new())
-    .await
-}
-
-/// 结构化登录提供者：通过同一连接的另一个 `MptpClient` 调 `/login`。
-struct LoginProvider {
-    /// 登录用的客户端（与主客户端共享同一 smux 连接）。
-    client_: MptpClient<TestClientCfg>,
-
-    /// 登录用的策略：共享 cookie jar，但没有凭据管理器，避免递归。
-    policy_: ClientPolicy<NoCredentialManager>,
-}
-
-impl TrCredentialProvider for LoginProvider {
-    fn login_async<'f>(
-        &'f self,
-        _request: &'f CredentialRequest,
-    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<(), CredentialError>> {
-        LoginFutureAsync::new(self)
-    }
-}
-
-#[allow(clippy::needless_lifetimes)]
-#[gen_may_cancel_future(LoginFuture, pub(crate), new(pub(crate)))]
-async fn login_future_<'f, K>(provider: &'f LoginProvider, cancel: K) -> Result<(), CredentialError>
-where
-    K: TrCancellationToken,
-{
-    let outcome: PolicyCallOutcome<String> = call_endpoint_typed_with_policy_async(
-        &provider.client_,
-        AccessMethod::Call,
-        "/login",
-        &K_TEST_INFO,
-        "login".to_string(),
-        Option::None,
-        &provider.policy_,
-        OperationCapabilities::unary_login(),
-        Duration::ZERO,
-    )
-    .may_cancel_with(cancel.child_token())
-    .await;
-    if outcome.result().is_ok() {
-        Result::Ok(())
-    } else {
-        Result::Err(CredentialError::Failed(String::from("登录失败")))
-    }
+        .bind_endpoint(Endpoint::new(
+            "typed-push",
+            MethodSet::PUSH,
+            Arc::new_in(TypedPushHandler_, bump.clone()),
+        ))
+        .expect("绑定 typed-push")
 }
 
 /// 在真实连接上执行一段客户端动作；服务端监听循环与之并发运行。
@@ -636,7 +713,9 @@ where
     let client = MptpClient::<TestClientCfg>::new(shared.clone());
     let login_client = MptpClient::<TestClientCfg>::new(shared);
 
-    let servlet = TestServlet::new(build_router_(Arc::clone(&state)));
+    let servlet_bump = request_bump_();
+    *state.server_bump_.lock().expect("测试锁未中毒") = Option::Some(servlet_bump.clone());
+    let servlet = TestServlet::new_with(build_router_(Arc::clone(&state)), servlet_bump);
     let mut binding = server_conn
         .bind_async(Dock::new(u32::from(K_DEFAULT_SERVING_DOCK)))
         .await
@@ -673,346 +752,6 @@ where
     })
     .join()
     .expect("测试线程不应 panic")
-}
-
-/// 构造共享 jar 的客户端策略与登录提供者。
-fn build_policy_(
-    jar: &Arc<InMemCookiesJar<Global>>,
-    login_client: MptpClient<TestClientCfg>,
-) -> ClientPolicy<AuthManager<LoginProvider>> {
-    let login_policy = ClientPolicy::new()
-        .with_cookie_jar(Arc::clone(jar))
-        .with_cookie_default_host("test.local")
-        .with_cookie_secure(true);
-    let provider = LoginProvider {
-        client_: login_client,
-        policy_: login_policy,
-    };
-    ClientPolicy::new()
-        .with_cookie_jar(Arc::clone(jar))
-        .with_cookie_default_host("test.local")
-        .with_cookie_secure(true)
-        .with_auth(AuthManager::new(provider))
-}
-
-async fn auth_retry_and_rotation_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    let jar_for_client = Arc::clone(&jar);
-    with_connection_(state, move |client, login_client, state| {
-        let policy = build_policy_(&jar_for_client, login_client);
-        async move {
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/public",
-                "p",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(
-                outcome.result().as_ref().ok().map(String::as_str),
-                Some("public:p")
-            );
-            assert_eq!(outcome.attempts(), 1u32);
-            assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
-
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "x",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(
-                outcome.result().as_ref().ok().map(String::as_str),
-                Some("protected:x")
-            );
-            assert_eq!(outcome.attempts(), 2u32);
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(
-                *state.last_source_.lock().expect("测试锁未中毒"),
-                Some(AuthCredentialSource::AuthTokenCookie)
-            );
-
-            let mut extra = Headers::new_in(Global);
-            extra.set_text(StdHeaderKey::Authorization, "noscope");
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "x",
-                OperationCapabilities::unary_idempotent(),
-                Some(&extra),
-            )
-            .await;
-            assert_eq!(outcome.attempts(), 1u32);
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(
-                outcome.challenge().map(|challenge| challenge.error()),
-                Some(AuthChallengeError::InsufficientScope)
-            );
-            assert!(matches!(
-                outcome.result(),
-                Result::Err(RpcError::Remote { status, .. }) if *status == Status::Forbidden
-            ));
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
-
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/rotate",
-                "r",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert!(outcome.result().is_ok());
-            assert_eq!(outcome.attempts(), 1u32);
-            assert_eq!(*state.last_token_.lock().expect("测试锁未中毒"), b"token-1");
-
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "y",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(
-                outcome.result().as_ref().ok().map(String::as_str),
-                Some("protected:y")
-            );
-            assert_eq!(*state.last_token_.lock().expect("测试锁未中毒"), b"token-2");
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 2usize);
-
-            let cancelled: PolicyCallOutcome<String> = call_endpoint_typed_with_policy_async(
-                &client,
-                AccessMethod::Call,
-                "/public",
-                &K_TEST_INFO,
-                "z".to_string(),
-                Option::None,
-                &policy,
-                OperationCapabilities::unary_idempotent(),
-                Duration::ZERO,
-            )
-            .may_cancel_with(CancelledToken::new())
-            .await;
-            assert!(matches!(
-                cancelled.result(),
-                Result::Err(RpcError::Cancelled)
-            ));
-            assert_eq!(cancelled.attempts(), 0u32);
-            assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
-        }
-    })
-    .await;
-}
-
-async fn challenges_and_pending_headers_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    with_connection_(state, move |client, _login_client, state| async move {
-        let policy = ClientPolicy::new()
-            .with_cookie_jar(Arc::clone(&jar))
-            .with_cookie_default_host("test.local")
-            .with_cookie_secure(true);
-
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/protected",
-            "x",
-            OperationCapabilities::unary_idempotent(),
-            Option::None,
-        )
-        .await;
-        assert_eq!(outcome.attempts(), 1u32);
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
-        let challenge = outcome.challenge().expect("401 应带挑战");
-        assert_eq!(challenge.error(), AuthChallengeError::MissingToken);
-        assert_eq!(challenge.realm(), Some("test-realm"));
-        assert_eq!(challenge.scopes().collect::<Vec<_>>(), vec!["read"]);
-        assert_eq!(challenge.scheme(), Some("session"));
-        assert_eq!(challenge.login_location(), Some("/login"));
-        assert!(matches!(
-            outcome.result(),
-            Result::Err(RpcError::Remote { status, .. }) if *status == Status::Unauthorized
-        ));
-
-        let target =
-            CookieRequestTarget::from_parts(Option::Some("test.local"), "/protected", true, Global)
-                .expect("构造 cookie 目标");
-        let cookies = policy
-            .cookie_jar()
-            .get_cookies_async(&target, Duration::ZERO)
-            .may_cancel_with(NonCancellableToken::new())
-            .await
-            .expect("读取 jar")
-            .collect::<Vec<_>>();
-        assert!(
-            cookies
-                .iter()
-                .any(|cookie| cookie.key().as_text() == Some("mptp.probe")),
-            "401 短路响应也应合并 pending Set-Cookie 并写入 jar"
-        );
-
-        let mut invalid = Headers::new_in(Global);
-        invalid.set_text(StdHeaderKey::Authorization, "invalid");
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/protected",
-            "x",
-            OperationCapabilities::unary_idempotent(),
-            Some(&invalid),
-        )
-        .await;
-        assert_eq!(outcome.attempts(), 1u32);
-        assert_eq!(
-            outcome.challenge().map(|challenge| challenge.error()),
-            Some(AuthChallengeError::InvalidToken)
-        );
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
-
-        let mut good = Headers::new_in(Global);
-        good.set_text(StdHeaderKey::Authorization, "token-1");
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/protected",
-            "ok",
-            OperationCapabilities::unary_idempotent(),
-            Some(&good),
-        )
-        .await;
-        assert_eq!(
-            outcome.result().as_ref().ok().map(String::as_str),
-            Some("protected:ok")
-        );
-        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
-        assert_eq!(
-            *state.last_source_.lock().expect("测试锁未中毒"),
-            Some(AuthCredentialSource::Authorization)
-        );
-    })
-    .await;
-}
-
-async fn singleflight_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    let jar_for_client = Arc::clone(&jar);
-    with_connection_(state, move |client, login_client, state| {
-        let policy = build_policy_(&jar_for_client, login_client);
-        async move {
-            let (first, second, third) = tokio::join!(
-                call_generic_(
-                    &client,
-                    &policy,
-                    "/protected",
-                    "a",
-                    OperationCapabilities::unary_idempotent(),
-                    Option::None,
-                ),
-                call_generic_(
-                    &client,
-                    &policy,
-                    "/protected",
-                    "b",
-                    OperationCapabilities::unary_idempotent(),
-                    Option::None,
-                ),
-                call_generic_(
-                    &client,
-                    &policy,
-                    "/protected",
-                    "c",
-                    OperationCapabilities::unary_idempotent(),
-                    Option::None,
-                ),
-            );
-            for outcome in [first, second, third] {
-                assert!(outcome.result().is_ok(), "并发请求最终都应成功");
-            }
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 3usize);
-        }
-    })
-    .await;
-}
-
-async fn budget_scenario_() {
-    let state = TestState::new_(true);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    let jar_for_client = Arc::clone(&jar);
-    with_connection_(state, move |client, login_client, state| {
-        let policy = build_policy_(&jar_for_client, login_client);
-        async move {
-            let outcome = call_generic_(
-                &client,
-                &policy,
-                "/protected",
-                "x",
-                OperationCapabilities::unary_idempotent(),
-                Option::None,
-            )
-            .await;
-            assert_eq!(outcome.attempts(), 2u32);
-            assert_eq!(state.login_hits_.load(Ordering::SeqCst), 1usize);
-            assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 0usize);
-            assert_eq!(
-                outcome.challenge().map(|challenge| challenge.error()),
-                Some(AuthChallengeError::InvalidToken)
-            );
-            assert!(matches!(
-                outcome.result(),
-                Result::Err(RpcError::Remote { status, .. }) if *status == Status::Unauthorized
-            ));
-        }
-    })
-    .await;
-}
-
-async fn canonical_path_scenario_() {
-    let state = TestState::new_(false);
-    let jar = Arc::new(InMemCookiesJar::new(Global));
-    with_connection_(state, move |client, _login_client, state| async move {
-        let policy = ClientPolicy::new()
-            .with_cookie_jar(Arc::clone(&jar))
-            .with_cookie_default_host("test.local")
-            .with_cookie_secure(true);
-        let outcome = call_generic_(
-            &client,
-            &policy,
-            "/a/../public//",
-            "canon",
-            OperationCapabilities::unary_idempotent(),
-            Option::None,
-        )
-        .await;
-        assert_eq!(
-            outcome.result().as_ref().ok().map(String::as_str),
-            Some("public:canon")
-        );
-        assert_eq!(outcome.attempts(), 1u32);
-        assert_eq!(state.public_hits_.load(Ordering::SeqCst), 1usize);
-        assert_eq!(
-            state.last_location_.lock().expect("测试锁未中毒").as_str(),
-            "/public/"
-        );
-        let target = policy
-            .cookie_request_target("/a/../public//")
-            .expect("有默认 host 应能构造目标");
-        assert_eq!(target.path_str(), "/public/");
-    })
-    .await;
 }
 
 /// 仅挂 cookie 插件的客户端插件组合：共享 cookie jar，无凭据、无自动重试。
@@ -1583,6 +1322,47 @@ async fn raw_pluggable_cancel_acquire_scenario_() {
     .await;
 }
 
+/// typed Push：客户端通过 `open_push_async` 写两个 `PushItem`，服务端逐项读出。
+async fn typed_push_scenario_() {
+    let state = TestState::new_(false);
+    with_connection_(state, move |client, _login_client, state| async move {
+        let client = PluggableMptpClient::new(client, MptpPlugins::empty());
+        let info = RpcDataTypeInfo::new(BodyCodec::MsgPack)
+            .with_request_suffix(<PushItem as TrDataTypeId>::DATA_TYPE_ID);
+        let mut flux = open_push_async::<
+            TestClientCfg,
+            MptpPlugins,
+            mptp_smux::DefaultBump,
+            PushItem,
+        >(&client, "/typed-push", info)
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .expect("打开 typed Push 流");
+        let mut slots = flux.pull_async().await;
+        let first = slots.next_async().await.expect("取第一个 Push 槽");
+        first
+            .set_async(PushItem {
+                text: String::from("one"),
+            })
+            .await
+            .expect("写第一个 Push 元素");
+        let second = slots.next_async().await.expect("取第二个 Push 槽");
+        second
+            .set_async(PushItem {
+                text: String::from("two"),
+            })
+            .await
+            .expect("写第二个 Push 元素");
+        let response = slots.finish_async().await.expect("结束 Push 写流");
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(
+            state.push_texts_.lock().expect("测试锁未中毒").as_slice(),
+            ["one".to_string(), "two".to_string()]
+        );
+    })
+    .await;
+}
+
 /// 通过通用 `TrMptpClientBumpExt` 方法糖在真实连接上发送带请求体与后缀的 `Call`。
 async fn generic_request_builder_scenario_() {
     let state = TestState::new_(false);
@@ -1800,100 +1580,123 @@ fn policy_e2e_generic_request_builder_() {
     run_isolated_(generic_request_builder_scenario_);
 }
 
-/// 测试真实连接下的公共/受保护资源、可重放 unary 认证重试一次、cookie 自动携带、
-/// 成功响应轮换、403 不重试与取消后不再发请求。
-/// Test public/protected resources, one auth retry for a replayable unary, automatic cookie
-/// attach, rotation on a successful response, no retry on 403, and no request after cancel
-/// over a real connection.
+/// 测试真实连接下 typed Push 流：`open_push_async` 写入的两个元素被服务端完整读出。
+/// Test the typed Push stream over a real connection: two elements written through
+/// `open_push_async` are fully read by the server.
 ///
-/// - 手段：在真实 TCP + smux 连接上装配服务端 router + auth middleware 与客户端
-///   `ClientPolicy`；依次调用公共资源、受保护资源、带显式 `Authorization` 的 403、
-///   `/rotate` 与预取消的调用。
-/// - 判断：首次受保护调用 401 后登录一次并重试成功（attempts=2、handler 只执行一次）；
-///   403 不触发登录且 attempts=1；轮换后后续请求携带 token-2；取消调用 attempts=0 且
-///   handler 命中数不变。
+/// - 手段：在真实 TCP + smux 连接上，用 `PluggableMptpClient` 打开 `/typed-push` 的
+///   `open_push_async` 流，写入两个 `PushItem` 并 `finish_async`。
+/// - 判断：回复状态为 200；服务端 handler 记录的文本依次为 `one`、`two`。
 ///
-/// - Means: wire a server router + auth middleware and a client `ClientPolicy` over a
-///   real TCP + smux connection; call the public resource, the protected resource, a 403
-///   with explicit `Authorization`, `/rotate` and a pre-cancelled call.
-/// - Verdict: the first protected call gets 401, logs in once and retries successfully
-///   (attempts = 2, handler runs once); 403 does not trigger login and uses attempts = 1;
-///   after rotation the next request carries token-2; the cancelled call has attempts = 0
-///   and does not change the handler hit count.
+/// - Means: over a real TCP + smux connection, open a `/typed-push` stream via
+///   `open_push_async`, write two `PushItem`s and `finish_async`.
+/// - Verdict: the response status is 200 and the server handler recorded `one`, `two`.
 #[test]
-fn policy_e2e_auth_retry_and_rotation_() {
-    run_isolated_(auth_retry_and_rotation_scenario_);
+fn policy_e2e_typed_push_stream_() {
+    run_isolated_(typed_push_scenario_);
 }
 
-/// 测试真实连接下的 401/403 挑战短路、pending `Set-Cookie` 合并与显式 Authorization 优先级。
-/// Test 401/403 challenge short-circuiting, pending `Set-Cookie` merging and explicit
-/// Authorization precedence over a real connection.
+/// 测试客户端 unary 响应进入 Client arena、服务端请求体进入 MptpContext arena 并在
+/// handler 返回后由 BumpListAlloc 回收。
+/// Test that a client unary response is allocated in the client arena and that the server
+/// request body is allocated in the `MptpContext` arena and reclaimed after the handler.
 ///
-/// - 手段：使用不带凭据管理器的 `ClientPolicy` 调用受保护资源：无凭据、非法
-///   `Authorization`、有效 `Authorization` 各一次，并检查 jar。
-/// - 判断：无凭据返回 401 MissingToken 且挑战字段与元数据一致、handler 未执行；401 响应
-///   的 pending `Set-Cookie` 写入 jar；非法凭据返回 InvalidToken；有效 `Authorization`
-///   放行且凭据来源为 `Authorization`。
+/// - 手段：在同一真实连接上用客户端的 `DefaultBump`（`BigPage<MostFullFirst>`）调用
+///   `/arena-echo`；服务端 handler 用 `ctx.bump_clone()` 解码
+///   `ArenaText<DefaultBump>`（`BigPage<SegregatedFit>`），客户端响应解码使用客户端
+///   arena；比较两端 bump 的 `live_bytes`，并等待 servlet arena 回落到调用前基线。
+/// - 判断：客户端收到回复时客户端 arena 的 `live_bytes` 增长，drop 回复后回到基线；服务端
+///   handler 解码后 live bytes 大于解码前，请求结束后 servlet arena 回到基线。
 ///
-/// - Means: call the protected resource with a credential-manager-free `ClientPolicy`
-///   three times (no credential, invalid `Authorization`, valid `Authorization`) and
-///   inspect the jar.
-/// - Verdict: missing credentials yield 401 MissingToken with metadata fields and no
-///   handler run; the pending `Set-Cookie` on the 401 response reaches the jar; invalid
-///   credentials yield InvalidToken; valid `Authorization` passes with source
-///   `Authorization`.
+/// - Means: call `/arena-echo` over one real connection with the client `DefaultBump`
+///   (`BigPage<MostFullFirst>`); the server handler decodes `ArenaText<DefaultBump>`
+///   (`BigPage<SegregatedFit>`) via `ctx.bump_clone()` while the client decodes the
+///   response into its own arena; compare `live_bytes` on both sides and wait for the
+///   servlet arena to return to its pre-request baseline.
+/// - Verdict: the client arena grows while the reply is alive and returns to baseline after
+///   drop; the server observes growth during decoding and its arena returns to baseline
+///   after the request ends.
 #[test]
-fn policy_e2e_challenges_and_pending_headers_() {
-    run_isolated_(challenges_and_pending_headers_scenario_);
-}
+fn client_and_server_allocator_arenas_() {
+    run_isolated_(|| async {
+        let state = TestState::new_(false);
+        let state_for_action = Arc::clone(&state);
+        with_connection_(state, move |client, _login_client, state| {
+            let _ = state_for_action;
+            async move {
+                let client_bump = client.bump().clone();
+                let baseline_client = client_bump.stats().live_bytes;
+                let baseline_server = state
+                    .server_bump_
+                    .lock()
+                    .expect("测试锁未中毒")
+                    .as_ref()
+                    .expect("server bump 已保存")
+                    .stats()
+                    .live_bytes;
+                let plug = PluggableMptpClient::new(client, MptpPlugins::empty());
+                let request = ArenaText {
+                    text: abs_str::String::from_str_in("arena-hello", client_bump.clone()),
+                };
+                let reply: ArenaText<mptp_smux::DefaultBump> = call_endpoint_async::<
+                    TestClientCfg,
+                    MptpPlugins,
+                    mptp_smux::DefaultBump,
+                    mptp_smux::DefaultBump,
+                    ArenaText<mptp_smux::DefaultBump>,
+                    ArenaText<mptp_smux::DefaultBump>,
+                >(
+                    &plug,
+                    AccessMethod::Call,
+                    "arena-echo",
+                    request,
+                    client_bump.clone(),
+                )
+                .may_cancel_with(NonCancellableToken::new())
+                .await
+                .expect("arena echo 调用应成功");
+                assert_eq!(reply.text.as_str(), "arena-hello");
+                assert!(
+                    client_bump.stats().live_bytes > baseline_client,
+                    "响应的字符串应分配在 Client arena"
+                );
 
-/// 测试真实连接下同一认证域的并发请求只触发一次登录（singleflight）。
-/// Test that concurrent requests in the same auth domain trigger only one login
-/// (singleflight) over a real connection.
-///
-/// - 手段：同一 `ClientPolicy` 并发发起三个无凭据的受保护 unary 调用。
-/// - 判断：三个调用最终都成功；登录 handler 只命中一次；受保护 handler 命中三次。
-///
-/// - Means: run three credential-free protected unary calls concurrently on one
-///   `ClientPolicy`.
-/// - Verdict: all three succeed; the login handler runs once; the protected handler runs
-///   three times.
-#[test]
-fn policy_e2e_singleflight_() {
-    run_isolated_(singleflight_scenario_);
-}
+                let before = state.arena_before_.load(Ordering::SeqCst);
+                let during = state.arena_during_.load(Ordering::SeqCst);
+                assert!(
+                    during > before,
+                    "服务端请求体应分配在 MptpContext 的 arena（before={before}, during={during}）"
+                );
 
-/// 测试真实连接下认证重试预算耗尽后返回最后一次 401，而不是无限循环。
-/// Test that exhausting the auth retry budget returns the last 401 instead of looping
-/// over a real connection.
-///
-/// - 手段：使用对所有凭据都返回 `Invalid` 的验证器，发送一次无凭据的可重放受保护
-///   unary 调用。
-/// - 判断：登录只发生一次；共尝试两次；handler 从未执行；最终挑战为 InvalidToken 且
-///   结果是 401。
-///
-/// - Means: use a verifier that rejects every credential and send one credential-free
-///   replayable protected unary call.
-/// - Verdict: login happens once; there are two attempts; the handler never runs; the
-///   final challenge is InvalidToken and the result is 401.
-#[test]
-fn policy_e2e_budget_() {
-    run_isolated_(budget_scenario_);
-}
+                drop(reply);
+                assert_eq!(
+                    client_bump.stats().live_bytes,
+                    baseline_client,
+                    "客户端回复 DTO drop 后块应归还 Client arena"
+                );
 
-/// 测试真实连接下服务端请求入口与客户端 cookie 目标使用同一份 canonical path。
-/// Test that the server request entry and the client cookie target use the same canonical
-/// path over a real connection.
-///
-/// - 手段：用包含 dot-segment、重复斜杠与尾斜杠的 `/a/../public//` 发起公共调用，并同时
-///   构造客户端 cookie 目标。
-/// - 判断：调用成功；handler 看到的 location 与 cookie target 的 path 都是 `/public/`。
-///
-/// - Means: call the public endpoint with `/a/../public//` (dot segment, repeated slash and
-///   trailing slash) and also build a client cookie target for the same input.
-/// - Verdict: the call succeeds; the handler sees `/public/` and the cookie target path is
-///   also `/public/`.
-#[test]
-fn policy_e2e_canonical_path_() {
-    run_isolated_(canonical_path_scenario_);
+                let server_bump = state
+                    .server_bump_
+                    .lock()
+                    .expect("测试锁未中毒")
+                    .as_ref()
+                    .expect("server bump 已保存")
+                    .clone();
+                let mut reclaimed = false;
+                for _ in 0..100usize {
+                    if server_bump.stats().live_bytes <= baseline_server {
+                        reclaimed = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5u64)).await;
+                }
+                assert!(
+                    reclaimed,
+                    "请求结束后 servlet arena 应回落到基线（baseline={baseline_server}, now={}）",
+                    server_bump.stats().live_bytes
+                );
+            }
+        })
+        .await
+    });
 }

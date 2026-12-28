@@ -13,6 +13,7 @@
 
 use alloc::{rc::Rc, string::ToString};
 use core::{
+    alloc::AllocatorClone,
     cell::RefCell,
     future::{Ready, ready},
     marker::PhantomData,
@@ -21,6 +22,7 @@ use core::{
 use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_buff::{TrBuffFlush, TrBuffWrite};
 use abs_cancel::{NonCancellableToken, TrMayCancel};
+use abs_denco::message::TrEncode;
 use mptp_smux::{
     client::{
         RequestSuffixStream, RequestSuffixWriter, Response,
@@ -30,10 +32,10 @@ use mptp_smux::{
         ResponseSuffixWriter, SuffixStream,
         config::{ChannelTx as ServingChannelTx, TrConfig},
     },
+    x_deps::bumplist_alloc::TrBumpListAlloc,
 };
 
 use crate::{
-    codec_::TrBodyCodec,
     stream::{StreamError, StreamFuture},
     x_deps::{abs_async_iter, abs_buff, abs_cancel, mptp_smux},
 };
@@ -75,9 +77,10 @@ pub trait TrSuffixFinish<'f>: TrSuffixWrite + 'f {
     fn finish_async(self) -> StreamFuture<'f, Self::FinishOutput>;
 }
 
-impl<'b, C> TrSuffixWrite for SuffixStream<'b, C>
+impl<'b, C, B> TrSuffixWrite for SuffixStream<'b, C, B>
 where
-    C: TrConfig,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     ServingChannelTx<C>: TrBuffWrite<u8>,
 {
     type Writer<'x>
@@ -90,9 +93,10 @@ where
     }
 }
 
-impl<'b, C> TrSuffixFinish<'b> for SuffixStream<'b, C>
+impl<'b, C, B> TrSuffixFinish<'b> for SuffixStream<'b, C, B>
 where
-    C: TrConfig,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     type FinishOutput = ();
 
@@ -106,9 +110,11 @@ where
     }
 }
 
-impl<C> TrSuffixWrite for RequestSuffixStream<C>
+impl<C, P, B> TrSuffixWrite for RequestSuffixStream<C, P, B>
 where
-    C: ClientConfig,
+    C: ClientConfig<B>,
+    P: mptp_smux::x_deps::abs_mptp::messaging::TrRequestPrefix,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
     ClientChannelTx<C>: TrBuffWrite<u8>,
 {
     type Writer<'x>
@@ -121,15 +127,17 @@ where
     }
 }
 
-impl<'a, C> TrSuffixFinish<'a> for RequestSuffixStream<C>
+impl<'a, C, P, B> TrSuffixFinish<'a> for RequestSuffixStream<C, P, B>
 where
-    C: ClientConfig,
+    C: ClientConfig<B>,
+    P: mptp_smux::x_deps::abs_mptp::messaging::TrRequestPrefix + 'a,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'a,
     mptp_smux::client::config::ChannelRx<C>:
         abs_buff::TrBuffRead<u8> + abs_buff::buffer::TrConsumerState,
 {
-    type FinishOutput = Response<C>;
+    type FinishOutput = Response<C, P, B>;
 
-    fn finish_async(self) -> StreamFuture<'a, Response<C>> {
+    fn finish_async(self) -> StreamFuture<'a, Response<C, P, B>> {
         StreamFuture::new(async move {
             RequestSuffixStream::finish_async(self)
                 .may_cancel_with(NonCancellableToken::new())
@@ -169,7 +177,7 @@ pub struct Slot<'f, T, W> {
 
 impl<'f, T, W> Slot<'f, T, W>
 where
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
     W: TrSuffixWrite + 'f,
 {
     /// 把 `value` 直接编码进底层 suffix 的写 buff。
@@ -313,7 +321,7 @@ where
 impl<'f, W, T> TrFlux<Slot<'f, T, W>> for TypedSlotFlux<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
 {
     type Iter<'x>
         = SlotIter<'f, W, T>
@@ -349,7 +357,7 @@ pub struct SlotIter<'f, W, T> {
 impl<'f, W, T> SlotIter<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
 {
     /// 结束写流：半关闭 writer 并完成收尾（客户端读回复 / 服务端 `finish`）。
     ///
@@ -377,7 +385,7 @@ where
 impl<'f, W, T> TrAsyncIterator for SlotIter<'f, W, T>
 where
     W: TrSuffixWrite + 'f,
-    T: TrBodyCodec + 'f,
+    T: TrEncode + 'f,
 {
     type Item = Slot<'f, T, W>;
 
@@ -537,12 +545,14 @@ mod tests_ {
         let mut src = SliceBuffRead::new(bytes);
         let first = crate::messaging::body_::decode_from_async_::<String, _, _>(
             &mut src,
+            alloc::alloc::Global,
             NonCancellableToken::new(),
         )
         .await
         .expect("解第一个值");
         let second = crate::messaging::body_::decode_from_async_::<String, _, _>(
             &mut src,
+            alloc::alloc::Global,
             NonCancellableToken::new(),
         )
         .await

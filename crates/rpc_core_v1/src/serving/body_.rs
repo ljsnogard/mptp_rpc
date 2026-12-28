@@ -20,18 +20,19 @@
 //! bodies: the ring is a concurrency window, never a message-size limit.
 
 use alloc::string::{String, ToString};
-use core::mem::MaybeUninit;
+use core::{alloc::AllocatorClone, mem::MaybeUninit};
 
 use abs_cancel::NonCancellableToken;
+use abs_denco::message::{TrDecode, TrEncode};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use futures::future::join;
 use mptp_smux::{
     ServeError,
     serving::{ServingSession, SuffixStream, config::TrConfig},
+    x_deps::bumplist_alloc::TrBumpListAlloc,
 };
 
 use crate::{
-    codec_::TrBodyCodec,
     messaging::body_::{BodyRing_, K_BODY_RING_CAP_, encode_into_async_},
     serving::types_::{RpcDataTypeInfo, typed_response},
     x_deps::{abs_cancel, abs_mptp},
@@ -49,19 +50,28 @@ pub trait TrReplyError {
     fn message(&self) -> String;
 }
 
-/// 从请求体解码出一个 owned 值。
+/// 从请求体解码出一个 owned 值，并用调用者传入的 arena 承载分配。
+///
+/// `alloc` 必须与 `T::Alloc` 一致：处理 `Global` DTO 时传 `Global`，处理带 allocator
+/// 泛型参数的 DTO 时传服务端请求上下文自己的 bump（例如 `ctx.bump_clone()`）。RPC 层
+/// 不再替调用者固定 `Global`。
 ///
 /// # Errors
 ///
 /// 读 body 失败返回 [`ServeError::Transport`] / 协议错误；MessagePack 解码失败返回
 /// [`ServeError::Target`]。
-pub async fn decode_body_async<C, T>(session: &mut ServingSession<C>) -> Result<T, ServeError>
+pub async fn decode_body_async<C, B, T>(
+    session: &mut ServingSession<C, B>,
+    alloc: T::Alloc,
+) -> Result<T, ServeError>
 where
-    C: TrConfig,
-    T: TrBodyCodec,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    T: TrDecode,
+    T::Alloc: Clone,
 {
     let mut body = session.req_body_async().await?;
-    let value = crate::codec_::decode_from_async_(&mut body, NonCancellableToken::new())
+    let value = crate::codec_::decode_from_async_(&mut body, alloc, NonCancellableToken::new())
         .await
         .map_err(|err| ServeError::Target {
             detail: err.to_string(),
@@ -75,13 +85,14 @@ where
 ///
 /// MessagePack 编码失败返回 [`ServeError::Target`]；写回复失败返回
 /// [`ServeError::Transport`]。
-pub async fn write_ok_async<C, T>(
-    session: &mut ServingSession<C>,
+pub async fn write_ok_async<C, B, T>(
+    session: &mut ServingSession<C, B>,
     value: &T,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig,
-    T: TrBodyCodec,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    T: TrEncode,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -130,16 +141,17 @@ where
 /// # Errors
 ///
 /// 编码失败返回 [`ServeError::Target`]；写回复前缀 / 体失败返回底层错误。
-pub async fn write_typed_value_async<C, T>(
-    session: &mut ServingSession<C>,
+pub async fn write_typed_value_async<C, B, T>(
+    session: &mut ServingSession<C, B>,
     status: Status,
     method: AccessMethod,
     info: &RpcDataTypeInfo,
     value: &T,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig,
-    T: TrBodyCodec,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    T: TrEncode,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);
@@ -167,13 +179,14 @@ where
 /// # Errors
 ///
 /// 写回复失败返回 [`ServeError::Transport`]。
-pub async fn write_status_async<C>(
-    session: &mut ServingSession<C>,
+pub async fn write_status_async<C, B>(
+    session: &mut ServingSession<C, B>,
     status: Status,
     message: String,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     let mut bytes = message.into_bytes();
     let len = bytes.len();
@@ -188,13 +201,14 @@ where
 ///
 /// MessagePack 编码失败返回 [`ServeError::Target`]；写 chunk 失败返回
 /// [`ServeError::Transport`]。
-pub async fn write_stream_item_async<'b, C, T>(
-    stream: &mut SuffixStream<'b, C>,
+pub async fn write_stream_item_async<'b, C, B, T>(
+    stream: &mut SuffixStream<'b, C, B>,
     value: &T,
 ) -> Result<(), ServeError>
 where
-    C: TrConfig,
-    T: TrBodyCodec,
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+    T: TrEncode,
 {
     let mut ring = BodyRing_::new_unchecked([MaybeUninit::uninit(); K_BODY_RING_CAP_]);
     let (mut writer, mut reader) = BodyRing_::split(&mut ring);

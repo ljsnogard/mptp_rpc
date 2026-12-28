@@ -14,7 +14,7 @@ pub struct Greeter {
     prefix: String,
 }
 
-#[rpc(interface = "greet")]
+#[rpc(controller = "greet")]
 impl Greeter {
     /// `Call /greet/hello`
     #[rpc(call = "hello")]
@@ -25,35 +25,83 @@ impl Greeter {
     }
 }
 
-// 装配：controller 生成 `__rpc_controller_<Self>::install_into`。
-let router = mptp_serving::RadixRouter::<ServingCfg>::new(std::sync::Arc::new(root));
-let router = __rpc_controller_Greeter::install_into(
+// 装配：controller 实现 `mptp_serving::TrController`，由公开契约安装；
+// 也可使用隐藏模块 `__rpc_controller_<Self>::install_into`。
+use mptp_serving::TrController;
+let router = mptp_serving::RadixRouter::<ServingCfg>::new(root);
+let router = Greeter::install_into(
     router,
-    std::sync::Arc::new(Greeter {
+    mptp_serving::x_deps::mm_ptr::Shared::new(Greeter {
         prefix: "hi ".to_string(),
-    }),
+    }, rpc_core_v1::x_deps::abs_mm::CoreAlloc),
 )?;
 let servlet = mptp_smux::serving::MptpServlet::<ServingCfg, _>::new(router);
 ```
 
 `root` 是 `RadixRouter` 的兜底端点（未命中时由它响应）。上面的 `HelloRequest` /
-`HelloReply` 需要 denco 的 `TrEncodable` / `TrDecodable`，`GreetError` 需要实现
-`rpc_core_v1::serving::TrReplyError`。
+`HelloReply` 需要 denco 的 `Encode` / `Decode`（并实现 `TrDataTypeId` 以写
+类型头），`GreetError` 需要实现 `rpc_core_v1::serving::TrReplyError`。
 
 ## 组织服务端代码的六种方式
 
 ### 1. controller：有状态、多端点、带客户端代理
 
-`#[rpc(interface = "...")] impl Service { ... }`。每个带 `#[rpc(方法 = "路径")]` 的方法
-是一个端点，相对路径拼在 `interface` 前缀之后；`Arc<Self>` 被所有端点共享。
+`#[rpc(controller = "基础路径")] impl Service { ... }`。`controller` 划定该 impl 负责的
+路由前缀；每个带 `#[rpc(方法 = "路径")]` 的方法是一个端点，相对路径拼在 `controller`
+基础路径之后，`"."` 表示基础路径本身；`Shared<Self, A>` 被所有端点共享。
 
 ```rust
-#[rpc(interface = "scene")]
+#[rpc(controller = "scene")]
 impl SceneService {
+    #[rpc(view = ".")]
+    async fn describe(&self) -> Result<SceneInfo, SceneError> { ... }
+
     #[rpc(call = "join")]
     async fn join(&self, req: JoinRequest) -> Result<PlanetDescriptor, SceneError> { ... }
 }
 ```
+
+controller 参数按来源声明：
+
+```rust
+#[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
+impl RoomsController {
+    // room_id 与 {room_id} 同名 → 自动 path；header 显式标注；parts 走提取器。
+    #[rpc(view = "{room_id}")]
+    async fn get_room(
+        &self,
+        room_id: u64,
+        #[rpc(param = "X-Trace-Id", from = "header")] trace_id: String,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<RoomInfo, RoomError> {
+        let _ = (trace_id, caller);
+        ...
+    }
+
+    // "." 表示 controller 基础路径本身；POST /im/v1/rooms 调用 create_room。
+    #[rpc(post = ".")]
+    async fn create_room(
+        &self,
+        #[rpc(from = "body")] name: String,
+    ) -> Result<RoomInfo, RoomError> { ... }
+}
+```
+
+支持 `from = "path|header|body|parts"` 与 `param = "..."`。`Head` / `Pull` 不接受 body；
+unary 最多一个 body；未知占位、重复 body、多个无法推断的未标注参数都在编译期拒绝。
+`Push` 宏入口也被拒绝，请用手写 `TrEndpointHandler`。
+
+controller 的公共契约：
+
+- `mptp_serving::TrController<C, B>`：`CONTROLLER` / `PATTERNS` / `install_into` /
+  `install_with_middleware`；
+- `mptp_serving::ControllerBase`：每请求的请求事实与待写响应头基础视图；业务方法优先用
+  强类型参数，手写 handler 可用它；
+- `{Self}Contract`：宏生成的公共常量（`CONTROLLER`、`PATTERNS`、每端点 `*_PATTERN` /
+  `*_INFO`，无路径占位时还有 `*_LOCATION`）。
+
+`middleware = Type` 要求 `Type: TrMiddleware<C, B>`；installer 按声明顺序把中间件追加到
+router 的共享管线，不执行具体策略语义。
 
 ### 2. 自由函数：无状态、单端点、无客户端代理
 
@@ -85,8 +133,8 @@ where
 
 ### 4. Pull 流端点：后缀流
 
-`Pull` 是普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；路径参数由宏解码后，
-逐项把 item 写进回复后缀流。
+`Pull` 是普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；path/header/parts
+参数由宏提取后，逐项把 item 写进回复后缀流。
 
 ```rust
 #[rpc(pull = "items/{count}")]
@@ -101,14 +149,27 @@ fn items(&self, count: u64) -> impl TrAsyncIterator<Item = u64> {
 `impl TrEndpointHandler`，用 `router.bind_endpoint(...)` 登记；可与宏生成的端点混挂。
 
 ```rust
+// 示意，省略导入与部分类型约束。
 struct Raw;
-impl<C: TrConfig, S, R> TrEndpointHandler<C, S, R> for Raw {
-    fn handle<'a, 'f>(&'a self, ctx: &'a mut MptpContext<'f, C, S, R>) -> HandlerFuture<'a> {
-        let arena = ctx.arena();
-        box_future_(arena, async move { ... })
+impl<C, B> TrEndpointHandler<C, B> for Raw
+where
+    C: TrConfig<B> + 'static,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, C, B>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move { ... }
     }
 }
 ```
+
+作者只需返回普通 `Future`；对象安全装箱由 `TrEndpointHandlerBumpExt` 的 blanket impl
+自动完成。当前 `rpc_svc_macro` 尚未纳入 workspace，展开代码仍需在宏重写时同步到该形状。
 
 ### 6. Call service trait：code-first 定义 RPC 业务形状
 
@@ -186,16 +247,18 @@ impl。`impl_of` 生成一个 `CALL /<prefix>` endpoint、方法表与 dispatche
 
 - 每个 unary 端点：
   - `gen_may_cancel_future` step 函数（`{Self}_{Method}Async` / `{Method}Async`）；
-  - 一个 `TrEndpointHandler`（controller 持有 `Arc<Self>`，自由函数是无状态单元结构体）；
+  - 一个 `TrEndpointHandler`（controller 持有 `Shared<Self, A>`，自由函数是无状态单元结构体）；
+  - 一个端点 `RpcDataTypeInfo`（controller unary 为 `Optional` 策略；Pull 为 strict）；
 - 每个 `Pull` 端点：一个流处理器（解码路径参数 → 调方法取迭代器 → 逐项写后缀流）；
-- `install_into`：把处理器登记进 `RadixRouter`；
-- controller 另生成客户端代理 `{Self}Rpc<'a, C>` 与构造器 `rpc(&client)`；`Drop` /
-  `Head` 端点的回复无体，代理走 `call_endpoint_no_body_async`；
+- `install_into`：把处理器登记进 `RadixRouter`，并应用 controller 声明的中间件；
+- controller 另生成 `{Self}Contract` 与 `TrController` 实现；
+- controller 另生成客户端代理 `{Self}Rpc<'a, C>` 与构造器 `rpc(&client)`；代理支持
+  path / header / body 参数，`Drop` / `Head` 的回复无体，代理走无体客户端入口；
 - Call service trait 生成 marker / `PREFIX` / 隐藏关联类型 `__Req_*`、`__Call` / 请求枚举 /
   方法级 `RpcDataTypeInfo` / `RpcServiceInfo` / `ClientProxy` 的 trait impl；
 - `impl_of` 生成一个方法表、一个 `CALL /<prefix>` dispatcher 与 `install_into`。
 
-客户端代理只覆盖 **1 个 body 参数的 unary 端点**：
+客户端代理参数不包含服务端 `parts` 提取器：
 
 ```rust
 let proxy = __rpc_controller_Greeter::rpc(&client);
@@ -206,15 +269,19 @@ let reply: HelloReply = proxy.hello(req).may_cancel_with(token).await?;
 
 - controller 必须是**固有 impl 块**，暂不支持泛型 impl / impl 级 where 子句；
 - 端点方法用 `#[rpc(方法 = "路径")]` 声明访问方法与路径，支持
-  call / view / head / post / drop / push / pull；
-- unary 端点：`async fn`，返回 `Result<T, E>`（`E: TrReplyError`），**0 或 1 个 body 参数**
-  （路径参数只对 `Pull` 生效）；
-- `Pull` 端点：普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`，路径参数按参数名
-  从路由取；
+  call / view / head / post / drop / pull；`push` 被明确拒绝（需要流式读请求 suffix，
+  请手写 `TrEndpointHandler`）；
+- unary 端点：`async fn`，返回 `Result<T, E>`（`E: TrReplyError`）；业务参数按
+  path / header / body / parts 声明，最多一个 body；
+- `Pull` 端点：普通 `fn`，返回 `impl TrAsyncIterator<Item = T, Err = E>`；支持 path /
+  header / parts，不接受 body；
+- controller 可写 `#[rpc(controller = "...", middleware = Type)]`；`Type` 需实现
+  `TrMiddleware<C, B>`，且中间件走 router 共享管线；
 - 尾参令牌：唯一泛型类型参数 + 最后一个参数 + `TrCancellationToken` 约束；
 - 自由函数：路径取完整值（无 `interface` 前缀）、不生成客户端代理、端点声明写在
   `#[rpc(方法 = "完整路径")]` 上；
-- 业务类型需要 denco 的 `TrEncodable` / `TrDecodable`；
+- 业务类型需要 denco 的 `Encode` / `Decode`；body 类型解码按 denco
+  `TrDecode<Alloc = Global>` 处理（RPC 层不再定义 body codec trait）；
 - 生成代码会调用 `gen_mcf2`，controller / Pull 形态的协议 crate 需要
   `#![feature(impl_trait_in_assoc_type)]`；
 - Call service trait 形态另需 `#![feature(associated_type_defaults)]`（隐藏关联类型带

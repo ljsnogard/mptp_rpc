@@ -293,9 +293,9 @@ just clippy
 
 ## 文档
 
-- 协议线格式：[`dev-notes/mptp-protocol-20261020-0200.md`](../dev-notes/mptp-protocol-20261020-0200.md)
+- 协议线格式：[`dev-notes/2026-10-20-0200-mptp-protocol.md`](../dev-notes/2026-10-20-0200-mptp-protocol.md)
 - 本次重构设计：[`dev-notes/mptp-smux-refactor-20261111-0650.md`](../dev-notes/mptp-smux-refactor-20261111-0650.md)
-- 职责边界：[`dev-notes/mptp-smux-20261110-0730.md`](../dev-notes/mptp-smux-20261110-0730.md)
+- 职责边界：[`dev-notes/2026-11-10-0730-mptp-smux.md`](../dev-notes/2026-11-10-0730-mptp-smux.md)
 - RPC 框架设计：[`DESIGN_BLUEPRINT.md`](../DESIGN_BLUEPRINT.md)
 
 ---

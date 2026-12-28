@@ -33,3 +33,4 @@ futures = "0.3"
 rpc_core_v1 = { path = "../rpc_core_v1", default-features = false, features = ["type-id"] }
 # controller 形态生成 `TrEndpointHandler` 实现，集成测试需要真实引用服务端框架。
 mptp_serving = { path = "../mptp_serving" }
+mptp_client = { path = "../mptp_client" }

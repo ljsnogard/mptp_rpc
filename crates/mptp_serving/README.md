@@ -27,8 +27,19 @@ mptp_wire / abs_mptp / smux_v1
 
 - [`Endpoint`]：`pattern + MethodSet + 元数据 + 终端 handler`；
 - [`EndpointMetadata`]：类型化元数据标记集合（`Vec<Arc<dyn Any>, A>`，中间件按类型读取）；
-- [`TrEndpointHandler`]：对象安全的终端处理器（boxed future，收 [`MptpContext`]）；
+- [`TrEndpointHandler`]：作者 trait，收 [`MptpContext`] 并返回普通 `Future`；
+  对象安全的 [`TrEndpointHandlerBumpExt`] 由 blanket impl 自动完成请求级 bump 装箱；
 - [`MptpContext`]：请求上下文（方法 + 位置 + 零拷贝路由参数 + 会话）；
+- [`AppServices`] / [`ConnectionServices`] / [`RequestState`]：应用、连接、请求三种显式
+  作用域；`ConnectionServices` 只能由 `AppServices` 创建并持有其引用，router 按值接收
+  连接作用域；状态按类型读取，不再作为 router / middleware / endpoint 的类型参数；
+- [`TrFromRequestParts`]：把认证身份、请求作用域事实与可克隆共享服务提取成业务方法参数，
+  另有 [`App`] / [`Conn`] 作用域句柄；
+- [`ControllerBase`] 与 [`TrController`]：controller 的每请求基础视图（method / location /
+  route / header / auth identity / cancel / 待写响应头）与装配期契约（interface /
+  patterns / installer / 中间件装配）；
+- [`TrFromHeaderParam`]：把请求头文本解析成业务类型，配合宏的
+  `#[rpc(param = "...", from = "header")]`；
 - [`TrMiddleware`] + [`Pipeline`]：线性“前置”中间件链，按 [`EndpointMetadata`] 短路；
 - [`RequestCancel`]：对象安全的取消句柄（擦除 `abs_cancel::TrCancellationToken`）；
 - [`RouteParams`]：零拷贝路径参数（参数名借路由表、值借 `location`）；
@@ -40,7 +51,7 @@ mptp_wire / abs_mptp / smux_v1
 
 **尚未实施**（后续 round）：运行期增删（`remove_route`，需 no_std 读多写少锁）、
 `TrRouter` 注册契约与 `TrRouterExt` 扩展 trait、类型化路径参数（`TrRouteParams` + derive
-编译期校验）、连接状态 `S` 与请求级取消令牌（P3）、demo 迁移、`!Send`（compio）传输的
+编译期校验）、异步请求体/上传提取器、可选缺省值与统一结果类型、`!Send`（compio）传输的
 非 `Send` handler 变体。
 
 ## 示例
@@ -54,7 +65,7 @@ mptp_wire / abs_mptp / smux_v1
 
 ## 设计文档
 
-- [`dev-notes/mptp-serving-framework-20261112-1845.md`](../dev-notes/mptp-serving-framework-20261112-1845.md)
+- [`dev-notes/2026-11-12-1845-mptp-serving-framework.md`](../dev-notes/2026-11-12-1845-mptp-serving-framework.md)
 - [`dev-notes/mptp-api-plan-20261112-1850.md`](../dev-notes/mptp-api-plan-20261112-1850.md)
 
 [`mptp_smux`]: ../mptp_smux
@@ -62,6 +73,7 @@ mptp_wire / abs_mptp / smux_v1
 [`Endpoint`]: crate::Endpoint
 [`EndpointMetadata`]: crate::EndpointMetadata
 [`TrEndpointHandler`]: crate::TrEndpointHandler
+[`TrEndpointHandlerBumpExt`]: crate::TrEndpointHandlerBumpExt
 [`MptpContext`]: crate::MptpContext
 [`TrMiddleware`]: crate::TrMiddleware
 [`Pipeline`]: crate::Pipeline
@@ -70,3 +82,12 @@ mptp_wire / abs_mptp / smux_v1
 [`RouteParams`]: crate::RouteParams
 [`TrRouteMatcher`]: crate::TrRouteMatcher
 [`RadixRouter`]: crate::RadixRouter
+[`AppServices`]: crate::AppServices
+[`ConnectionServices`]: crate::ConnectionServices
+[`RequestState`]: crate::RequestState
+[`TrFromRequestParts`]: crate::TrFromRequestParts
+[`TrFromHeaderParam`]: crate::TrFromHeaderParam
+[`ControllerBase`]: crate::ControllerBase
+[`TrController`]: crate::TrController
+[`App`]: crate::App
+[`Conn`]: crate::Conn

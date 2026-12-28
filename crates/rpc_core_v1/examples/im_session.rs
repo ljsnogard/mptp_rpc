@@ -69,8 +69,6 @@ struct User {
     display_name: String,
 }
 
-rpc_core_v1::impl_body_codec!(User);
-
 /// 一条聊天消息。
 #[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
 struct ChatMessage {
@@ -83,8 +81,6 @@ struct ChatMessage {
     /// 文本。
     text: String,
 }
-
-rpc_core_v1::impl_body_codec!(ChatMessage);
 
 /// 房间事件流的一项。
 #[derive(Clone, Debug, PartialEq, Decode, Encode, TrHasTypeId)]
@@ -101,8 +97,6 @@ enum RoomEvent {
         message: ChatMessage,
     },
 }
-
-rpc_core_v1::impl_body_codec!(RoomEvent);
 
 /// `im/v1` interface marker（真实项目里由 `#[rpc(namespace = "im/v1", ...)]` 生成）。
 #[allow(dead_code)]

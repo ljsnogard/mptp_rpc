@@ -3,7 +3,7 @@
 //! 分析层只做「能不能稳定生成」的判定，并把生成所需的信息整理成与 `syn` 解耦程度较高
 //! 的结构；展开层只读这个模型，不再回头猜 impl 块的形状。
 //!
-//! 三种形态各有模型：controller（`#[rpc(interface = "...")] impl`）、Call service trait
+//! 三种形态各有模型：controller（`#[rpc(controller = "...")] impl`）、Call service trait
 //! （`#[rpc(service = "...", api = X)] trait`）与 Call service 服务端实现
 //! （`#[rpc(impl_of(X))] impl`）。trait 侧与 impl 侧共享 [`CallMethodModel_`]：同一套
 //! 参数 / 响应 / 载荷形状判定，保证枚举变体、方法表项与分派一一对应。
@@ -76,7 +76,22 @@ pub(crate) fn upper_snake_(ident: &syn::Ident) -> String {
     out
 }
 
-/// 一个 controller（`#[rpc(interface = "...")] impl` 块）的完整模型。
+/// 一个由 `#[rpc]` 识别的 allocator 类型泛型参数。
+///
+/// 目前只接受统一命名 `B`、带 `TrBumpListAlloc` 约束的唯一类型参数；其 `TypeParam`
+/// 原样携带用户声明的附加约束（例如 `Clone` / `Send` / `Sync`），生成物会把它复制到
+/// 自己的泛型参数表里，避免宏硬编码一套与协议 DTO 不一致的约束。
+#[derive(Clone)]
+#[allow(dead_code)]
+pub(crate) struct AllocGeneric_ {
+    /// 类型参数名（固定为 `B`）。
+    pub(crate) ident_: syn::Ident,
+
+    /// 原始类型参数声明（含 bounds）。
+    pub(crate) param_: syn::TypeParam,
+}
+
+/// 一个 controller（`#[rpc(controller = "...")] impl` 块）的完整模型。
 ///
 /// 每个方法是一个独立端点，方法上的 `#[rpc(call/view/head/... = "path")]`
 /// 声明访问方法 + 路径。展开层据此为每个方法生成一个 `TrEndpointHandler` 并登记进
@@ -89,11 +104,17 @@ pub(crate) struct ControllerModel_ {
     /// 原始 impl 块；方法上的 `#[rpc(...)]` 端点声明属性已被剥离。
     pub(crate) impl_item_: syn::ItemImpl,
 
-    /// interface 路径前缀；不含首尾 `/`。
-    pub(crate) path_: String,
+    /// controller 的基础路径；其下所有请求归该 controller 管。
+    pub(crate) controller_: String,
 
     /// 全部端点方法。
     pub(crate) methods_: Vec<EndpointMethodModel_>,
+
+    /// controller 安装时需要追加到 router 的中间件表达式（按声明顺序）。
+    pub(crate) middlewares_: Vec<syn::Path>,
+
+    /// impl 级 allocator 泛型参数（`impl<B: ...> RoomsController<B>`）；缺省无。
+    pub(crate) alloc_generic_: Option<AllocGeneric_>,
 }
 
 /// 一个端点方法的模型。
@@ -116,6 +137,44 @@ pub(crate) struct EndpointMethodModel_ {
 
     /// 用户显式声明的尾参取消令牌（`K: TrCancellationToken`）；`None` 表示由宏注入 `__C`。
     pub(crate) token_param_: Option<TokenParam_>,
+
+    /// 端点业务参数及其请求来源（path / header / body / parts）。
+    pub(crate) params_: Vec<EndpointParam_>,
+}
+
+/// 一个端点业务参数的请求来源。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ParamSource_ {
+    /// 来自路由模式捕获（例如 `{room_id}`）。
+    Path,
+
+    /// 来自请求头。
+    Header,
+
+    /// 来自请求体（最多一个参数）。
+    Body,
+
+    /// 来自 [`mptp_serving::TrFromRequestParts`] 提取器。
+    Parts,
+}
+
+/// 一个端点业务参数：名字、类型与请求来源。
+#[allow(dead_code)]
+pub(crate) struct EndpointParam_ {
+    /// 参数名（业务方法形参名）。
+    pub(crate) ident_: syn::Ident,
+
+    /// 参数类型。
+    pub(crate) ty_: syn::Type,
+
+    /// 参数来源。
+    pub(crate) source_: ParamSource_,
+
+    /// 线上名字：路径占位名或请求头名。
+    ///
+    /// `Body` / `Parts` 为 `None`；路径默认取参数名，请求头默认取参数名的
+    /// snake_case → kebab-case 形式。
+    pub(crate) wire_name_: Option<String>,
 }
 
 /// 一个 Call service trait 的完整模型。
@@ -143,6 +202,9 @@ pub(crate) struct ServiceModel_ {
 
     /// 全部 Call 方法。
     pub(crate) methods_: Vec<CallMethodModel_>,
+
+    /// trait 级 allocator 泛型参数（`trait AuthService<B: ...>`）；缺省无。
+    pub(crate) alloc_generic_: Option<AllocGeneric_>,
 }
 
 /// `#[rpc(impl_of(X))]` trait impl 的完整模型。
@@ -168,6 +230,9 @@ pub(crate) struct ImplOfModel_ {
 
     /// 全部 Call 方法。
     pub(crate) methods_: Vec<CallMethodModel_>,
+
+    /// impl 级 allocator 泛型参数（`impl<B: ...> AuthService<B> for Impl<B>`）；缺省无。
+    pub(crate) alloc_generic_: Option<AllocGeneric_>,
 }
 
 /// 一个 Call 方法（trait 侧与 impl 侧共享同一套形状判定）。

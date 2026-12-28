@@ -400,8 +400,8 @@ where
 
 /// 一次认证判定的内部结果。
 enum AuthOutcome {
-    /// 放行到下一环。
-    Allowed,
+    /// 放行到下一环，并携带已验证身份供请求作用域使用。
+    Allowed(AuthIdentity),
 
     /// 短路并写出挑战；`status` 为 401 或 403。
     Challenge {
@@ -443,7 +443,7 @@ where
                 .iter()
                 .all(|scope| identity.has_scope(scope))
             {
-                AuthOutcome::Allowed
+                AuthOutcome::Allowed(identity)
             } else {
                 AuthOutcome::Challenge {
                     status: Status::Forbidden,
@@ -516,7 +516,7 @@ impl<V> AuthMiddleware<V> {
     }
 }
 
-impl<C, S, R, B, V> TrMiddleware<C, S, R, B> for AuthMiddleware<V>
+impl<C, B, V> TrMiddleware<C, B> for AuthMiddleware<V>
 where
     C: mptp_smux::serving::config::TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
@@ -524,9 +524,9 @@ where
 {
     fn call<'x, 'f>(
         &'x self,
-        endpoint: &'x Endpoint<C, S, R, B>,
-        ctx: &'x mut MptpContext<'f, C, S, R, B>,
-        next: &'x mut NextFn<'x, 'f, C, S, R, B>,
+        endpoint: &'x Endpoint<C, B>,
+        ctx: &'x mut MptpContext<'f, C, B>,
+        next: &'x mut NextFn<'x, 'f, C, B>,
     ) -> MiddlewareFuture<'x, B>
     where
         'f: 'x,
@@ -541,7 +541,10 @@ where
                 authorize_async(&self.verifier_, require, headers).await
             };
             match outcome {
-                AuthOutcome::Allowed => next(ctx).await,
+                AuthOutcome::Allowed(identity) => {
+                    ctx.request_state_mut().insert(identity);
+                    next(ctx).await
+                }
                 AuthOutcome::Challenge { status, error } => {
                     let alloc = ctx.session().allocator();
                     apply_challenge_(ctx.pending_headers_mut(), require, error, alloc)?;
@@ -643,7 +646,7 @@ mod tests_ {
 
     fn assert_challenge_(outcome: AuthOutcome, status: Status, error: AuthChallengeError) {
         match outcome {
-            AuthOutcome::Allowed => panic!("应当短路成挑战，实际放行"),
+            AuthOutcome::Allowed(_) => panic!("应当短路成挑战，实际放行"),
             AuthOutcome::Challenge {
                 status: actual_status,
                 error: actual_error,
@@ -777,7 +780,7 @@ mod tests_ {
         good.set_text(StdHeaderKey::Authorization, "good");
         assert!(matches!(
             authorize_async(&verifier, &require, &good).await,
-            AuthOutcome::Allowed
+            AuthOutcome::Allowed(_)
         ));
 
         let _ = AuthMiddleware::new(verifier);

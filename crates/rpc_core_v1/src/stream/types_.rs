@@ -123,7 +123,7 @@ impl FromStr for DataTypeId {
 /// **结构化指纹** `TYPE_ID_64` 取值。业务类型应写：
 ///
 /// ```text
-/// #[derive(denco_macro::TrEncodable, denco_macro::TrDecodable, denco_macro::TrHasTypeId)]
+/// #[derive(denco_macro::Decode, denco_macro::Encode, denco_macro::TrHasTypeId)]
 /// pub struct User { /* ... */ }
 /// ```
 ///

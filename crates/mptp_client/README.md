@@ -117,9 +117,8 @@ let response = client
 - 凭据获取失败（非取消）不变成客户端错误：客户端返回当前回复（通常是 401），
   调用者仍可读取该回复体。
 
-## 与 #12 的边界
+## 与 RPC 层的边界
 
-本 crate 只负责 MPTP 协议层。RPC typed body codec、`ClientProxy` / `#[rpc]` 宏以及
-`rpc_core_v1::ClientPolicy` 的替换留给 #12；此前 `rpc_core_v1` 仍使用旧
-`mptp_client::policy_` 中保留的策略核心类型。`mptp_client` 的插件契约不依赖 RPC 类型
-或宏。
+本 crate 只负责 MPTP 协议层。RPC typed body codec、`ClientProxy` / `#[rpc]` 宏位于
+`rpc_core_v1`；#12 之后它们直接复用本 crate 的 `PluggableMptpClient` 生命周期与插件
+契约。旧 `policy_` 策略核心类型已移除，`mptp_client` 的插件契约不依赖 RPC 类型或宏。

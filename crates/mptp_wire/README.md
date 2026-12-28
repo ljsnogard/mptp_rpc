@@ -39,4 +39,4 @@ denco 项目自身的 `mp_denco/tests/interop_.rs` 做法一致。
   `mptp_session`）；
 - 应用路由、RPC 语义与业务体序列化。
 
-详细职责边界见 [`dev-notes/mptp-smux-20261110-0730.md`](../dev-notes/mptp-smux-20261110-0730.md)。
+详细职责边界见 [`dev-notes/2026-11-10-0730-mptp-smux.md`](../dev-notes/2026-11-10-0730-mptp-smux.md)。

@@ -2,7 +2,7 @@
 //!
 //! # 当前阶段：controller 形态的 RPC 运行时
 //!
-//! 本 crate 为 `#[rpc(interface = "...")]` controller 形态提供运行时底座：
+//! 本 crate 为 `#[rpc(controller = "...")]` controller 形态提供运行时底座：
 //!
 //! - 客户端 / 服务端配置（连接、垛口、ring 工厂、分配约定）；
 //! - [`crate::messaging::RpcError`] / [`crate::messaging::RpcResult`] 与业务状态码映射；
@@ -51,7 +51,6 @@ pub mod codec_;
 mod config_;
 pub mod prep;
 
-pub use codec_::TrBodyCodec;
 pub use config_::{ClientConfig, ServingConfig, TrDefaultDock, TrUserConn};
 
 /// 本 crate 依赖的外部 crate 转出，供下游与宏生成代码不必逐条声明版本。

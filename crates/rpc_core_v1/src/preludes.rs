@@ -15,8 +15,8 @@
 //!
 //! - 配置：`ClientConfig` / `ServingConfig` / `TrRpcClientConfig` / `TrServingConfig` /
 //!   缺省分配约定；
-//! - 客户端：`MptpClient` / `ClientProxy` / `ServiceSelector` / `TrRpcClientExt` /
-//!   `call_endpoint_async`（controller 形态代理用）；
+//! - 客户端：`PluggableMptpClient` / `MptpPlugins` / `TrMptpPluginsManager` /
+//!   `ClientProxy` / `TrRpcClientExt` / `call_endpoint_async`（controller 形态代理用）；
 //! - 服务端：`MptpServlet` + 新框架 body 辅助（`decode_body_async` / `write_ok_async` /
 //!   `write_status_async` / `write_stream_item_async` / `write_typed_value_async` /
 //!   `TrReplyError`）；
@@ -43,12 +43,10 @@ pub use crate::stream::{TrHasTypeId, TypeIdEntry, check_unique, denco_type_ids};
 pub use crate::{
     ClientConfig, ServingConfig, TrDefaultDock, TrUserConn,
     client::{
-        AttemptPlan, AuthManager, ClientPolicy, ClientProxy, CredentialRequest,
-        DefaultRpcAllocConfig, OperationCapabilities, PolicyCallOutcome, ServiceSelector,
-        TrCredentialProvider, TrRpcClientConfig, TrRpcClientExt, call_endpoint_async,
-        call_endpoint_no_body_async, call_endpoint_typed_async,
-        call_endpoint_typed_with_headers_async, call_endpoint_typed_with_policy_async,
-        open_pull_async, open_push_async,
+        ClientProxy, DefaultRpcAllocConfig, PluggableMptpClient, TrMptpPluginsManager,
+        TrRpcClientConfig, TrRpcClientExt, call_endpoint_async, call_endpoint_no_body_async,
+        call_endpoint_typed_async, call_endpoint_typed_with_headers_async, open_pull_async,
+        open_push_async,
     },
     messaging::{RpcError, RpcResult, TrRpcInterface},
     serving::{
