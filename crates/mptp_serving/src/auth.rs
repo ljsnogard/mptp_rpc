@@ -412,6 +412,33 @@ enum AuthOutcome {
     },
 }
 
+/// 只做「提取凭据 + 验证凭据」，返回 [`AuthDecision`]，不读取端点策略、不写挑战。
+///
+/// 缺失与形状非法的凭据直接映射成 [`AuthDecision::Missing`] /
+/// [`AuthDecision::Invalid`]，不调用验证器；只有确实提取到凭据（[`AuthExtraction::Present`]）
+/// 才调用 `verifier.verify`。`AuthMiddleware` 与 Head 自省等需要评估端点级授权的调用方
+/// 共享本函数，避免两边对凭据提取 / 验证行为产生漂移。
+///
+/// Extract and verify credentials only, returning an [`AuthDecision`] without reading
+/// endpoint policy or writing a challenge. Missing and malformed credentials map directly
+/// to [`AuthDecision::Missing`] / [`AuthDecision::Invalid`] without touching the verifier;
+/// only [`AuthExtraction::Present`] invokes `verifier.verify`.
+pub(crate) async fn authenticate_headers_async<V, B>(
+    verifier: &V,
+    headers: &Headers<B>,
+) -> AuthDecision
+where
+    V: TrAuthVerifier<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    let credentials = match extract_credentials(headers) {
+        AuthExtraction::Missing => return AuthDecision::Missing,
+        AuthExtraction::Invalid => return AuthDecision::Invalid,
+        AuthExtraction::Present(credentials) => credentials,
+    };
+    verifier.verify(&credentials).await
+}
+
 async fn authorize_async<V, B>(
     verifier: &V,
     require: &RequireAuth,
@@ -421,22 +448,7 @@ where
     V: TrAuthVerifier<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    let credentials = match extract_credentials(headers) {
-        AuthExtraction::Missing => {
-            return AuthOutcome::Challenge {
-                status: Status::Unauthorized,
-                error: AuthChallengeError::MissingToken,
-            };
-        }
-        AuthExtraction::Invalid => {
-            return AuthOutcome::Challenge {
-                status: Status::Unauthorized,
-                error: AuthChallengeError::InvalidToken,
-            };
-        }
-        AuthExtraction::Present(credentials) => credentials,
-    };
-    match verifier.verify(&credentials).await {
+    match authenticate_headers_async(verifier, headers).await {
         AuthDecision::Authenticated(identity) => {
             if require
                 .scopes()
@@ -621,8 +633,9 @@ mod tests_ {
 
     use super::{
         AuthCredentialSource, AuthCredentials, AuthDecision, AuthExtraction, AuthIdentity,
-        AuthMiddleware, AuthOutcome, RequireAuth, SyncVerifier, apply_challenge_, authorize_async,
-        clear_auth_token_cookie_header, extract_credentials, issue_auth_token_cookie_header,
+        AuthMiddleware, AuthOutcome, RequireAuth, SyncVerifier, apply_challenge_,
+        authenticate_headers_async, authorize_async, clear_auth_token_cookie_header,
+        extract_credentials, issue_auth_token_cookie_header,
     };
     use crate::bump_future_::new_request_bump_;
 
@@ -784,6 +797,54 @@ mod tests_ {
         ));
 
         let _ = AuthMiddleware::new(verifier);
+    }
+
+    /// 测试共享凭据 helper：缺失 / 非法形状不调用验证器，Present 才交给验证器。
+    /// Test the shared credential helper: missing / malformed shapes never call the
+    /// verifier, while Present is passed to it.
+    ///
+    /// - 手段：用缺失 Authorization 与数值型非法 Authorization 的头表调用
+    ///   `authenticate_headers_async`，配一个被调用即 panic 的验证器；再用合法
+    ///   Authorization 配一个把 token 映射成 `AuthDecision` 的验证器。
+    /// - 判断：前两者分别得到 `Missing` / `Invalid` 且验证器未被调用；合法凭据得到
+    ///   验证器返回的 `Authenticated` 身份。
+    ///
+    /// - Means: call `authenticate_headers_async` with a missing Authorization header and
+    ///   with a numeric (malformed) one, paired with a verifier that panics if called; then
+    ///   use a well-formed Authorization with a verifier mapping the token to a decision.
+    /// - Verdict: the first two yield `Missing` / `Invalid` without invoking the verifier;
+    ///   valid credentials yield the verifier's `Authenticated` identity.
+    #[tokio::test]
+    async fn authenticate_headers_maps_and_delegates_() {
+        let never_called = SyncVerifier::new(
+            |_: &AuthCredentials<mptp_smux::BumpListAlloc>| -> AuthDecision {
+                panic!("缺失 / 非法凭据不应调用验证器")
+            },
+        );
+
+        let empty = Headers::<mptp_smux::BumpListAlloc>::new_in(test_bump_());
+        assert_eq!(
+            authenticate_headers_async(&never_called, &empty).await,
+            AuthDecision::Missing
+        );
+
+        let mut malformed = Headers::new_in(test_bump_());
+        malformed.set_num(StdHeaderKey::Authorization, 1u16);
+        assert_eq!(
+            authenticate_headers_async(&never_called, &malformed).await,
+            AuthDecision::Invalid
+        );
+
+        let verifier = SyncVerifier::new(|credentials: &AuthCredentials| {
+            assert_eq!(credentials.token(), b"good");
+            AuthDecision::Authenticated(AuthIdentity::new(b"u", ["read"]))
+        });
+        let mut present = Headers::new_in(test_bump_());
+        present.set_text(StdHeaderKey::Authorization, "good");
+        assert_eq!(
+            authenticate_headers_async(&verifier, &present).await,
+            AuthDecision::Authenticated(AuthIdentity::new(b"u", ["read"]))
+        );
     }
 
     /// 测试挑战头包含元数据中的 realm/scopes/scheme/login_location 与错误分类。

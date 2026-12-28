@@ -16,6 +16,11 @@ use super::route_param_::{RouteParamError, TrFromRouteParam};
 ///
 /// 内部直接持有 `matchit_route::Params` 的零拷贝视图：`get` / `iter` 返回的 `&str` 都
 /// 指向路由表或 `location`，不涉及堆分配。
+///
+/// 实现 [`Clone`]：复制只是复制这份零拷贝视图的句柄（参数少时内联，不分配；参数多时
+/// 才复制 `matchit_route` 内部的参数表），原有借用生命周期不变。`405` 分支用它把候选
+/// 视图的命中参数放入 [`MptpContext::route`](crate::MptpContext::route)。
+#[derive(Clone)]
 pub struct RouteParams<'f> {
     /// 零拷贝参数表。
     inner_: Params<'f, 'f>,

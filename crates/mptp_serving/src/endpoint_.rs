@@ -20,12 +20,14 @@ use crate::{DefaultBump, x_deps::abs_mptp::spec::access_method::AccessMethod};
 /// 一个路由目标：`pattern` + 方法集合 + 元数据 + 终端处理器。
 ///
 /// `C` 是服务端配置类型；它只出现在 handler 的类型约束里，端点上不存储 `C` 的值。
-/// `C: 'static` 是因为 handler 以 `Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>`（默认 `'static`
-/// 对象）存储。`B` 是端点 handler、元数据集合与同路径端点集合共用的装配期 bump 分配器
+/// handler 以 `Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>` 存储，对象生命周期 `'static`
+/// 要求的是**实现类型** `'static`，不要求配置类型参数 `C: 'static`；因此端点可以出现在
+/// 不要求 `C: 'static` 的只读视图里（[`RouteCandidates`](crate::RouteCandidates)）。
+/// `B` 是端点 handler、元数据集合与同路径端点集合共用的装配期 bump 分配器
 /// （缺省 [`DefaultBump`]），由 router 在绑定时传入。
 pub struct Endpoint<C, B = DefaultBump>
 where
-    C: TrConfig<B> + 'static,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 路径模式（相对所属 router），如 `"feeds/{id}"`；静态字符串，零拷贝。
@@ -43,7 +45,7 @@ where
 
 impl<C, B> Endpoint<C, B>
 where
-    C: TrConfig<B> + 'static,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用指定分配器构造元数据集合。
@@ -117,7 +119,7 @@ where
 /// 方法集合互不相交。
 pub(crate) struct EndpointSet<C, B = DefaultBump>
 where
-    C: TrConfig<B> + 'static,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 按插入顺序保存的端点。
@@ -126,7 +128,7 @@ where
 
 impl<C, B> EndpointSet<C, B>
 where
-    C: TrConfig<B> + 'static,
+    C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 用指定分配器造一个空集合。
@@ -150,10 +152,29 @@ where
 
     /// 集合内所有端点方法集合的并集（`405` 的 `Allow`）。
     pub(crate) fn allowed(&self) -> MethodSet {
-        self.entries_
-            .iter()
-            .fold(MethodSet::NONE, |allowed, endpoint| {
-                allowed.union(endpoint.methods())
-            })
+        endpoints_allowed_(&self.entries_)
     }
+
+    /// 集合内全部端点的连续切片（装配顺序，不按方法筛选）。
+    ///
+    /// 供 [`RouteCandidates`](crate::RouteCandidates) 零分配借用：候选视图不复制端点、
+    /// 只保存这份切片的引用。
+    pub(crate) fn as_slice_(&self) -> &[Endpoint<C, B>] {
+        &self.entries_
+    }
+}
+
+/// 一组端点的允许方法并集（`405` 的 `Allow` 与候选视图的方法集合同源）。
+///
+/// [`EndpointSet::allowed`] 与 [`RouteCandidates::allowed_methods`](crate::RouteCandidates::allowed_methods)
+/// 都经它计算，保证「`MatchOutcome::MethodNotAllowed` 的 `allowed`」与「候选端点的
+/// [`RouteCandidates::allowed_methods`](crate::RouteCandidates::allowed_methods)」永远一致。
+pub(crate) fn endpoints_allowed_<C, B>(endpoints: &[Endpoint<C, B>]) -> MethodSet
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    endpoints.iter().fold(MethodSet::NONE, |allowed, endpoint| {
+        allowed.union(endpoint.methods())
+    })
 }

@@ -22,12 +22,34 @@
 //! canonical path。本模块不自行定义另一套规范化规则，[`normalize_`] 只负责路由匹配时
 //! 忽略首尾 `/`。
 //!
+//! ## 405 / Root 与候选端点查询
+//!
+//! `405`（路径命中但方法不允许）与 `Root`（路径未命中）同样经过中间件管线：router 在
+//! 装配期持有两个空元数据的合成端点——承载框架级 405 终端的
+//! `method_not_allowed_endpoint_` 与包装根 handler 的 `root_endpoint_`；每次派发的结果
+//! 类别（[`RouteResultKind`](crate::RouteResultKind)）、允许方法集合与候选端点视图经
+//! [`MptpContext`](crate::MptpContext) 暴露给中间件。合成端点不继承端点级 / 组默认
+//! 元数据与 `RequireAuth`。
+//!
+//! [`TrRouteMatcher::route_candidates`] 是零分配的按路径候选查询：借用 router 与
+//! `location` 返回 [`RouteCandidates`]，枚举胜出路径模式上**全部**端点（不按方法筛选、
+//! 不执行任何 handler）。递归与优先级严格对齐 [`TrRouteMatcher::match_route`]：本层路径
+//! 命中即不再查子 router；否则按 `routers_` 顺序取第一个前缀匹配的子 router 递归；都未
+//! 命中返回 `None`。候选端点的允许方法并集与 405 的 `allowed` 同源（都经
+//! [`endpoints_allowed_`] 计算）。
+//!
 //! # `router_`: the layered router (P0)
 //!
 //! Each router owns a local table rooted at itself. Matching tries handler rules, then child
 //! routers (recursively), then the root endpoint. The trie is `matchit_route`; the child list
 //! is an allocator-parameterised `Vec` built at assembly time. Application/connection
 //! services live in scoped containers, not in router type parameters.
+//!
+//! 405 and root fallbacks also run through the middleware pipeline via metadata-less
+//! synthetic endpoints. `route_candidates` is a zero-allocation, borrow-only query that lists
+//! every endpoint on the winning path pattern without filtering by method or running any
+//! handler; its recursion and precedence mirror `match_route`, and its allowed method set
+//! shares one source with the 405 `allowed` set.
 
 use alloc::{sync::Arc, vec::Vec};
 use core::{alloc::AllocatorClone, any::Any};
@@ -39,12 +61,13 @@ use mptp_smux::{MethodSet, ServeError, serving::config::TrConfig};
 
 use super::{
     CancellationSource, RequestCancel,
-    endpoint_::{Endpoint, EndpointSet},
+    endpoint_::{Endpoint, EndpointSet, endpoints_allowed_},
     handler_::{TrEndpointHandler, TrEndpointHandlerBumpExt},
     metadata_::EndpointMetadata,
     middleware_::{Pipeline, TrMiddleware},
     route_params_::RouteParams,
     scope_::{AppServices, ConnectionServices},
+    serve_handler_::MethodNotAllowedHandler_,
 };
 use crate::{DefaultBump, x_deps::abs_mptp};
 
@@ -83,6 +106,74 @@ pub(crate) type ErrorHook = Arc<dyn Fn(&ServeError) + Send + Sync>;
 /// `B` 与 [`RadixRouter`] 的分配器一致：它同时用于端点集合与端点元数据集合。
 pub type MatchOutcome<'f, C, B = DefaultBump> = Matched<'f, Endpoint<C, B>>;
 
+/// 一个路径模式命中的候选端点视图（装配期只读、请求路径零分配借用）。
+///
+/// 候选查询枚举的是**胜出路径模式**上的全部端点：不按方法筛选，包含当前方法不接受的
+/// 端点；同一路径上按装配顺序排列，与 `match_route` 按方法选择时扫描的顺序一致。返回
+/// 视图不复制端点、不执行任何 handler，也不能存活超过本次借用 `'f`。
+///
+/// `allowed_methods()` 与 [`MatchOutcome::MethodNotAllowed`] 的 `allowed` 同源：对同一个
+/// 路径二者恒等（都经 `EndpointSet` 的同一份并集计算）。
+///
+/// 视图借用 router 与 `location`：`params` 借用路由表与 `location`，`endpoints` 借用
+/// 路由表；因此它不能存进要求 `'static` 的 [`RequestState`](crate::RequestState)，需要
+/// 请求内访问时经 [`MptpContext::route_candidates`](crate::MptpContext::route_candidates)。
+///
+/// # `RouteCandidates`: the endpoints on the winning path
+///
+/// Lists every endpoint on the winning path pattern (unfiltered by method, in assembly
+/// order). The view is borrowed, allocation-free, and never runs a handler; its allowed
+/// method set equals the 405 `allowed` set for the same path.
+pub struct RouteCandidates<'f, C, B = DefaultBump>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 命中路径模式的零拷贝路径参数。
+    params_: RouteParams<'f>,
+
+    /// 该路径模式上的全部端点（装配顺序，不按方法过滤）。
+    endpoints_: &'f [Endpoint<C, B>],
+}
+
+impl<'f, C, B> RouteCandidates<'f, C, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 命中路径模式的零拷贝路径参数（与 `match_route` 的 `Found` 同源）。
+    pub fn params(&self) -> &RouteParams<'f> {
+        &self.params_
+    }
+
+    /// 该路径上的全部端点（装配顺序，包含当前方法不接受的端点）。
+    pub fn endpoints(&self) -> &'f [Endpoint<C, B>] {
+        self.endpoints_
+    }
+
+    /// 候选端点个数。
+    pub fn len(&self) -> usize {
+        self.endpoints_.len()
+    }
+
+    /// 是否没有候选端点（正常命中的路径模式至少挂了一个端点；为防御性 API 保留）。
+    pub fn is_empty(&self) -> bool {
+        self.endpoints_.is_empty()
+    }
+
+    /// 候选端点方法集合的并集（与 405 的 `allowed` 同源）。
+    pub fn allowed_methods(&self) -> MethodSet {
+        endpoints_allowed_(self.endpoints_)
+    }
+
+    /// 按方法选择第一个接受它的端点（与 `match_route` 的 `Found` 选择一致）。
+    pub fn select(&self, method: AccessMethod) -> Option<&'f Endpoint<C, B>> {
+        self.endpoints_
+            .iter()
+            .find(|endpoint| endpoint.accepts(method))
+    }
+}
+
 /// 一个 router 的匹配契约。
 ///
 /// 对象安全：返回类型是具体类型 [`MatchOutcome`]，因此子 router 可以用
@@ -98,11 +189,20 @@ where
     /// authority / query / fragment。匹配前只忽略首尾 `/`（路由表等价约定），不做
     /// dot-segment、重复斜杠或 percent-encoding 规范化；这些属于请求入口的 canonical
     /// path 规则。
-    fn match_route<'f>(
-        &'f self,
-        method: AccessMethod,
-        location: &'f str,
-    ) -> MatchOutcome<'f, C, B>;
+    fn match_route<'f>(&'f self, method: AccessMethod, location: &'f str)
+    -> MatchOutcome<'f, C, B>;
+
+    /// 返回 `location` 命中的候选端点集合；不按方法筛选、不执行任何 handler。
+    ///
+    /// 递归与优先级必须与 [`match_route`](Self::match_route) 一致：本层路径命中即返回
+    /// （不再查子 router，即使方法不被接受）；否则按顺序取第一个前缀匹配的子 router
+    /// 递归；都未命中返回 `None`。默认实现返回 `None`，自定义匹配器据此声明「不提供
+    /// 候选查询」——此时 405 仍按 `allowed` 返回，框架的候选视图退化为不可用。
+    fn route_candidates<'f>(&'f self, location: &'f str) -> Option<RouteCandidates<'f, C, B>> {
+        // 默认不提供候选查询：显式忽略路径参数，自定义匹配器需要时覆盖本方法。
+        let _ = location;
+        Option::None
+    }
 }
 
 /// 默认实现：分层 router。
@@ -115,8 +215,17 @@ where
     C: 'static + TrConfig<B>,
     B: 'static + TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 本层根 endpoint：所有未命中的请求都由它兜底。
-    root_: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B>,
+    /// 根兜底合成端点：包装根 handler、空元数据，供管线统一运行。
+    ///
+    /// 不参与路由匹配，也不继承组默认元数据与端点级 `RequireAuth`；`pattern` 为描述性
+    /// 常量 `""`、方法集合为 [`MethodSet::NONE`]。
+    root_endpoint_: Endpoint<C, B>,
+
+    /// 框架级 405 合成端点：空元数据 + 从上下文读 `allowed` 写回复的终端处理器。
+    ///
+    /// 不参与路由匹配，也不继承组默认元数据与端点级 `RequireAuth`；`pattern` 为描述性
+    /// 常量 `"<method-not-allowed>"`、方法集合为 [`MethodSet::NONE`]。
+    method_not_allowed_endpoint_: Endpoint<C, B>,
 
     /// handler 规则：精确路径模式 → 同路径端点集合（一个路径可挂多个方法）。
     trie_: Trie<EndpointSet<C, B>>,
@@ -170,8 +279,19 @@ where
         connection_services: ConnectionServices<B>,
         bump: B,
     ) -> Self {
+        // 根 handler 包进合成端点：模式 / 方法不参与匹配，空元数据，组元数据不继承。
+        let root_endpoint_ = Endpoint::new("", MethodSet::NONE, root);
+        // 框架级 405 终端用本 router 的装配期 bump 分配；空元数据，不挂组元数据。
+        let method_not_allowed_handler: Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> =
+            Arc::new_in(MethodNotAllowedHandler_, bump.clone());
+        let method_not_allowed_endpoint_ = Endpoint::new(
+            "<method-not-allowed>",
+            MethodSet::NONE,
+            method_not_allowed_handler,
+        );
         RadixRouter {
-            root_: root,
+            root_endpoint_,
+            method_not_allowed_endpoint_,
             trie_: Trie::new(),
             routers_: Vec::new_in(bump.clone()),
             pipeline_: Pipeline::new_in(bump.clone()),
@@ -190,7 +310,26 @@ where
 {
     /// 本层根 handler。
     pub fn root(&self) -> &Arc<dyn TrEndpointHandlerBumpExt<C, B>, B> {
-        &self.root_
+        self.root_endpoint_.handler()
+    }
+
+    /// 根兜底合成端点（crate 内使用：分派器把它交给管线运行）。
+    pub(crate) fn root_endpoint_(&self) -> &Endpoint<C, B> {
+        &self.root_endpoint_
+    }
+
+    /// 框架级 405 合成端点（crate 内使用：分派器把它交给管线运行）。
+    pub(crate) fn method_not_allowed_endpoint_(&self) -> &Endpoint<C, B> {
+        &self.method_not_allowed_endpoint_
+    }
+
+    /// 按路径枚举候选端点（不按方法筛选、不执行 handler）。
+    ///
+    /// 提供固有方法是为了让调用者无需导入 [`TrRouteMatcher`] 即可查询；语义与
+    /// [`TrRouteMatcher::route_candidates`] 完全一致，递归与优先级和
+    /// [`TrRouteMatcher::match_route`] 对齐。
+    pub fn route_candidates<'f>(&'f self, location: &'f str) -> Option<RouteCandidates<'f, C, B>> {
+        <Self as TrRouteMatcher<C, B>>::route_candidates(self, location)
     }
 
     /// 应用作用域共享服务。
@@ -418,54 +557,102 @@ where
         method: AccessMethod,
         location: &'f str,
     ) -> MatchOutcome<'f, C, B> {
-        // 1. 本层 handler 规则：路径 + 方法精确命中（同路径多端点按方法选一个）。
-        match match_method_(
+        // 1. 本层 handler 规则：路径 + 方法精确命中（同路径多端点按方法选一个）；
+        //    路径命中后不再查子 router。2. 否则按顺序取第一个前缀匹配的子 router 递归。
+        // 3. 都未命中落到本层根 endpoint 兜底。
+        find_view_(
             &self.trie_,
+            &self.routers_,
             location,
-            |set| set.select(method),
-            |set| set.allowed(),
-        ) {
-            Matched::Root => {}
-            other => return other,
-        }
+            |set, params| match set.select(method) {
+                Option::Some(endpoint) => Matched::Found {
+                    value: endpoint,
+                    params,
+                },
+                Option::None => Matched::MethodNotAllowed {
+                    allowed: set.allowed(),
+                },
+            },
+            |child, remaining| Option::Some(child.match_route(method, remaining)),
+        )
+        .unwrap_or(Matched::Root)
+    }
 
-        // 2. 子 router：前缀命中后递归。
-        for (prefix, child) in &self.routers_ {
-            if let Option::Some(remaining) = strip_prefix_(prefix, location) {
-                return child.match_route(method, remaining);
-            }
-        }
-
-        // 3. 本层根 endpoint 兜底。
-        Matched::Root
+    fn route_candidates<'f>(&'f self, location: &'f str) -> Option<RouteCandidates<'f, C, B>> {
+        // 与 `match_route` 共用 `find_view_`：本层路径命中即返回该端点集合的全部端点，
+        // 不按方法筛选、不再查子 router；否则按顺序递归第一个前缀匹配的子 router。
+        find_view_(
+            &self.trie_,
+            &self.routers_,
+            location,
+            |set, params| RouteCandidates {
+                params_: params,
+                endpoints_: set.as_slice_(),
+            },
+            |child, remaining| child.route_candidates(remaining),
+        )
     }
 }
 
-/// 纯匹配：路径 + 方法 → 值。
+/// 按「本层路径命中 → 子 router 依次递归 → 未命中」的共同优先级定位一个路由视图。
 ///
-/// 与 `C` / `B` 无关，因此可以在单测里用简单值类型（如 `&'static str`）验证；生产路径由
-/// [`RadixRouter::match_route`] 以 `V = Endpoint<C, B>` 调用。
+/// 与 `C` / `B` 无关，因此可以在单测里用简单值类型验证两条查询路径共享的优先级与递归
+/// 语义；生产路径由 [`RadixRouter::match_route`] 与 [`RadixRouter::route_candidates`]
+/// 调用，保证「405 允许集合」「按方法选择」与「候选端点枚举」不会各自漂移。
+///
+/// - 本层 `trie` 的路径模式命中：调用 `hit` 交出结果，**不再**查子 router（即使方法不
+///   被接受——与 `match_route` 一致）；
+/// - 否则按 `routers` 顺序取第一个前缀匹配的子 router，调用 `recurse` 递归；
+/// - 都未命中返回 `None`。
+fn find_view_<'f, V, R, O>(
+    trie: &'f Trie<V>,
+    routers: &'f [(&'static str, R)],
+    location: &'f str,
+    hit: impl FnOnce(&'f V, RouteParams<'f>) -> O,
+    recurse: impl Fn(&'f R, &'f str) -> Option<O>,
+) -> Option<O> {
+    if let Result::Ok(matchit_route::Match { value, params }) = trie.at(normalize_(location)) {
+        return Option::Some(hit(value, RouteParams::new_(params)));
+    }
+    for (prefix, child) in routers {
+        if let Option::Some(remaining) = strip_prefix_(prefix, location) {
+            return recurse(child, remaining);
+        }
+    }
+    Option::None
+}
+
+/// 纯匹配：路径 + 方法 → 值（仅供单测）。
+///
+/// 与 `C` / `B` 无关，因此可以在单测里用简单值类型（如 `&'static str`）验证本层路径
+/// 命中的匹配语义；它委托 [`find_view_`]，因此与生产路径 [`RadixRouter::match_route`]
+/// 共享同一段「路径命中即返回」的实现。生产构建不调用它，用 `#[cfg(test)]` 关闭。
+#[cfg(test)]
 fn match_method_<'f, V, E>(
     trie: &'f Trie<V>,
     location: &'f str,
     select: impl Fn(&'f V) -> Option<&'f E>,
     allowed: impl Fn(&'f V) -> MethodSet,
 ) -> Matched<'f, E> {
-    match trie.at(normalize_(location)) {
-        Result::Ok(matched) => {
-            let matchit_route::Match { value, params } = matched;
-            match select(value) {
-                Option::Some(endpoint) => Matched::Found {
-                    value: endpoint,
-                    params: RouteParams::new_(params),
-                },
-                Option::None => Matched::MethodNotAllowed {
-                    allowed: allowed(value),
-                },
-            }
-        }
-        Result::Err(_) => Matched::Root,
-    }
+    // 纯匹配没有子 router：用静态空切片让 `find_view_` 与生产路径共享本层路径命中的
+    // 语义，同时不引入任何子 router 递归。
+    let routers: &'static [(&'static str, ())] = &[];
+    find_view_(
+        trie,
+        routers,
+        location,
+        |value, params| match select(value) {
+            Option::Some(endpoint) => Matched::Found {
+                value: endpoint,
+                params,
+            },
+            Option::None => Matched::MethodNotAllowed {
+                allowed: allowed(value),
+            },
+        },
+        |_, _| Option::None,
+    )
+    .unwrap_or(Matched::Root)
 }
 
 /// 剥掉静态前缀，返回剩余路径（在 `/` 段边界上）。
@@ -496,6 +683,7 @@ fn normalize_(path: &str) -> &str {
 #[cfg(test)]
 mod tests_ {
     use alloc::alloc::Global;
+    use core::cell::Cell;
 
     use super::*;
     use crate::x_deps::mptp_wire;
@@ -799,5 +987,313 @@ mod tests_ {
         );
         assert_eq!(strip_prefix_("api/v1", "/api/v10/goods"), Option::None);
         assert_eq!(strip_prefix_("api/v1", "/api/v1"), Option::Some(""));
+    }
+
+    /// 测试候选查询核心（无子 router）：返回命中集合的全部端点切片与路径参数。
+    ///
+    /// 它与 `RadixRouter::route_candidates` 共用 [`find_view_`] 与「命中集合取端点切片」
+    /// 的逻辑，只是把 `EndpointSet` 换成 `Vec<TestValue>`：Unit 测试没有具体的
+    /// `TrConfig` 配置类型，无法构造真实 `RadixRouter`，因此用这种等价的数据形状验证
+    /// 优先级、递归与并集语义。
+    fn leaf_candidates_<'f>(
+        trie: &'f Trie<Vec<TestValue>>,
+        location: &'f str,
+    ) -> Option<(&'f [TestValue], RouteParams<'f>)> {
+        let routers: &'static [(&'static str, ())] = &[];
+        find_view_(
+            trie,
+            routers,
+            location,
+            |values, params| (values.as_slice(), params),
+            |_, _| Option::None,
+        )
+    }
+
+    /// 测试候选查询返回同一路径上多个方法端点的全部条目（不按方法筛选）。
+    /// Test that candidate lookup returns every endpoint on the same path (unfiltered).
+    ///
+    /// - 手段：在 `feeds/{id}` 上登记 `view`（VIEW）与 `pull`（PULL）两个测试值，调用
+    ///   候选查询核心取 `feeds/42` 的候选。
+    /// - 判断：返回两个端点且保持装配顺序，路径参数 `id == "42"`；查询不传方法，仍能
+    ///   同时看到两种方法各自的端点。
+    ///
+    /// - Means: register `view` (VIEW) and `pull` (PULL) on `feeds/{id}` and ask the
+    ///   candidate core for `feeds/42`.
+    /// - Verdict: both endpoints come back in assembly order with `id == "42"`.
+    #[test]
+    fn candidates_return_all_endpoints_on_same_path_() {
+        let mut trie = Trie::new();
+        trie.insert(
+            "feeds/{id}",
+            alloc::vec![
+                TestValue {
+                    name_: "view",
+                    methods_: MethodSet::VIEW,
+                },
+                TestValue {
+                    name_: "pull",
+                    methods_: MethodSet::PULL,
+                },
+            ],
+        )
+        .expect("登记规则");
+
+        let (endpoints, params) = leaf_candidates_(&trie, "feeds/42").expect("路径应命中");
+        assert_eq!(endpoints.len(), 2, "同路径的两个端点都应出现在候选里");
+        assert_eq!(endpoints[0].name_, "view");
+        assert_eq!(endpoints[1].name_, "pull");
+        assert_eq!(params.get("id"), Option::Some("42"));
+    }
+
+    /// 测试 405 的 `allowed` 与候选端点方法并集一致。
+    /// Test that the 405 `allowed` set equals the union of candidate methods.
+    ///
+    /// - 手段：`feeds/{id}` 上挂 VIEW 与 PULL，先用全拒绝选择闭包调 `match_method_` 取
+    ///   `MethodNotAllowed { allowed }`，再用候选查询取同一路径的端点并求方法并集。
+    /// - 判断：`allowed` 与候选并集相等，且都等于 `VIEW | PULL`——两处同源，不会漂移。
+    ///
+    /// - Means: put VIEW and PULL on `feeds/{id}`, get `allowed` from a rejecting
+    ///   `match_method_`, then union the methods of the candidates for the same path.
+    /// - Verdict: `allowed` equals the candidate union and both equal `VIEW | PULL`.
+    #[test]
+    fn allowed_matches_candidates_union_on_405_() {
+        let mut trie = Trie::new();
+        trie.insert(
+            "feeds/{id}",
+            alloc::vec![
+                TestValue {
+                    name_: "view",
+                    methods_: MethodSet::VIEW,
+                },
+                TestValue {
+                    name_: "pull",
+                    methods_: MethodSet::PULL,
+                },
+            ],
+        )
+        .expect("登记规则");
+
+        let allowed = match match_method_(
+            &trie,
+            "feeds/42",
+            |_: &Vec<TestValue>| Option::None::<&TestValue>,
+            |set| {
+                set.iter()
+                    .fold(MethodSet::NONE, |acc, value| acc.union(value.methods_))
+            },
+        ) {
+            Matched::MethodNotAllowed { allowed } => allowed,
+            _ => panic!("应当 MethodNotAllowed，实际命中了其它分支"),
+        };
+
+        let (endpoints, _) = leaf_candidates_(&trie, "feeds/42").expect("路径应命中");
+        let candidate_union = endpoints
+            .iter()
+            .fold(MethodSet::NONE, |acc, value| acc.union(value.methods_));
+        assert_eq!(allowed, candidate_union);
+        assert_eq!(candidate_union, MethodSet::VIEW.union(MethodSet::PULL));
+    }
+
+    /// 测试候选查询按前缀递归到第一个命中的子 router，并在前缀不命中时返回 `None`。
+    /// Test that candidate lookup recurses into the first prefix-matching child router and
+    /// yields `None` when no prefix matches.
+    ///
+    /// - 手段：父 trie 只登记 `parent-only`，子 trie 登记 `chat/{room}`，以 `topic` 前缀
+    ///   挂“子 router”，递归闭包复刻 `route_candidates` 在子 trie 上再查剩余路径的语义；
+    ///   分别查询 `/topic/chat/42` 与 `/topicx/chat/42`。
+    /// - 判断：前者拿到子 trie 的两个端点、装配顺序不变、参数 `room == "42"`；后者因前缀
+    ///   只在完整路径段上匹配而返回 `None`。
+    ///
+    /// - Means: parent trie registers `parent-only`, child trie registers `chat/{room}`
+    ///   under the `topic` prefix; query `/topic/chat/42` and `/topicx/chat/42`.
+    /// - Verdict: the child's two endpoints come back in order with `room == "42"`, while
+    ///   the look-alike prefix yields `None`.
+    #[test]
+    fn candidates_recurse_into_child_router_() {
+        let mut parent = Trie::new();
+        parent
+            .insert(
+                "parent-only",
+                alloc::vec![TestValue {
+                    name_: "parent",
+                    methods_: MethodSet::VIEW,
+                }],
+            )
+            .expect("登记父层规则");
+        let mut child = Trie::new();
+        child
+            .insert(
+                "chat/{room}",
+                alloc::vec![
+                    TestValue {
+                        name_: "child-view",
+                        methods_: MethodSet::VIEW,
+                    },
+                    TestValue {
+                        name_: "child-pull",
+                        methods_: MethodSet::PULL,
+                    },
+                ],
+            )
+            .expect("登记子层规则");
+
+        let routers: &[(&'static str, &Trie<Vec<TestValue>>)] = &[("topic", &child)];
+        let found = find_view_(
+            &parent,
+            routers,
+            "/topic/chat/42",
+            |values: &Vec<TestValue>, params| (values.as_slice(), params),
+            |child_trie, remaining| leaf_candidates_(child_trie, remaining),
+        )
+        .expect("子 router 应命中");
+        assert_eq!(found.0.len(), 2);
+        assert_eq!(found.0[0].name_, "child-view");
+        assert_eq!(found.0[1].name_, "child-pull");
+        assert_eq!(found.1.get("room"), Option::Some("42"));
+
+        let missed = find_view_(
+            &parent,
+            routers,
+            "/topicx/chat/42",
+            |values: &Vec<TestValue>, params| (values.as_slice(), params),
+            |child_trie, remaining| leaf_candidates_(child_trie, remaining),
+        );
+        assert!(missed.is_none(), "前缀不按完整路径段匹配时应返回 None");
+    }
+
+    /// 测试路径未命中时候选查询返回 `None`（空表与无前缀命中的子 router 两种情形）。
+    /// Test that an unmatched path yields `None` for both an empty trie and a non-matching
+    /// child prefix.
+    ///
+    /// - 手段：空 trie 查询任意路径；再让父 trie 登记 `other`、子 router 前缀 `topic`，
+    ///   查询完全不匹配的 `/nope`。
+    /// - 判断：两次都返回 `None`——候选查询不会为未知路径伪造一个空候选视图。
+    ///
+    /// - Means: query any path on an empty trie, then query `/nope` against a parent with
+    ///   `other` registered and a `topic` child.
+    /// - Verdict: both return `None`; an unknown path never yields a fake empty view.
+    #[test]
+    fn candidates_miss_returns_none_() {
+        let empty = Trie::<Vec<TestValue>>::new();
+        assert!(leaf_candidates_(&empty, "nowhere").is_none());
+
+        let mut parent = Trie::new();
+        parent
+            .insert(
+                "other",
+                alloc::vec![TestValue {
+                    name_: "other",
+                    methods_: MethodSet::VIEW,
+                }],
+            )
+            .expect("登记父层规则");
+        let child = Trie::<Vec<TestValue>>::new();
+        let routers: &[(&'static str, &Trie<Vec<TestValue>>)] = &[("topic", &child)];
+        let missed = find_view_(
+            &parent,
+            routers,
+            "/nope",
+            |values: &Vec<TestValue>, params| (values.as_slice(), params),
+            |child_trie, remaining| leaf_candidates_(child_trie, remaining),
+        );
+        assert!(missed.is_none(), "未命中任何规则的路径应返回 None");
+    }
+
+    /// 测试本层路径命中后不再查询子 router（即使子 router 前缀也匹配）。
+    /// Test that a local path hit stops child-router lookup even when a child prefix matches.
+    ///
+    /// - 手段：父 trie 登记 `topic/chat`（POST 端点），同时在 `topic` 前缀下挂一个也登记
+    ///   了 `chat`（VIEW 端点）的子 trie；用计数递归闭包查询 `/topic/chat`。
+    /// - 判断：候选来自父层且递归闭包一次也没被调用（计数为 0）——与 `match_route`
+    ///   「本层路径命中即不查子 router」的语义一致。
+    ///
+    /// - Means: parent registers `topic/chat` (POST) while a `topic` child also registers
+    ///   `chat` (VIEW); query `/topic/chat` with a counting recurse closure.
+    /// - Verdict: the parent's candidate is returned and the recurse closure never runs.
+    #[test]
+    fn local_hit_does_not_query_child_router_() {
+        let mut parent = Trie::new();
+        parent
+            .insert(
+                "topic/chat",
+                alloc::vec![TestValue {
+                    name_: "parent",
+                    methods_: MethodSet::POST,
+                }],
+            )
+            .expect("登记父层规则");
+        let mut child = Trie::new();
+        child
+            .insert(
+                "chat",
+                alloc::vec![TestValue {
+                    name_: "child",
+                    methods_: MethodSet::VIEW,
+                }],
+            )
+            .expect("登记子层规则");
+
+        let routers: &[(&'static str, &Trie<Vec<TestValue>>)] = &[("topic", &child)];
+        let child_queries = Cell::new(0usize);
+        let found = find_view_(
+            &parent,
+            routers,
+            "/topic/chat",
+            |values: &Vec<TestValue>, params| (values.as_slice(), params),
+            |_child_trie, _remaining| {
+                child_queries.set(child_queries.get() + 1usize);
+                Option::None
+            },
+        )
+        .expect("本层路径应命中");
+        assert_eq!(found.0.len(), 1);
+        assert_eq!(found.0[0].name_, "parent");
+        assert_eq!(
+            child_queries.get(),
+            0usize,
+            "本层路径命中后不应再查子 router"
+        );
+    }
+
+    /// 测试候选查询只读装配数据、不触发任何 handler 执行。
+    /// Test that candidate lookup only reads assembled data and never runs a handler.
+    ///
+    /// - 手段：候选核心 `find_view_` 只接受「路径树里的装配期数据 + 路径参数」，查询闭包
+    ///   仅取切片、不接收也不调用任何处理器；对同一路径连续查询两次并逐项比对。
+    /// - 判断：两次查询交出的端点切片与参数完全相同；核心路径上没有 `TrEndpointHandler`
+    ///   调用点——真实 `RadixRouter::route_candidates` 也只是 `Trie::at` 的只读查找 +
+    ///   `EndpointSet::as_slice_` 的切片借用，因此候选查询天然不执行 handler（真实 router
+    ///   上的计数型 handler 验证由 `mptp_cli` 的 Head 自省集成测试承担）。
+    ///
+    /// - Means: the candidate core takes only assembled path-tree data plus path params and
+    ///   its closures merely borrow slices; query the same path twice.
+    /// - Verdict: both queries yield identical slices and params, and no handler call site
+    ///   exists on the candidate path.
+    #[test]
+    fn candidates_never_run_handlers_() {
+        let mut trie = Trie::new();
+        trie.insert(
+            "feeds/{id}",
+            alloc::vec![
+                TestValue {
+                    name_: "view",
+                    methods_: MethodSet::VIEW,
+                },
+                TestValue {
+                    name_: "pull",
+                    methods_: MethodSet::PULL,
+                },
+            ],
+        )
+        .expect("登记规则");
+
+        let first = leaf_candidates_(&trie, "/feeds/42").expect("路径应命中");
+        let second = leaf_candidates_(&trie, "/feeds/42").expect("路径应命中");
+        assert_eq!(first.0.len(), second.0.len());
+        for (a, b) in first.0.iter().zip(second.0.iter()) {
+            assert_eq!(a.name_, b.name_);
+            assert_eq!(a.methods_, b.methods_);
+        }
+        assert_eq!(first.1.get("id"), second.1.get("id"));
     }
 }

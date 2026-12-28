@@ -60,11 +60,14 @@ mod bump_future_;
 mod context_;
 mod controller_;
 mod endpoint_;
+mod error_boundary_;
 mod extract_;
+mod head_introspection_;
 mod handler_;
 mod header_param_;
 mod metadata_;
 mod middleware_;
+mod observe_;
 mod req_handler_target_;
 mod route_param_;
 mod route_params_;
@@ -91,20 +94,30 @@ pub use auth::{
 /// future 而非 `Box<dyn Future>`，因此不带 `Send` / `'static` 擦除负担。
 pub use cantok_rs::CancellationToken as RequestCancel;
 pub use cantok_rs::{CancellationFuture, CancellationSource};
-pub use context_::MptpContext;
+pub use context_::{MptpContext, RouteResultKind};
 pub use controller_::{ControllerBase, TrController, TrControllerContext};
 pub use endpoint_::Endpoint;
+pub use error_boundary_::{
+    ErrorBoundaryMiddleware, ErrorResponse, InternalErrorResponder, TrErrorResponder,
+};
 pub use extract_::{App, Conn, ExtractionError, TrExtractionRejection, TrFromRequestParts};
 pub use handler_::{HandlerFuture, TrEndpointHandler, TrEndpointHandlerBumpExt};
+pub use head_introspection_::HeadIntrospectionMiddleware;
 pub use header_param_::{HeaderParamError, TrFromHeaderParam};
 pub use metadata_::EndpointMetadata;
 pub use middleware_::{MiddlewareFuture, Pipeline, TrMiddleware, TrMiddlewareNext};
 /// 访问方法集合：来自 [`mptp_smux`]，本 crate 不重复定义。
 pub use mptp_smux::MethodSet;
+/// 服务端框架错误类型由 [`mptp_smux`] 统一定义，这里转出方便中间件/处理器直接引用。
+pub use mptp_smux::ServeError;
+pub use observe_::{
+    ActionName, ActionTraceEvent, ActionTraceMiddleware, REQUEST_ID_HEADER_NAME, RequestId,
+    RequestIdMiddleware, RequestLogMiddleware, RequestLogRecord,
+};
 pub use req_handler_target_::ReqHandlerTarget;
 pub use route_param_::{RouteParamError, TrFromRouteParam};
 pub use route_params_::RouteParams;
-pub use router_::{MatchOutcome, RadixRouter, TrRouteMatcher};
+pub use router_::{MatchOutcome, RadixRouter, RouteCandidates, TrRouteMatcher};
 pub use scope_::{
     AppServices, ConnectionServices, RequestState, TrRequestState, TrSharedServices,
     TrSharedServicesExt,

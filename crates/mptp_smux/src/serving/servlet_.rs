@@ -48,6 +48,16 @@ pub const K_TMP_ALLOW_HEADER_KEY: u16 = 0x009E;
 /// 临时 `Allow` 头的文本名。
 pub const K_TMP_ALLOW_HEADER_NAME: &str = "allow";
 
+/// 临时 `Available_Methods` 头键：用户自定义区，紧邻临时 `Allow` 头。
+///
+/// 默认 `Head` 自省用它返回**调用者感知**的可用方法集合（`405` 的 `Allow` 仍是路径
+/// 静态方法并集，两者语义不同）；协议为它分配正式标准头键后替换本常量即可，上层 API
+/// 不变。
+pub const K_TMP_AVAILABLE_METHODS_HEADER_KEY: u16 = 0x009F;
+
+/// 临时 `Available_Methods` 头的文本名。
+pub const K_TMP_AVAILABLE_METHODS_HEADER_NAME: &str = "Available_Methods";
+
 /// 一次服务端处理的结果。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServeOutcome {

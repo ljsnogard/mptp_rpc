@@ -1,4 +1,4 @@
-//! 请求上下文：把「方法 + 位置 + 路由参数 + 会话 + 作用域状态」收拢到一个对象。
+//! 请求上下文：把「方法 + 位置 + 路由参数 + 会话 + 作用域状态 + 路由派发视图」收拢到一个对象。
 //!
 //! [`MptpContext`] 对应 ASP.NET Core 的 `HttpContext`：处理器与中间件都通过它访问请求 /
 //! 回复，不直接操作两个 channel 半边。会话是**借用**的（`mptp_smux` 的 servlet 拥有它），
@@ -9,12 +9,34 @@
 //!
 //! 请求级取消令牌通过 `cancel_` 字段借用连接持有的取消源。
 //!
+//! ## 路由派发视图
+//!
+//! 分派器（[`super::serve_handler_`]）在构造上下文时把这次匹配的结果收进
+//! [`RouteDispatch`]：结果类别 [`RouteResultKind`]、405 的允许方法集合、以及 405 时按
+//! 路径枚举出的候选端点视图 [`RouteCandidates`](super::router_::RouteCandidates)。三者
+//! 以只读访问器暴露：
+//!
+//! - [`MptpContext::route_kind`]：`Matched` / `MethodNotAllowed` / `Root`；
+//! - [`MptpContext::route_allowed_methods`]：仅 405 非空，是路径上端点方法的并集（即
+//!   `Allow` 头的值）；
+//! - [`MptpContext::route_candidates`]：仅 405 且匹配器提供候选查询时可用；视图借用
+//!   router 与 `location`，**不**执行任何 handler。
+//!
+//! 405 与 Root 虽然是框架结果，也同样经过中间件管线；它们使用空元数据的合成端点，
+//! 端点级元数据（例如 `RequireAuth`）与组默认元数据**不**适用于它们。
+//!
 //! # `context_`: the per-request context
 //!
 //! `MptpContext` is the analogue of ASP.NET Core's `HttpContext`. The session is borrowed
 //! (the servlet owns it); location and route params borrow the caller's `location` clone, so
 //! there is no self-reference. Application/connection services and request state are passed
 //! as concrete scoped containers, not as type parameters.
+//!
+//! The router dispatcher also records a read-only dispatch view: the result kind
+//! ([`RouteResultKind`]), the 405 allowed method set, and — for 405 — the borrowed candidate
+//! endpoint view ([`RouteCandidates`](super::router_::RouteCandidates)). 405 and root
+//! fallbacks still run through the middleware pipeline with metadata-less synthetic
+//! endpoints, so endpoint-level metadata such as `RequireAuth` does not apply to them.
 
 use core::alloc::AllocatorClone;
 
@@ -22,6 +44,7 @@ use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use bumplist_alloc::TrBumpListAlloc;
 use mptp_smux::{
+    MethodSet,
     serving::{
         RequestBodyAsync, RequestSuffixAsync, ResponseBuilder, ServingSession,
         config::{ChannelRx, TrConfig},
@@ -29,13 +52,75 @@ use mptp_smux::{
     x_deps::{abs_buff, abs_mptp},
 };
 
-use crate::DefaultBump;
-
 use super::{
     RequestCancel,
     route_params_::RouteParams,
+    router_::RouteCandidates,
     scope_::{AppServices, ConnectionServices, RequestState},
 };
+use crate::DefaultBump;
+
+/// 本次请求的路由结果类别。
+///
+/// 由分派器（[`super::serve_handler_`]）在匹配后写入上下文，供中间件 / 处理器区分：
+/// 命中端点、路径命中但没有任何端点接受当前方法（框架级 405）、还是路径未命中落到根
+/// 兜底。405 与 Root 同样经过中间件管线，但它们使用空元数据的合成端点：端点级元数据
+/// （例如 `RequireAuth`）与组默认元数据**不**适用于框架结果。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteResultKind {
+    /// 路径 + 方法命中端点，管线末端运行该端点处理器。
+    Matched,
+
+    /// 路径命中但没有任何端点接受当前方法；管线末端是框架级 405 终端。
+    MethodNotAllowed,
+
+    /// 路径未命中任何规则；管线末端是根兜底处理器。
+    Root,
+}
+
+/// 路由派发视图：分派器构造 [`MptpContext`] 时传入的只读路由结果。
+///
+/// 把「结果类别 + 允许方法集合 + 候选端点视图」收成一个结构体，避免
+/// [`MptpContext::new_`] 再增加三个独立参数；上下文只通过
+/// [`route_kind`](MptpContext::route_kind) /
+/// [`route_allowed_methods`](MptpContext::route_allowed_methods) /
+/// [`route_candidates`](MptpContext::route_candidates) 暴露。
+///
+/// 候选视图借用 router 与 `location`，因此与上下文的 `'f` 同寿；这也是它必须放在
+/// `MptpContext` 字段而不是 [`RequestState`]（要求 `'static`）里的原因。
+pub(crate) struct RouteDispatch<'f, C, B = DefaultBump>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 本次请求的路由结果类别。
+    kind_: RouteResultKind,
+
+    /// 仅 `MethodNotAllowed` 时非空：该路径允许的方法并集（405 的 `Allow`）。
+    allowed_methods_: MethodSet,
+
+    /// 仅 `MethodNotAllowed` 时可能可用：路径命中的候选端点视图。
+    candidates_: Option<RouteCandidates<'f, C, B>>,
+}
+
+impl<'f, C, B> RouteDispatch<'f, C, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 由「结果类别 + 允许方法集合 + 候选端点视图」构造。
+    pub(crate) fn new_(
+        kind: RouteResultKind,
+        allowed_methods: MethodSet,
+        candidates: Option<RouteCandidates<'f, C, B>>,
+    ) -> Self {
+        RouteDispatch {
+            kind_: kind,
+            allowed_methods_: allowed_methods,
+            candidates_: candidates,
+        }
+    }
+}
 
 /// 一次请求的上下文。
 ///
@@ -74,6 +159,9 @@ where
 
     /// 请求级取消句柄（`Copy` 令牌，借用连接持有的取消源）。
     cancel_: RequestCancel<'f>,
+
+    /// 路由派发视图（结果类别 / 允许方法集合 / 候选端点视图）。
+    route_dispatch_: RouteDispatch<'f, C, B>,
 }
 
 impl<'f, C, B> MptpContext<'f, C, B>
@@ -81,7 +169,7 @@ where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
-    /// 由「方法 + 位置 + 路由参数 + 会话 + 作用域 + 取消句柄」构造。
+    /// 由「方法 + 位置 + 路由参数 + 会话 + 作用域 + 取消句柄 + 路由派发视图」构造。
     ///
     // 这是 crate 内唯一的装配点：全部输入就是一次请求的全部借用，拆成结构体只会把同一组
     // 借用再包一层，因此显式允许超参数。
@@ -95,6 +183,7 @@ where
         connection_services: &'f ConnectionServices<B>,
         request_state: &'f mut RequestState<B>,
         cancel: RequestCancel<'f>,
+        route_dispatch: RouteDispatch<'f, C, B>,
     ) -> Self {
         MptpContext {
             method_: method,
@@ -105,6 +194,7 @@ where
             connection_services_: connection_services,
             request_state_: request_state,
             cancel_: cancel,
+            route_dispatch_: route_dispatch,
         }
     }
 
@@ -140,6 +230,33 @@ where
     /// 零拷贝路径参数。
     pub fn route(&self) -> &RouteParams<'f> {
         &self.route_
+    }
+
+    /// 本次请求的路由结果类别。
+    ///
+    /// 中间件可用它区分普通端点命中（[`RouteResultKind::Matched`]）、框架级 405
+    /// （[`RouteResultKind::MethodNotAllowed`]）与根兜底（[`RouteResultKind::Root`]）。
+    /// 后两者使用空元数据的合成端点，端点级 / 组默认元数据不适用于它们。
+    pub fn route_kind(&self) -> RouteResultKind {
+        self.route_dispatch_.kind_
+    }
+
+    /// 该路径允许的方法并集；仅 [`RouteResultKind::MethodNotAllowed`] 时非空。
+    ///
+    /// 其余结果类别返回 [`MethodSet::NONE`]。该集合是命中路径上全部端点方法集合的并集，
+    /// 也是框架级 405 回复 `Allow` 头的值（静态路径并集，不是调用者感知集合）。
+    pub fn route_allowed_methods(&self) -> MethodSet {
+        self.route_dispatch_.allowed_methods_
+    }
+
+    /// 该路径命中的候选端点视图；不执行任何 handler。
+    ///
+    /// 仅 [`RouteResultKind::MethodNotAllowed`] 且匹配器实现了候选查询时为 `Some`；
+    /// 普通命中与根兜底返回 `None`。视图借用 router 与 `location`、不分配；候选查询的
+    /// 优先级与 `match_route` 一致，详见
+    /// [`TrRouteMatcher::route_candidates`](crate::TrRouteMatcher::route_candidates)。
+    pub fn route_candidates(&self) -> Option<&RouteCandidates<'f, C, B>> {
+        self.route_dispatch_.candidates_.as_ref()
     }
 
     /// 请求头表（只读）。
