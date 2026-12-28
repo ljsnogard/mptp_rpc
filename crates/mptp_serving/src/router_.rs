@@ -112,7 +112,7 @@ pub type MatchOutcome<'f, C, B = DefaultBump> = Matched<'f, Endpoint<C, B>>;
 /// 端点；同一路径上按装配顺序排列，与 `match_route` 按方法选择时扫描的顺序一致。返回
 /// 视图不复制端点、不执行任何 handler，也不能存活超过本次借用 `'f`。
 ///
-/// `allowed_methods()` 与 [`MatchOutcome::MethodNotAllowed`] 的 `allowed` 同源：对同一个
+/// `allowed_methods()` 与 `MatchOutcome::MethodNotAllowed` 的 `allowed` 同源：对同一个
 /// 路径二者恒等（都经 `EndpointSet` 的同一份并集计算）。
 ///
 /// 视图借用 router 与 `location`：`params` 借用路由表与 `location`，`endpoints` 借用

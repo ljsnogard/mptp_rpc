@@ -1,6 +1,6 @@
 //! 服务端认证、授权与结构化挑战。
 //!
-//! 这组能力复用现有 [`TrMiddleware`](crate::TrMiddleware) / [`Pipeline`](crate::Pipeline) /
+//! 这组能力复用现有 [`TrMiddleware`] / [`Pipeline`](crate::Pipeline) /
 //! [`EndpointMetadata`](crate::EndpointMetadata)：端点通过 [`RequireAuth`] 元数据声明
 //! 受保护资源，[`AuthMiddleware`] 在业务 handler 执行前完成凭据提取、验证与 scope 检查，
 //! 失败时把 `Auth_Challenge` 头挂到 pending response headers 并短路成 401/403。

@@ -6,6 +6,8 @@
   — 状态：OPEN，雏形实现中，参数/公开 API 尚未定稿。
 - [#20 mptp_client：完整客户端中间件链、策略注入与 MPTP 3xx/核心策略下沉](https://github.com/ljsnogard/mptp_rpc/issues/20)
   — 状态：OPEN，分步实施中；实现进度与 API 收敛记录见该 issue 评论。
+- [#21 mptp_serving 与 mptp_client 双端对齐：中间件安全后置、405/Root 管线、错误边界、观测与 Head 自省](https://github.com/ljsnogard/mptp_rpc/issues/21)
+  — 状态：OPEN，服务端对齐已落地；`mptp_cli` 验证集改用框架中间件并转为正向实证。
 
 ## 当前实现要点
 
@@ -39,11 +41,22 @@
 - 报告 JSON 由 denco 家族序列化：`denco_macro` 派生 `Encode`/`Decode`，
   `json_denco::JsonEncoder` + `abs_denco` 同步驱动输出紧凑 JSON；不引入 serde /
   serde_json。
+- `tests/serving_cross_cutting.rs`（19 个真实连接用例）改用 `mptp_serving` 框架能力：
+  `RequestIdMiddleware` / `RequestLogMiddleware` / `ErrorBoundaryMiddleware` /
+  `ActionTraceMiddleware` + `ActionName` / `HeadIntrospectionMiddleware`；把原来的
+  缺口断言转为正向（405/Root 经管线、错误边界定制 500），并补充 Head 自省（`0x009F`
+  `Available_Methods`）、301/302/303 + `Location` 跟随与不跟随、循环 / 跳数 /
+  `Location` 校验、3xx Set-Cookie 重匹配、403 不登录与登录重试预算、401/403 短路
+  Set-Cookie、端点元数据覆盖组默认等验证（定稿于 #21）。
 
 ## 尚未定稿 / 后续
 
 - suffix 流、请求失败后的自动重连、TUI 多请求并发、TUI 自动化测试尚未实现；
   自动认证重试仅覆盖可重放的非流式请求（`Head` / `View`）。
+- 客户端中间件 / `ErrorPolicy` / 自定义 `AuthChallengePolicy` / `RedirectPolicy`
+  注入仍由 `mptp_client` 单测与 `rpc_core_v1` 的 `policy_e2e` 验证；`mptp_cli` 不暴露
+  插件注入公共 API；资源级授权、Host/HostedService、超时/限流与流生命周期仍按后续
+  issue 规划。
 - `rpc_core_v1` 缺省已改为 `rt-compio`，与 CLI / smux 默认装配统一；旧的
   `policy_e2e` 是 tokio 夹具，挂在 `rt-tokio` feature 上（`just e2e` 显式启用）。
   若下游显式启用 `rt-tokio` / `rt-smol` 覆盖后端，`mptp_cli` 启动仍会报运行时错误。

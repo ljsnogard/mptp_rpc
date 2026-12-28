@@ -25,8 +25,9 @@
 //! 已落地：`Endpoint`（含类型化 [`EndpointMetadata`]）、[`TrEndpointHandler`]（作者
 //! trait，收 [`MptpContext`] 并返回普通 future）与对象安全的
 //! [`TrEndpointHandlerBumpExt`]（自动完成请求级 bump 装箱）、
-//! [`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：`next` 回调，
-//! 可前置 / 后置 / 短路；`next` 只借用 `ctx` 一次 `.await`，返回后可继续借用）、
+//! [`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：`next` 回调是对象安全的
+//! [`TrMiddlewareNext`]，只借用 `ctx` 一次 `.await`，返回后可继续借用 `ctx` 做后置观测/
+//! 错误改写/定制回复；可前置 / 后置 / 短路）、
 //! [`ReqHandlerTarget`]（旧 `TrReqHandler` 适配）、`RouteParams`、[`TrRouteMatcher`] 与
 //! 默认实现 [`RadixRouter`]（复用 `matchit_route`，同一路径可挂多个方法不同的端点），以及：
 //!
@@ -47,7 +48,18 @@
 //! - 收尾兜底：处理器 / 中间件出错或没写回复时补 `500`，错误经
 //!   [`RadixRouter::with_error_hook`] 上报，不泄漏到线上；
 //! - 元数据分配器参数化（`Endpoint<C, B>` 的 `B`）与组默认元数据继承
-//!   （[`RadixRouter::with_group_metadata`]，端点自己的标记优先）。
+//!   （[`RadixRouter::with_group_metadata`]，端点自己的标记优先）；
+//! - 405 与根兜底使用空元数据的合成端点进入同一管线（端点/组元数据与 `RequireAuth`
+//!   不适用于框架结果）；[`RouteResultKind`] 与
+//!   [`MptpContext::route_kind`] / [`MptpContext::route_allowed_methods`] /
+//!   [`MptpContext::route_candidates`] 提供请求内只读路由视图；[`RouteCandidates`] 与
+//!   [`TrRouteMatcher::route_candidates`] 支持按路径枚举候选端点（不执行 handler）；
+//! - 可复用错误边界与观测：[`ErrorBoundaryMiddleware`]（[`TrErrorResponder`] /
+//!   [`ErrorResponse`] / [`InternalErrorResponder`]）、[`RequestIdMiddleware`]、
+//!   [`RequestLogMiddleware`]、[`ActionTraceMiddleware`] 与 [`ActionName`] 元数据；
+//! - 默认 Head 自省：[`HeadIntrospectionMiddleware`]（opt-in，调用者感知的端点级
+//!   `RequireAuth` 评估，返回 `200` 无体 + 临时头 `0x009F` `Available_Methods`，
+//!   不执行业务 handler、不做资源级授权）。
 
 #![no_std]
 #![feature(allocator_ext)]

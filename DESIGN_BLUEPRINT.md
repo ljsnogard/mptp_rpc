@@ -290,8 +290,10 @@ impl GoodsAdminController {
   逐项写后缀流。宏**不写响应类型头**（`Body_Type` / `Data_Type_Id`），因此需要类型化
   校验的 Pull 必须手写。
 - **Push**：宏目前不提供「读请求后缀 + 回复」的流式支持；有限 Push 用手写 handler。
-- **Head**：当前需要「读路径参数 + 自定义响应头 + 无体收尾」时可用手写 handler；
-  目标新增默认 `Head` 与调用者感知自省（见文件头 2026-12-19 新需求），具体形态待确认。
+- **Head**：需要「读路径参数 + 自定义响应头 + 无体收尾」时仍可用手写 handler；无显式
+  `Head` 端点时的调用者感知自省已由 #21 提供为 opt-in 的 `HeadIntrospectionMiddleware`
+  （端点级静态评估，返回 `200` 无体 + 临时头 `0x009F Available_Methods`；资源级自省仍
+  待设计评审）。
 - 手写端点与宏端点可以混挂在同一个 router 上：
 
 ```rust
@@ -439,8 +441,13 @@ let servlet = MptpServlet::<ServingCfg, _>::new(router);
    没有撤销 / 运行期增删、没有 `remove_route`。
 6. **中间件与元数据**：
    - `RadixRouter::use_middleware(mw)` 按装配顺序执行；`TrMiddleware` 拿到
-     `&Endpoint`、`&mut MptpContext` 与 `next`，可以在 handler 前短路（返回
-     `Option<Status>`）；
+     `&Endpoint`、`&mut MptpContext` 与 `next`（对象安全 `TrMiddlewareNext`，只借用 `ctx`
+     一次 `.await`，返回后可继续借用 `ctx`），可以在 handler 前短路（返回
+     `Option<Status>`）；405 与根兜底也经同一管线；
+   - `MptpContext` 提供 `route_kind` / `route_allowed_methods` / `route_candidates` 路由
+     视图；`TrRouteMatcher::route_candidates` 按路径枚举候选端点（不执行 handler）；
+     `ErrorBoundaryMiddleware`、`RequestLogMiddleware`、`RequestIdMiddleware`、
+     `ActionTraceMiddleware` 提供错误边界与观测横切能力（定稿见 #21）；
    - `Endpoint::with_metadata::<T>` 挂任意 `'static` 标记；
      `endpoint.metadata().get::<T>()` 读取；端点元数据也承载宏或装配者声明的切面关联 /
      策略标识，供中间件消费；
@@ -469,8 +476,8 @@ let servlet = MptpServlet::<ServingCfg, _>::new(router);
    模块，跨 crate 不可用（客户端用 `call_endpoint_async` + 协议路径常量）。路由模式的
    强类型参数绑定是目标需求（见 controller 章节），参数对应与失败语义待确认。
 5. **流**：宏 Pull 不写响应类型头，类型化 Pull 手写；Push 没有宏流式支持；当前需要
-   读路径参数 / 自定义头的 `Head` 仍需手写。目标框架的默认 `Head`/自省是 2026-12-19
-   新需求，尚未实现/验证，具体形态待确认。
+   读路径参数 / 自定义头的 `Head` 仍需手写。默认 `Head` 的端点级自省已由 #21 的
+   `HeadIntrospectionMiddleware` 提供（opt-in）；资源级自省仍待设计评审。
 6. **客户端代理**：只有 Call 的 `ClientProxy` 与 controller 的 `{Self}Rpc`；没有
    Pull / Push 客户端代理。
 7. **路由**：没有运行期增删、没有 `TrRouter` / 撤销；同 pattern 同方法无冲突检测（先到

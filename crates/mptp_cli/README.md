@@ -237,4 +237,9 @@ cargo test -p mptp_cli --features e2e
 ```
 
 `e2e` 测试目标在缺省 feature 下不编译，需要显式 `--features e2e` 运行；`just cli`
-已经带上该 feature。
+已经带上该 feature。`tests/serving_cross_cutting.rs` 用真实 compio TCP 服务器
+（`mptp_serving`）验证横切能力：认证挑战 / Scope / 身份提取、Cookie 自动附加与文件作用域、
+401 自动登录与重试预算、Cookie 文件持久化、自动请求头规则、组/端点元数据、错误边界、
+请求日志 / 请求 ID / 动作追踪、405 与根兜底经管线、Head 自省，以及 3xx / `RedirectPolicy`
+（默认不跟随、301/302 保持方法与体、303 改无体 View、循环 / 跳数 / `Location` 校验与
+Set-Cookie 重匹配）。
