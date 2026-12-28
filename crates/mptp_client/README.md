@@ -17,6 +17,7 @@ pub trait TrMptpPluginsManager {
     type RedirectPolicy<'a>: TrMptpRedirectPolicy + 'a where Self: 'a;
     type RequestInitialiser<'a>: TrMptpRequestInitialiser + 'a where Self: 'a;
     type Middleware<'a>: TrMptpClientMiddleware + 'a where Self: 'a;
+    type ErrorPolicy<'a>: TrMptpErrorPolicy + 'a where Self: 'a;
 
     fn cookies(&self) -> Self::Cookies<'_>;
     fn credentials(&self) -> Self::Credentials<'_>;
@@ -24,18 +25,21 @@ pub trait TrMptpPluginsManager {
     fn redirect_policy(&self) -> Self::RedirectPolicy<'_>;
     fn request_initialiser(&self) -> Self::RequestInitialiser<'_>;
     fn middleware(&self) -> Self::Middleware<'_>;
+    fn error_policy(&self) -> Self::ErrorPolicy<'_>;
 }
 ```
 
 - **槽位恒存在**：类型上每个子系统都存在；不启用某子系统时使用默认无害实现
   （`NoCookies`、`NoCredentials`、`AuthChallengePolicy::none()`、`RedirectPolicy::none()`、
-  `NoRequestInitialiser`、`NoClientMiddleware`）。
+  `NoRequestInitialiser`、`NoClientMiddleware`、`NoErrorPolicy`）。
 - **不假设同寿命/同进程**：视图可以是借用、拥有句柄或远程代理，不要求是 manager 内字段的
   引用。共享生命周期使用 `mm_ptr::Shared`/`Weak`（不使用 `Arc`）；`Weak` 升级失败时按
   未挂载处理，走默认无害路径。
 - **新增子系统不增加客户端泛型参数**：在 manager 上加一个 GAT 槽位即可。
 - 策略只返回动作或改写上下文；请求准备、凭据获取、重试、重定向、预算/取消/循环门控由
   客户端引擎统一执行。
+- `ErrorPolicy` 槽位是预留扩展点：引擎在逻辑操作以非取消错误结束时调用
+  `on_error(&MptpErrorContext)`，当前唯一动作是 `ErrorAction::Return`。
 
 ## 构造示例
 

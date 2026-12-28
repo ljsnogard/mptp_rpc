@@ -15,6 +15,7 @@ mod auth_challenge_;
 mod cookies_;
 mod credentials_;
 mod error_;
+mod error_policy_;
 mod initialiser_;
 mod login_request_;
 mod manager_;
@@ -31,6 +32,7 @@ pub use credentials_::{
     TrMptpCredentialsPlugin,
 };
 pub use error_::MptpPluginError;
+pub use error_policy_::{ErrorAction, NoErrorPolicy, TrMptpErrorPolicy};
 pub use initialiser_::{
     HeaderRule, HeaderRules, NoRequestInitialiser, RequestInitialiserChain,
     TrMptpRequestInitialiser,

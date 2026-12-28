@@ -61,7 +61,8 @@ use crate::{
     plugins::{
         AuthChallengeAction, AuthChallengeContext, MptpRequestMeta, RedirectAction,
         RedirectContext, TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpCredentialsPlugin,
-        TrMptpPluginsManager, TrMptpRedirectPolicy, TrMptpRequestInitialiser,
+        TrMptpErrorPolicy, TrMptpPluginsManager, TrMptpRedirectPolicy,
+        TrMptpRequestInitialiser,
     },
     util_::{copy_headers_, header_value_ref_},
     x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2, mptp_wire},
@@ -871,7 +872,7 @@ fn notify_error_<P, B>(
     P: TrMptpPluginsManager,
     B: AllocatorClone,
 {
-    if entered == 0usize || matches!(error, MptpClientError::Cancelled) {
+    if matches!(error, MptpClientError::Cancelled) {
         return;
     }
     let middleware = plugins.middleware();
@@ -882,6 +883,11 @@ fn notify_error_<P, B>(
         redirect_hops,
         entered,
     );
+    // 预留的通用错误策略调用点：当前唯一动作是返回当前错误。
+    let _action = plugins.error_policy().on_error(&context);
+    if entered == 0usize {
+        return;
+    }
     let _ = middleware.dispatch_error(&mut context);
 }
 
@@ -916,6 +922,8 @@ where
         redirect_hops,
         entered,
     );
+    // 预留的通用错误策略调用点：当前唯一动作是返回当前错误。
+    let _action = plugins.error_policy().on_error(&context);
     let _ = middleware.dispatch_error(&mut context);
     error
 }

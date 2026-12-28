@@ -19,6 +19,7 @@ use super::{
     auth_challenge_::{AuthChallengePolicy, TrMptpAuthChallengePolicy},
     cookies_::{NoCookies, TrMptpCookiesPlugin},
     credentials_::{NoCredentials, TrMptpCredentialsPlugin},
+    error_policy_::{NoErrorPolicy, TrMptpErrorPolicy},
     initialiser_::{NoRequestInitialiser, RequestInitialiserChain, TrMptpRequestInitialiser},
     redirect_::{RedirectPolicy, TrMptpRedirectPolicy},
 };
@@ -44,6 +45,7 @@ use super::{
 /// let _ = plugins.redirect_policy();
 /// let _ = plugins.request_initialiser();
 /// let _ = plugins.middleware();
+/// let _ = plugins.error_policy();
 /// ```
 pub trait TrMptpPluginsManager {
     /// cookie 子系统视图。
@@ -88,6 +90,13 @@ pub trait TrMptpPluginsManager {
     where
         Self: 'a;
 
+    /// 通用错误策略视图（预留）。
+    ///
+    /// The generic error-policy view (reserved).
+    type ErrorPolicy<'a>: TrMptpErrorPolicy + 'a
+    where
+        Self: 'a;
+
     /// 取 cookie 子系统视图。
     ///
     /// Get the cookie subsystem view.
@@ -117,6 +126,11 @@ pub trait TrMptpPluginsManager {
     ///
     /// Get the generic middleware-chain view.
     fn middleware(&self) -> Self::Middleware<'_>;
+
+    /// 取通用错误策略视图。
+    ///
+    /// Get the generic error-policy view.
+    fn error_policy(&self) -> Self::ErrorPolicy<'_>;
 }
 
 /// 默认插件管理器：按值持有各子系统，所有槽位都有默认 no-op 实现。
@@ -151,6 +165,7 @@ pub struct MptpPlugins<
     Redirect = RedirectPolicy,
     Initialiser = NoRequestInitialiser,
     Middleware = NoClientMiddleware,
+    ErrorPolicy = NoErrorPolicy,
 > where
     Cookies: TrMptpCookiesPlugin,
     Credentials: TrMptpCredentialsPlugin,
@@ -158,6 +173,7 @@ pub struct MptpPlugins<
     Redirect: TrMptpRedirectPolicy,
     Initialiser: TrMptpRequestInitialiser,
     Middleware: TrMptpClientMiddleware,
+    ErrorPolicy: TrMptpErrorPolicy,
 {
     /// cookie 子系统。
     cookies_: Cookies,
@@ -176,6 +192,9 @@ pub struct MptpPlugins<
 
     /// 通用中间件链。
     middleware_: Middleware,
+
+    /// 通用错误策略（预留）。
+    error_policy_: ErrorPolicy,
 }
 
 impl MptpPlugins {
@@ -190,6 +209,7 @@ impl MptpPlugins {
             redirect_policy_: RedirectPolicy::none(),
             initialiser_: NoRequestInitialiser,
             middleware_: NoClientMiddleware,
+            error_policy_: NoErrorPolicy,
         }
     }
 }
@@ -200,8 +220,8 @@ impl Default for MptpPlugins {
     }
 }
 
-impl<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware>
-    MptpPlugins<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware>
+impl<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware, ErrorPolicy>
+    MptpPlugins<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware, ErrorPolicy>
 where
     Cookies: TrMptpCookiesPlugin,
     Credentials: TrMptpCredentialsPlugin,
@@ -209,10 +229,12 @@ where
     Redirect: TrMptpRedirectPolicy,
     Initialiser: TrMptpRequestInitialiser,
     Middleware: TrMptpClientMiddleware,
+    ErrorPolicy: TrMptpErrorPolicy,
 {
     /// 用具体子系统构造管理器。
     ///
     /// Construct the manager from concrete subsystem values.
+    #[allow(clippy::too_many_arguments)]
     pub const fn new(
         cookies: Cookies,
         credentials: Credentials,
@@ -220,6 +242,7 @@ where
         redirect_policy: Redirect,
         initialiser: Initialiser,
         middleware: Middleware,
+        error_policy: ErrorPolicy,
     ) -> Self {
         MptpPlugins {
             cookies_: cookies,
@@ -228,6 +251,7 @@ where
             redirect_policy_: redirect_policy,
             initialiser_: initialiser,
             middleware_: middleware,
+            error_policy_: error_policy,
         }
     }
 
@@ -237,7 +261,15 @@ where
     pub fn with_cookies<Cookies2>(
         self,
         cookies: Cookies2,
-    ) -> MptpPlugins<Cookies2, Credentials, AuthPolicy, Redirect, Initialiser, Middleware>
+    ) -> MptpPlugins<
+        Cookies2,
+        Credentials,
+        AuthPolicy,
+        Redirect,
+        Initialiser,
+        Middleware,
+        ErrorPolicy,
+    >
     where
         Cookies2: TrMptpCookiesPlugin,
     {
@@ -247,6 +279,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
             ..
         } = self;
         MptpPlugins {
@@ -256,6 +289,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
         }
     }
 
@@ -265,7 +299,15 @@ where
     pub fn with_credentials<Credentials2>(
         self,
         credentials: Credentials2,
-    ) -> MptpPlugins<Cookies, Credentials2, AuthPolicy, Redirect, Initialiser, Middleware>
+    ) -> MptpPlugins<
+        Cookies,
+        Credentials2,
+        AuthPolicy,
+        Redirect,
+        Initialiser,
+        Middleware,
+        ErrorPolicy,
+    >
     where
         Credentials2: TrMptpCredentialsPlugin,
     {
@@ -275,6 +317,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
             ..
         } = self;
         MptpPlugins {
@@ -284,6 +327,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
         }
     }
 
@@ -293,7 +337,15 @@ where
     pub fn with_auth_challenge_policy<AuthPolicy2>(
         self,
         policy: AuthPolicy2,
-    ) -> MptpPlugins<Cookies, Credentials, AuthPolicy2, Redirect, Initialiser, Middleware>
+    ) -> MptpPlugins<
+        Cookies,
+        Credentials,
+        AuthPolicy2,
+        Redirect,
+        Initialiser,
+        Middleware,
+        ErrorPolicy,
+    >
     where
         AuthPolicy2: TrMptpAuthChallengePolicy,
     {
@@ -303,6 +355,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
             ..
         } = self;
         MptpPlugins {
@@ -312,6 +365,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
         }
     }
 
@@ -321,7 +375,15 @@ where
     pub fn with_redirect_policy<Redirect2>(
         self,
         policy: Redirect2,
-    ) -> MptpPlugins<Cookies, Credentials, AuthPolicy, Redirect2, Initialiser, Middleware>
+    ) -> MptpPlugins<
+        Cookies,
+        Credentials,
+        AuthPolicy,
+        Redirect2,
+        Initialiser,
+        Middleware,
+        ErrorPolicy,
+    >
     where
         Redirect2: TrMptpRedirectPolicy,
     {
@@ -331,6 +393,7 @@ where
             auth_policy_,
             initialiser_,
             middleware_,
+            error_policy_,
             ..
         } = self;
         MptpPlugins {
@@ -340,6 +403,7 @@ where
             redirect_policy_: policy,
             initialiser_,
             middleware_,
+            error_policy_,
         }
     }
 
@@ -356,6 +420,7 @@ where
         Redirect,
         RequestInitialiserChain<Initialiser, Initialiser2>,
         Middleware,
+        ErrorPolicy,
     >
     where
         Initialiser2: TrMptpRequestInitialiser,
@@ -367,6 +432,7 @@ where
             redirect_policy_,
             initialiser_: previous_,
             middleware_,
+            error_policy_,
         } = self;
         MptpPlugins {
             cookies_: cookies,
@@ -375,6 +441,7 @@ where
             redirect_policy_,
             initialiser_: RequestInitialiserChain::new(previous_, initialiser),
             middleware_,
+            error_policy_,
         }
     }
 
@@ -391,6 +458,7 @@ where
         Redirect,
         Initialiser,
         MptpMiddlewareChain<Middleware, Middleware2>,
+        ErrorPolicy,
     >
     where
         Middleware2: TrMptpClientMiddleware,
@@ -402,6 +470,7 @@ where
             redirect_policy_,
             initialiser_,
             middleware_: previous_,
+            error_policy_,
         } = self;
         MptpPlugins {
             cookies_: cookies,
@@ -410,12 +479,52 @@ where
             redirect_policy_,
             initialiser_,
             middleware_: MptpMiddlewareChain::new(previous_, middleware),
+            error_policy_,
+        }
+    }
+
+    /// 替换通用错误策略（预留扩展点）。
+    ///
+    /// Replace the generic error policy (reserved extension point).
+    pub fn with_error_policy<ErrorPolicy2>(
+        self,
+        error_policy: ErrorPolicy2,
+    ) -> MptpPlugins<
+        Cookies,
+        Credentials,
+        AuthPolicy,
+        Redirect,
+        Initialiser,
+        Middleware,
+        ErrorPolicy2,
+    >
+    where
+        ErrorPolicy2: TrMptpErrorPolicy,
+    {
+        let MptpPlugins {
+            cookies_: cookies,
+            credentials_: credentials,
+            auth_policy_,
+            redirect_policy_,
+            initialiser_,
+            middleware_,
+            ..
+        } = self;
+        MptpPlugins {
+            cookies_: cookies,
+            credentials_: credentials,
+            auth_policy_,
+            redirect_policy_,
+            initialiser_,
+            middleware_,
+            error_policy_: error_policy,
         }
     }
 }
 
-impl<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware> TrMptpPluginsManager
-    for MptpPlugins<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware>
+impl<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware, ErrorPolicy>
+    TrMptpPluginsManager
+    for MptpPlugins<Cookies, Credentials, AuthPolicy, Redirect, Initialiser, Middleware, ErrorPolicy>
 where
     Cookies: TrMptpCookiesPlugin,
     Credentials: TrMptpCredentialsPlugin,
@@ -423,6 +532,7 @@ where
     Redirect: TrMptpRedirectPolicy,
     Initialiser: TrMptpRequestInitialiser,
     Middleware: TrMptpClientMiddleware,
+    ErrorPolicy: TrMptpErrorPolicy,
 {
     type Cookies<'a>
         = &'a Cookies
@@ -454,6 +564,11 @@ where
     where
         Self: 'a;
 
+    type ErrorPolicy<'a>
+        = &'a ErrorPolicy
+    where
+        Self: 'a;
+
     fn cookies(&self) -> Self::Cookies<'_> {
         &self.cookies_
     }
@@ -477,6 +592,10 @@ where
     fn middleware(&self) -> Self::Middleware<'_> {
         &self.middleware_
     }
+
+    fn error_policy(&self) -> Self::ErrorPolicy<'_> {
+        &self.error_policy_
+    }
 }
 
 #[cfg(test)]
@@ -486,8 +605,9 @@ mod tests_ {
     use super::*;
     use crate::{
         plugins::{
-            AuthChallengeAction, MptpRequestMeta, RedirectAction, RedirectContext,
-            TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpRedirectPolicy,
+            AuthChallengeAction, ErrorAction, MptpRequestMeta, RedirectAction, RedirectContext,
+            TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpErrorPolicy,
+            TrMptpRedirectPolicy,
         },
         x_deps::{abs_mptp, mptp_wire},
     };
@@ -548,6 +668,20 @@ mod tests_ {
         );
         let _ = plugins.request_initialiser();
         let _ = plugins.middleware();
+        let error: crate::MptpClientError<alloc::alloc::Global> =
+            crate::MptpClientError::Cancelled;
+        let extensions = crate::middleware::MptpRequestExtensions::new_in(alloc::alloc::Global);
+        let error_context = crate::middleware::MptpErrorContext::new_(
+            &error,
+            &extensions,
+            0u32,
+            0u32,
+            0usize,
+        );
+        assert_eq!(
+            plugins.error_policy().on_error(&error_context),
+            ErrorAction::Return
+        );
     }
 
     /// 测试管理器槽位视图不要求借用管理器。
@@ -571,6 +705,7 @@ mod tests_ {
             type RedirectPolicy<'a> = RedirectPolicy;
             type RequestInitialiser<'a> = NoRequestInitialiser;
             type Middleware<'a> = NoClientMiddleware;
+            type ErrorPolicy<'a> = NoErrorPolicy;
 
             fn cookies(&self) -> Self::Cookies<'_> {
                 NoCookies
@@ -594,6 +729,10 @@ mod tests_ {
 
             fn middleware(&self) -> Self::Middleware<'_> {
                 NoClientMiddleware
+            }
+
+            fn error_policy(&self) -> Self::ErrorPolicy<'_> {
+                NoErrorPolicy
             }
         }
 

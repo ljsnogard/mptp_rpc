@@ -51,12 +51,14 @@ pub use middleware::{
 pub use pluggable_::{PluggableMptpClient, PluggableRoundtrip};
 pub use plugins::{
     AuthChallengeAction, AuthChallengeContext, AuthChallengePolicy, CustomRedirectPolicy,
-    DEFAULT_REDIRECT_LIMIT, HeaderRule, HeaderRules, MptpCookiePlugin, MptpCookieTargetSpec,
+    DEFAULT_REDIRECT_LIMIT, ErrorAction, HeaderRule, HeaderRules, MptpCookiePlugin,
+    MptpCookieTargetSpec,
     MptpLoginRequest, MptpLoginRequestProvider, MptpPluginError, MptpPlugins, MptpRequestMeta,
     MptpTokenCredentialsPlugin, NoCookies, NoCredentials, NoRequestInitialiser, RedirectAction,
-    RedirectContext, RedirectPolicy, RequestInitialiserChain, TrMptpAuthChallengePolicy,
-    TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpCredentialsPlugin, TrMptpLoginExecutor,
-    TrMptpPluginsManager, TrMptpRedirectPolicy, TrMptpRequestInitialiser,
+    NoErrorPolicy, RedirectContext, RedirectPolicy, RequestInitialiserChain,
+    TrMptpAuthChallengePolicy, TrMptpCookiesPlugin, TrMptpCredentialProvider,
+    TrMptpCredentialsPlugin, TrMptpErrorPolicy, TrMptpLoginExecutor, TrMptpPluginsManager,
+    TrMptpRedirectPolicy, TrMptpRequestInitialiser,
 };
 
 pub mod x_deps {
