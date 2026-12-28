@@ -17,7 +17,10 @@
 // 测试 handler 保留显式 `impl Future` 返回，覆盖作者 trait 的非 async-fn 形状。
 #![allow(clippy::manual_async_fn)]
 
-use core::{alloc::Allocator, future::Future};
+use core::{
+    alloc::{Allocator, AllocatorClone},
+    future::Future,
+};
 use std::{
     alloc::Global,
     net::SocketAddr,
@@ -35,10 +38,11 @@ use cantok_rs::CancellationSource;
 use denco_macro::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
-    AuthChallengePolicy, MptpClientError, MptpCookiePlugin, MptpElapsedClock, MptpPluginError,
-    MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient, RedirectPolicy,
-    TrMptpClientBumpExt, TrMptpCookiesPlugin, TrMptpCredentialProvider, TrMptpElapsedClock,
-    TrMptpPluginsManager,
+    AuthChallengePolicy, ErrorAction, MptpClientError, MptpCookiePlugin, MptpElapsedClock,
+    MptpErrorContext, MptpMiddlewareAction, MptpPluginError, MptpPlugins, MptpRequestContext,
+    MptpResponseContext, MptpTokenCredentialsPlugin, PluggableMptpClient, RedirectPolicy,
+    TrMptpClientBumpExt, TrMptpClientMiddleware, TrMptpCookiesPlugin, TrMptpCredentialProvider,
+    TrMptpElapsedClock, TrMptpErrorPolicy, TrMptpPluginsManager,
 };
 use mptp_serving::{
     App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
@@ -60,7 +64,8 @@ use mptp_wire::{
     auth::{AuthChallenge, auth_challenge_to_header_val},
     cookies::{
         AuthToken, CookieKey, CookieRequestTarget, CookieValue, InMemCookiesJar,
-        SetCookieDirective, set_cookie_directive_to_header_val,
+        SetCookieDirective, cookie_header_from_header_val_in,
+        set_cookie_directive_from_header_val_in, set_cookie_directive_to_header_val,
     },
 };
 use rpc_core_v1::{
@@ -150,8 +155,11 @@ struct TestState {
     /// `/challenge-body` handler 命中次数。
     challenge_hits_: AtomicUsize,
 
-    /// 重定向目标 handler 观察到的请求方法与该请求是否携带 Cookie 头。
-    redirect_seen_: Mutex<Vec<(AccessMethod, bool)>>,
+    /// 重定向目标 handler 观察到的请求方法、是否携带 Cookie 头与请求体文本。
+    redirect_seen_: Mutex<Vec<(AccessMethod, bool, Option<String>)>>,
+
+    /// 最近一次重定向目标 handler 解码出的 Cookie 键列表。
+    redirect_cookie_keys_: Mutex<Vec<String>>,
 
     /// 最近一次验证器看到的 token。
     last_token_: Mutex<Vec<u8>>,
@@ -188,6 +196,7 @@ impl TestState {
                 login_hits_: AtomicUsize::new(0usize),
                 challenge_hits_: AtomicUsize::new(0usize),
                 redirect_seen_: Mutex::new(Vec::new()),
+                redirect_cookie_keys_: Mutex::new(Vec::new()),
                 last_token_: Mutex::new(Vec::new()),
                 last_source_: Mutex::new(Option::None),
                 last_location_: Mutex::new(String::new()),
@@ -574,7 +583,7 @@ impl TrEndpointHandler<TestServerCfg> for RedirectResponseHandler_ {
     }
 }
 
-/// 重定向目标 handler：记录请求方法与是否携带 `Cookie`，回 200 无体。
+/// 重定向目标 handler：记录请求方法、是否携带 `Cookie`、`Cookie` 键与请求体文本，回 200 无体。
 struct RedirectTargetHandler_;
 
 impl TrEndpointHandler<TestServerCfg> for RedirectTargetHandler_ {
@@ -591,15 +600,36 @@ impl TrEndpointHandler<TestServerCfg> for RedirectTargetHandler_ {
                     .expect("测试连接状态已装配")
                     .into_inner();
             let method = ctx.method();
-            let cookie_present = ctx
+            let cookie_val = ctx.headers().try_get_std_header(StdHeaderKey::Cookie);
+            let cookie_present = cookie_val.is_some();
+            let cookie_keys: Vec<String> = cookie_val
+                .and_then(|val| cookie_header_from_header_val_in(val, Global).ok())
+                .map(|header| {
+                    header
+                        .iter()
+                        .filter_map(|pair| pair.key().as_text().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_body = ctx
                 .headers()
-                .try_get_std_header(StdHeaderKey::Cookie)
-                .is_some();
+                .try_get_std_header(StdHeaderKey::Body_Size)
+                .is_some()
+                || ctx
+                    .headers()
+                    .try_get_std_header(StdHeaderKey::Body_Transfer)
+                    .is_some();
+            let body: Option<String> = if has_body {
+                Option::Some(decode_body_async(ctx.session_mut(), Global).await?)
+            } else {
+                Option::None
+            };
+            *state.redirect_cookie_keys_.lock().expect("测试锁未中毒") = cookie_keys;
             state
                 .redirect_seen_
                 .lock()
                 .expect("测试锁未中毒")
-                .push((method, cookie_present));
+                .push((method, cookie_present, body));
             ctx.session_mut()
                 .response(Status::Ok)
                 .no_body_async()
@@ -1099,6 +1129,38 @@ impl TrMptpCredentialProvider for GatedRawLoginProvider {
     }
 }
 
+/// 构造 MessagePack fixstr 编码的测试文本（长度小于 32）。
+fn msgpack_str_(text: &str) -> Vec<u8> {
+    assert!(text.len() < 32usize, "测试文本应能用 fixstr 编码");
+    let mut bytes = Vec::with_capacity(text.len() + 1usize);
+    bytes.push(0xA0u8 | text.len() as u8);
+    bytes.extend_from_slice(text.as_bytes());
+    bytes
+}
+
+/// 回复中一条已解码的 `Set-Cookie` 指令摘要。
+#[derive(Debug)]
+struct SeenSetCookie_ {
+    /// cookie 键文本；数字键为 `None`。
+    key_: Option<String>,
+
+    /// 数字形态的 cookie 值；对象形态为 `None`。
+    value_num_: Option<u16>,
+}
+
+/// 原始调用的回复摘要：状态、`Location` 文本与解码出的 `Set-Cookie`。
+#[derive(Debug)]
+struct RawReply_ {
+    /// 回复状态。
+    status_: Status,
+
+    /// `Location` 头文本；没有该头时为 `None`。
+    location_: Option<String>,
+
+    /// 回复携带的 `Set-Cookie` 指令摘要。
+    set_cookies_: Vec<SeenSetCookie_>,
+}
+
 /// 构造测试用请求前缀；`body` 非空时声明定长请求体。
 fn raw_prefix_(location: &'static str, method: AccessMethod, body: &[u8]) -> RequestPrefix<Global> {
     let mut prefix = RequestPrefix::new_in(method, location, Global);
@@ -1108,6 +1170,57 @@ fn raw_prefix_(location: &'static str, method: AccessMethod, body: &[u8]) -> Req
             .set_num(StdHeaderKey::Body_Size, body.len() as u16);
     }
     prefix
+}
+
+/// 用标准可插拔客户端完成一次原始调用并返回回复摘要（状态、`Location` 与 `Set-Cookie`）。
+async fn raw_exchange_reply_<P, R>(
+    client: &PluggableMptpClient<TestClientCfg, P>,
+    prefix: R,
+    body: &[u8],
+) -> Result<RawReply_, MptpClientError<ClientBump_>>
+where
+    P: TrMptpPluginsManager,
+    R: TrRequestPrefix,
+{
+    let mut session = client
+        .request_roundtrip_async(prefix)
+        .may_cancel_with(NonCancellableToken::new())
+        .await?;
+    if !body.is_empty() {
+        let mut body_reader = SliceBuffRead::new(body);
+        let _ = session
+            .send_req_body_async(&mut body_reader)
+            .may_cancel_with(NonCancellableToken::new())
+            .await?;
+    }
+    let response = session
+        .recv_resp_prefix_async()
+        .may_cancel_with(NonCancellableToken::new())
+        .await?;
+    let status_ = TrResponsePrefix::status(&response);
+    let location_ = response
+        .headers()
+        .and_then(|headers| headers.try_get_std_header(StdHeaderKey::Location))
+        .and_then(|value| value.as_text())
+        .map(str::to_string);
+    let set_cookies_ = response
+        .headers()
+        .and_then(|headers| headers.try_get_std_headers(StdHeaderKey::Set_Cookie))
+        .map(|values| {
+            values
+                .filter_map(|value| set_cookie_directive_from_header_val_in(value, Global).ok())
+                .map(|directive| SeenSetCookie_ {
+                    key_: directive.key().as_text().map(str::to_string),
+                    value_num_: directive.value().as_num(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Result::Ok(RawReply_ {
+        status_,
+        location_,
+        set_cookies_,
+    })
 }
 
 /// 用标准客户端完成一次原始调用并返回回复前缀状态；不读取回复体。
@@ -1198,22 +1311,7 @@ where
     P: TrMptpPluginsManager,
     R: TrRequestPrefix,
 {
-    let mut session = client
-        .request_roundtrip_async(prefix)
-        .may_cancel_with(NonCancellableToken::new())
-        .await?;
-    if !body.is_empty() {
-        let mut body_reader = SliceBuffRead::new(body);
-        let _ = session
-            .send_req_body_async(&mut body_reader)
-            .may_cancel_with(NonCancellableToken::new())
-            .await?;
-    }
-    let response = session
-        .recv_resp_prefix_async()
-        .may_cancel_with(NonCancellableToken::new())
-        .await?;
-    Result::Ok(TrResponsePrefix::status(&response))
+    Result::Ok(raw_exchange_reply_(client, prefix, body).await?.status_)
 }
 
 /// 真实连接上的 3xx 场景：302 保持方法/重放体、303 改无体 View、不可重放门控、
@@ -1243,51 +1341,50 @@ async fn raw_pluggable_redirect_scenario_() {
         ));
         let nofollow_client = PluggableMptpClient::new(other_client, nofollow_plugins);
 
+        let payload = msgpack_str_("payload");
+
         // 302：可重放 Call 保持方法与请求体重放。
         let status = raw_exchange_result_(
             &follow_client,
-            replayable_call_prefix_("/redir-302", b"payload"),
-            b"payload",
+            replayable_call_prefix_("/redir-302", &payload),
+            &payload,
         )
         .await
         .expect("302 跟随应成功");
         assert_eq!(status, Status::Ok);
+        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+        let last = seen.last().expect("应命中重定向目标");
+        assert_eq!(last.0, AccessMethod::Call);
         assert_eq!(
-            state
-                .redirect_seen_
-                .lock()
-                .expect("测试锁未中毒")
-                .last()
-                .expect("应命中重定向目标")
-                .0,
-            AccessMethod::Call
+            last.2.as_deref(),
+            Option::Some("payload"),
+            "302 应重放原请求体"
         );
+        drop(seen);
 
         // 303：即使原请求不可重放，也改成无体 View。
         let status = raw_exchange_result_(
             &follow_client,
-            raw_prefix_("/redir-303", AccessMethod::Call, b"payload"),
-            b"payload",
+            raw_prefix_("/redir-303", AccessMethod::Call, &payload),
+            &payload,
         )
         .await
         .expect("303 跟随应成功");
         assert_eq!(status, Status::Ok);
+        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+        let last = seen.last().expect("应命中重定向目标");
+        assert_eq!(last.0, AccessMethod::View);
         assert_eq!(
-            state
-                .redirect_seen_
-                .lock()
-                .expect("测试锁未中毒")
-                .last()
-                .expect("应命中重定向目标")
-                .0,
-            AccessMethod::View
+            last.2, Option::None,
+            "303 应改成无体 View，目标不应收到请求体"
         );
+        drop(seen);
 
         // 不可重放的 302 不跟随，返回 302 响应。
         let status = raw_exchange_result_(
             &follow_client,
-            raw_prefix_("/redir-302", AccessMethod::Call, b"payload"),
-            b"payload",
+            raw_prefix_("/redir-302", AccessMethod::Call, &payload),
+            &payload,
         )
         .await
         .expect("应返回 302 响应");
@@ -1333,12 +1430,455 @@ async fn raw_pluggable_redirect_scenario_() {
         // 默认策略不跟随 3xx。
         let status = raw_exchange_result_(
             &nofollow_client,
-            replayable_call_prefix_("/redir-302", b"payload"),
-            b"payload",
+            replayable_call_prefix_("/redir-302", &payload),
+            &payload,
         )
         .await
         .expect("应返回 302 响应");
         assert_eq!(status, Status::Found);
+    })
+    .await;
+}
+
+/// 真实连接上的 301 场景：默认策略不跟随并返回 `Location`；安装 `RedirectPolicy::limited`
+/// 后可重放请求跟随 301 并把原方法与请求体发送到目标。
+async fn raw_pluggable_redirect_301_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+        Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+    with_connection_(state, move |client, other_client, state| async move {
+        let follow_plugins = MptpPlugins::empty()
+            .with_cookies(MptpCookiePlugin::new(
+                jar.clone(),
+                clock.clone(),
+                Global,
+                Option::Some("test.local"),
+                true,
+            ))
+            .with_redirect_policy(RedirectPolicy::limited(1));
+        let follow_client = PluggableMptpClient::new(client, follow_plugins);
+        let nofollow_plugins = MptpPlugins::empty().with_cookies(MptpCookiePlugin::new(
+            jar,
+            clock,
+            Global,
+            Option::Some("test.local"),
+            true,
+        ));
+        let nofollow_client = PluggableMptpClient::new(other_client, nofollow_plugins);
+
+        let payload = msgpack_str_("payload");
+
+        // 默认策略不跟随 301：返回 301 与 Location，目标 handler 不被命中。
+        let reply = raw_exchange_reply_(
+            &nofollow_client,
+            replayable_call_prefix_("/redir-301", &payload),
+            &payload,
+        )
+        .await
+        .expect("应返回 301 响应");
+        assert_eq!(reply.status_, Status::MovedPermanently);
+        assert_eq!(
+            reply.location_.as_deref(),
+            Option::Some("/redir-target"),
+            "301 响应应携带 Location"
+        );
+        assert!(
+            state
+                .redirect_seen_
+                .lock()
+                .expect("测试锁未中毒")
+                .is_empty(),
+            "默认策略不应跟随 301"
+        );
+
+        // limited(1) 下可重放 Call 跟随 301，目标收到原方法与请求体。
+        let reply = raw_exchange_reply_(
+            &follow_client,
+            replayable_call_prefix_("/redir-301", &payload),
+            &payload,
+        )
+        .await
+        .expect("301 跟随应成功");
+        assert_eq!(reply.status_, Status::Ok);
+        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+        let last = seen.last().expect("应命中重定向目标");
+        assert_eq!(last.0, AccessMethod::Call);
+        assert_eq!(
+            last.2.as_deref(),
+            Option::Some("payload"),
+            "301 应重放原请求体"
+        );
+        drop(seen);
+
+        // 带体 View 在 301 下也保持方法并重放请求体。
+        let view_body = msgpack_str_("view-body");
+        let reply = raw_exchange_reply_(
+            &follow_client,
+            raw_prefix_("/redir-301", AccessMethod::View, &view_body),
+            &view_body,
+        )
+        .await
+        .expect("View 301 跟随应成功");
+        assert_eq!(reply.status_, Status::Ok);
+        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+        let last = seen.last().expect("应命中重定向目标");
+        assert_eq!(last.0, AccessMethod::View);
+        assert_eq!(
+            last.2.as_deref(),
+            Option::Some("view-body"),
+            "带体 View 在 301 下应重放请求体"
+        );
+    })
+    .await;
+}
+
+/// 向共享 jar 种入一个 `Path=/` 的会话认证 cookie。
+async fn seed_session_auth_cookie_(
+    jar: Shared<InMemCookiesJar<Global>, CoreAlloc>,
+    elapsed: Shared<dyn TrMptpElapsedClock, CoreAlloc>,
+    token: &[u8],
+) {
+    let seed_plugin = MptpCookiePlugin::new(
+        jar,
+        elapsed.clone(),
+        Global,
+        Option::Some("test.local"),
+        true,
+    );
+    let target = CookieRequestTarget::from_parts(Option::Some("test.local"), "/", true, Global)
+        .expect("种子目标应合法");
+    let token = AuthToken::from_bytes(token, Global).expect("测试 token 应合法");
+    let header = issue_auth_token_cookie_header(
+        &token,
+        Option::Some("/"),
+        Expiration::Session,
+        Global,
+    )
+    .expect("应能构造认证 cookie");
+    let mut headers = Headers::new_in(Global);
+    headers.add(StdHeaderKey::Set_Cookie, header);
+    seed_plugin
+        .apply_set_cookie_async(&target, elapsed.elapsed(), &headers)
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .expect("应能把种子 cookie 写入 jar");
+}
+
+/// 真实连接上的 401/403 短路响应 `Set-Cookie` 场景：服务端在 `/protected` 前挂的
+/// `mptp.probe=1` 随短路响应下发，客户端 Cookie 插件应用它并在后续请求携带。
+async fn raw_pluggable_short_circuit_cookie_scenario_() {
+    let state = TestState::new_(false);
+    let jar_401 = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let jar_403 = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+        Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+    seed_session_auth_cookie_(jar_403.clone(), clock.clone(), b"noscope").await;
+    with_connection_(state, move |client, other_client, state| async move {
+        let client_401 = cookie_only_client_(client, jar_401, clock.clone());
+        let client_403 = cookie_only_client_(other_client, jar_403, clock);
+
+        // 401 短路响应携带 `Set-Cookie: mptp.probe=1`。
+        let reply = raw_exchange_reply_(
+            &client_401,
+            raw_prefix_("/protected", AccessMethod::Call, b""),
+            b"",
+        )
+        .await
+        .expect("应返回 401 响应");
+        assert_eq!(reply.status_, Status::Unauthorized);
+        assert!(
+            reply.set_cookies_.iter().any(|cookie| {
+                cookie.key_.as_deref() == Option::Some("mptp.probe")
+                    && cookie.value_num_ == Option::Some(1u16)
+            }),
+            "401 短路响应应携带 mptp.probe=1：{:?}",
+            reply.set_cookies_
+        );
+        // 后续请求携带已被 Cookie 插件记录的 `mptp.probe`。
+        let status = raw_exchange_result_(
+            &client_401,
+            raw_prefix_("/redir-target", AccessMethod::View, b""),
+            b"",
+        )
+        .await
+        .expect("后续请求应成功");
+        assert_eq!(status, Status::Ok);
+        assert!(
+            state
+                .redirect_cookie_keys_
+                .lock()
+                .expect("测试锁未中毒")
+                .iter()
+                .any(|key| key == "mptp.probe"),
+            "401 短路响应的 Set-Cookie 应被 Cookie 插件应用到后续请求"
+        );
+
+        // 403 短路响应同样携带 `Set-Cookie: mptp.probe=1` 并被应用。
+        let reply = raw_exchange_reply_(
+            &client_403,
+            raw_prefix_("/protected", AccessMethod::Call, b""),
+            b"",
+        )
+        .await
+        .expect("应返回 403 响应");
+        assert_eq!(reply.status_, Status::Forbidden);
+        assert!(
+            reply.set_cookies_.iter().any(|cookie| {
+                cookie.key_.as_deref() == Option::Some("mptp.probe")
+                    && cookie.value_num_ == Option::Some(1u16)
+            }),
+            "403 短路响应应携带 mptp.probe=1：{:?}",
+            reply.set_cookies_
+        );
+        let status = raw_exchange_result_(
+            &client_403,
+            raw_prefix_("/redir-target", AccessMethod::View, b""),
+            b"",
+        )
+        .await
+        .expect("后续请求应成功");
+        assert_eq!(status, Status::Ok);
+        assert!(
+            state
+                .redirect_cookie_keys_
+                .lock()
+                .expect("测试锁未中毒")
+                .iter()
+                .any(|key| key == "mptp.probe"),
+            "403 短路响应的 Set-Cookie 应被 Cookie 插件应用到后续请求"
+        );
+        assert_eq!(
+            state.protected_hits_.load(Ordering::SeqCst),
+            0usize,
+            "401/403 短路不应执行受保护 handler"
+        );
+    })
+    .await;
+}
+
+/// 中间件写入请求扩展的类型化标记。
+struct ClientRequestTag_(u32);
+
+/// 中间件与错误策略共享的观察记录。
+#[derive(Default)]
+struct ClientPolicyObservation_ {
+    /// `on_request` 调用次数。
+    request_calls_: usize,
+
+    /// `on_response` 调用次数。
+    response_calls_: usize,
+
+    /// `on_error` 调用次数。
+    error_calls_: usize,
+
+    /// 最近一次 `on_response` 看到的最终状态。
+    last_response_status_: Option<Status>,
+
+    /// 最近一次 `on_response` 看到的尝试次数。
+    last_response_attempts_: Option<u32>,
+
+    /// 最近一次 `on_response` 看到的重定向跳数。
+    last_response_redirect_hops_: Option<u32>,
+
+    /// 最近一次 `on_response` 读取到的请求扩展标记。
+    last_response_tag_: Option<u32>,
+
+    /// 最近一次 `on_error` 是否观察到重定向策略错误。
+    last_error_redirect_: bool,
+
+    /// 最近一次 `on_error` 读取到的请求扩展标记。
+    last_error_tag_: Option<u32>,
+
+    /// 错误策略 `on_error` 调用次数。
+    error_policy_calls_: usize,
+
+    /// 最近一次错误策略是否观察到重定向策略错误。
+    error_policy_redirect_: bool,
+
+    /// 最近一次错误策略读取到的请求扩展标记。
+    error_policy_tag_: Option<u32>,
+}
+
+/// 测试客户端中间件：前置写入类型化扩展，后置与错误阶段读取并记录。
+struct RecordingMiddleware_ {
+    /// 共享观察记录。
+    obs_: Arc<Mutex<ClientPolicyObservation_>>,
+}
+
+impl TrMptpClientMiddleware for RecordingMiddleware_ {
+    fn on_request<A>(
+        &self,
+        request: &mut MptpRequestContext<'_, A>,
+    ) -> Result<MptpMiddlewareAction, MptpClientError<A>>
+    where
+        A: AllocatorClone,
+    {
+        request.extensions_mut().insert(ClientRequestTag_(77u32));
+        self.obs_.lock().expect("测试锁未中毒").request_calls_ += 1usize;
+        Result::Ok(MptpMiddlewareAction::Continue)
+    }
+
+    fn on_response<A>(
+        &self,
+        response: &mut MptpResponseContext<'_, A>,
+    ) -> Result<(), MptpClientError<A>>
+    where
+        A: AllocatorClone,
+    {
+        let mut obs = self.obs_.lock().expect("测试锁未中毒");
+        obs.response_calls_ += 1usize;
+        obs.last_response_status_ = Option::Some(response.status());
+        obs.last_response_attempts_ = Option::Some(response.attempts_made());
+        obs.last_response_redirect_hops_ = Option::Some(response.redirect_hops());
+        obs.last_response_tag_ = response
+            .extensions()
+            .get::<ClientRequestTag_>()
+            .map(|tag| tag.0);
+        drop(obs);
+        Result::Ok(())
+    }
+
+    fn on_error<A>(&self, error: &MptpErrorContext<'_, A>) -> Result<(), MptpClientError<A>>
+    where
+        A: AllocatorClone,
+    {
+        let mut obs = self.obs_.lock().expect("测试锁未中毒");
+        obs.error_calls_ += 1usize;
+        obs.last_error_redirect_ = matches!(error.error(), MptpClientError::Redirect(_));
+        obs.last_error_tag_ = error
+            .extensions()
+            .get::<ClientRequestTag_>()
+            .map(|tag| tag.0);
+        drop(obs);
+        Result::Ok(())
+    }
+}
+
+/// 测试错误策略：记录最后一次观察到的错误与请求扩展。
+struct RecordingErrorPolicy_ {
+    /// 共享观察记录。
+    obs_: Arc<Mutex<ClientPolicyObservation_>>,
+}
+
+impl TrMptpErrorPolicy for RecordingErrorPolicy_ {
+    fn on_error<A>(&self, context: &MptpErrorContext<'_, A>) -> ErrorAction
+    where
+        A: AllocatorClone,
+    {
+        let mut obs = self.obs_.lock().expect("测试锁未中毒");
+        obs.error_policy_calls_ += 1usize;
+        obs.error_policy_redirect_ = matches!(context.error(), MptpClientError::Redirect(_));
+        obs.error_policy_tag_ = context
+            .extensions()
+            .get::<ClientRequestTag_>()
+            .map(|tag| tag.0);
+        drop(obs);
+        ErrorAction::Return
+    }
+}
+
+/// 真实连接上的客户端中间件/扩展/错误策略场景：认证重试后一次 200、最终 401 与重定向链
+/// 策略错误分别驱动 `on_response` 与 `on_error`，请求扩展跨重试保留。
+async fn raw_pluggable_middleware_extensions_scenario_() {
+    let state = TestState::new_(false);
+    let jar = Shared::new(InMemCookiesJar::new(Global), CoreAlloc);
+    let obs = Arc::new(Mutex::new(ClientPolicyObservation_::default()));
+    with_connection_(state, move |client, login_client, state| async move {
+        let clock: Shared<dyn TrMptpElapsedClock, CoreAlloc> =
+            Shared::new(MptpElapsedClock::new(ManualClock::new()), CoreAlloc);
+        let login_client = cookie_only_client_(login_client, jar.clone(), clock.clone());
+        let plugins = MptpPlugins::empty()
+            .with_cookies(MptpCookiePlugin::new(
+                jar,
+                clock,
+                Global,
+                Option::Some("test.local"),
+                true,
+            ))
+            .with_credentials(MptpTokenCredentialsPlugin::new(
+                RawLoginProvider {
+                    client_: login_client,
+                },
+                Global,
+            ))
+            .with_auth_challenge_policy(AuthChallengePolicy::retry_on_missing_or_invalid())
+            .with_redirect_policy(RedirectPolicy::limited(1))
+            .with_middleware(RecordingMiddleware_ { obs_: obs.clone() })
+            .with_error_policy(RecordingErrorPolicy_ { obs_: obs.clone() });
+        let main_client = PluggableMptpClient::new(client, plugins);
+        let body = [0xa1u8, b'x'];
+
+        // 认证重试成功：中间件钩子每个逻辑操作只执行一次，扩展跨重试保留。
+        let status = raw_exchange_result_(
+            &main_client,
+            replayable_call_prefix_("/protected", &body),
+            &body,
+        )
+        .await
+        .expect("认证重试后应成功");
+        assert_eq!(status, Status::Ok);
+        {
+            let obs = obs.lock().expect("测试锁未中毒");
+            assert_eq!(obs.request_calls_, 1usize);
+            assert_eq!(obs.response_calls_, 1usize);
+            assert_eq!(obs.error_calls_, 0usize);
+            assert_eq!(obs.last_response_status_, Option::Some(Status::Ok));
+            assert_eq!(obs.last_response_attempts_, Option::Some(2u32));
+            assert_eq!(obs.last_response_redirect_hops_, Option::Some(0u32));
+            assert_eq!(obs.last_response_tag_, Option::Some(77u32));
+            assert_eq!(obs.error_policy_calls_, 0usize);
+        }
+
+        // 重定向链超过 limited(1)：最终错误驱动 `on_error` 与 ErrorPolicy，扩展可见。
+        let error = raw_exchange_result_(
+            &main_client,
+            raw_prefix_("/redir-chain-1", AccessMethod::View, b""),
+            b"",
+        )
+        .await
+        .expect_err("超过 limited 上限应报错");
+        assert!(
+            matches!(error, MptpClientError::Redirect("too many redirects")),
+            "实际错误：{error:?}"
+        );
+        {
+            let obs = obs.lock().expect("测试锁未中毒");
+            assert_eq!(obs.request_calls_, 2usize);
+            assert_eq!(obs.response_calls_, 1usize);
+            assert_eq!(obs.error_calls_, 1usize);
+            assert!(obs.last_error_redirect_);
+            assert_eq!(obs.last_error_tag_, Option::Some(77u32));
+            assert_eq!(obs.error_policy_calls_, 1usize);
+            assert!(obs.error_policy_redirect_);
+            assert_eq!(obs.error_policy_tag_, Option::Some(77u32));
+        }
+
+        // 真实服务端最终 401：重试预算耗尽后 `on_response` 看到两次尝试与 401。
+        let status = raw_exchange_result_(
+            &main_client,
+            replayable_call_prefix_("/challenge-body", &body),
+            &body,
+        )
+        .await
+        .expect("应返回 401 响应");
+        assert_eq!(status, Status::Unauthorized);
+        {
+            let obs = obs.lock().expect("测试锁未中毒");
+            assert_eq!(obs.request_calls_, 3usize);
+            assert_eq!(obs.response_calls_, 2usize);
+            assert_eq!(obs.error_calls_, 1usize);
+            assert_eq!(
+                obs.last_response_status_,
+                Option::Some(Status::Unauthorized)
+            );
+            assert_eq!(obs.last_response_attempts_, Option::Some(2u32));
+            assert_eq!(obs.last_response_tag_, Option::Some(77u32));
+            assert_eq!(obs.error_policy_calls_, 1usize);
+        }
+        assert_eq!(state.protected_hits_.load(Ordering::SeqCst), 1usize);
+        assert_eq!(state.challenge_hits_.load(Ordering::SeqCst), 2usize);
+        assert_eq!(state.login_hits_.load(Ordering::SeqCst), 2usize);
     })
     .await;
 }
@@ -1917,24 +2457,8 @@ fn policy_e2e_raw_pluggable_cancel_acquire_() {
     run_isolated_(raw_pluggable_cancel_acquire_scenario_);
 }
 
-/// 测试通用 `TrMptpClientBumpExt` 方法糖在真实连接上共享请求体、后缀、半关闭与响应路径。
-/// Test that the generic `TrMptpClientBumpExt` method sugar shares the request body, suffix,
-/// half-close and response path over a real connection.
-///
-/// - 手段：用空插件管理器包装真实连接上的 `PluggableMptpClient`，先构造七个方法糖的
-///   builder，再通过 `invoke` 发送 `body_bytes`、`body_sized`、`body_chunked` 与带 suffix
-///   的 `Call`。
-/// - 判断：四次回复状态均为 200，服务端公共 handler 命中四次，说明方法糖、定长/分块
-///   请求体、后缀与显式 close 都通过通用层完成，而不依赖 smux 旧 `RequestBuilder`。
-///
-/// - Means: wrap the real-connection `PluggableMptpClient` with an empty plugin manager,
-///   construct builders for all seven method-sugar entries, then send `Call`s with
-///   `body_bytes`, `body_sized`, `body_chunked` and an additional suffix.
-/// - Verdict: all four responses are 200 and the server public handler runs four times,
-///   proving the method sugar, sized/chunked bodies, suffix and explicit close all went
-///   through the generic layer rather than the old smux `RequestBuilder`.
-/// 测试真实连接上的 301/302/303 语义、默认不跟随、limited 上限、循环保护与 Cookie path 重匹配。
-/// Test real-connection 301/302/303 semantics, no-follow default, limited hops, loop
+/// 测试真实连接上的 302/303 语义、默认不跟随、limited 上限、循环保护与 Cookie path 重匹配。
+/// Test real-connection 302/303 semantics, no-follow default, limited hops, loop
 /// protection and cookie path re-matching.
 ///
 /// - 手段：装配带 Cookie 插件与 `RedirectPolicy::limited(1)` 的标准客户端，向测试路由的
@@ -1955,6 +2479,92 @@ fn policy_e2e_raw_pluggable_redirect_() {
     run_isolated_(|| raw_pluggable_redirect_scenario_());
 }
 
+/// 测试真实连接上 301 的默认不跟随与安装受限策略后的正向跟随（含带体 View 重放）。
+/// Test the 301 no-follow default and positive following under a limited redirect policy
+/// over a real connection, including replaying a body-bearing `View`.
+///
+/// - 手段：共享同一 cookie jar 装配两个标准客户端：一个不装重定向策略，另一个装
+///   `RedirectPolicy::limited(1)`；分别向 `/redir-301` 发送可重放 `Call` 与带体 `View`，
+///   并由目标 handler 记录方法、Cookie 与请求体。
+/// - 判断：不装策略的客户端收到 301 与 `Location: /redir-target`，目标 handler 零次命中；
+///   装策略的客户端跟随成功收到 200，目标看到原方法（`Call`/`View`）与原始请求体。
+///
+/// - Means: two standard clients share one cookie jar: one without a redirect policy and
+///   one with `RedirectPolicy::limited(1)`; replayable `Call` and body-bearing `View`
+///   requests are sent to `/redir-301`, with the target handler recording the method,
+///   cookies and request body.
+/// - Verdict: the client without the policy receives 301 and `Location: /redir-target`
+///   with zero target hits; the following client receives 200 after following, and the
+///   target observes the original method (`Call`/`View`) and original request body.
+#[test]
+fn policy_e2e_raw_pluggable_redirect_301_() {
+    run_isolated_(|| raw_pluggable_redirect_301_scenario_());
+}
+
+/// 测试真实连接上 401/403 短路响应的 `Set-Cookie` 被客户端 Cookie 插件接收并应用。
+/// Test that `Set-Cookie` on 401/403 short-circuit responses is received and applied by the
+/// client cookie plugin over a real connection.
+///
+/// - 手段：两个仅挂 Cookie 插件的标准客户端共享独立 jar：一个空 jar 匿名请求
+///   `/protected`（401），另一个预置 `noscope` 认证 cookie 请求 `/protected`（403）；
+///   两者随后都请求无保护的 `/redir-target`，由目标 handler 解码请求 `Cookie` 头。
+/// - 判断：两次短路响应都带回可解码的 `mptp.probe=1` 指令；后续请求的 `Cookie` 头都
+///   包含 `mptp.probe` 键；受保护 handler 零次命中。
+///
+/// - Means: two cookie-only standard clients with separate jars: the empty jar requests
+///   `/protected` anonymously (401), the other with a pre-seeded `noscope` auth cookie
+///   requests `/protected` (403); both then request the unprotected `/redir-target`, whose
+///   handler decodes the request `Cookie` header.
+/// - Verdict: both short-circuit responses carry a decodable `mptp.probe=1` directive; the
+///   later request's `Cookie` header contains the `mptp.probe` key; the protected handler
+///   runs zero times.
+#[test]
+fn policy_e2e_raw_pluggable_short_circuit_cookie_() {
+    run_isolated_(|| raw_pluggable_short_circuit_cookie_scenario_());
+}
+
+/// 测试真实连接上客户端中间件两阶段、Extensions 跨重试保留与 ErrorPolicy 触发点。
+/// Test the two client middleware phases, extensions retained across retries and the
+/// `ErrorPolicy` call point over a real connection.
+///
+/// - 手段：完整插件客户端额外挂载记录型中间件与错误策略；依次请求 `/protected`（401 后
+///   登录重试成功）、`/redir-chain-1`（`limited(1)` 触发重定向策略错误）与
+///   `/challenge-body`（两次 401 耗尽重试预算）；中间件前置写入类型化扩展，后置与错误
+///   阶段读取并记录。
+/// - 判断：最终 200 与最终 401 的 `on_response` 各只执行一次并看到扩展标记、尝试次数
+///   与状态；重定向策略错误触发一次 `on_error` 与一次 `ErrorPolicy::on_error`，两者都
+///   能看到同一扩展标记；`on_request` 每个逻辑操作一次。
+///
+/// - Means: the full plugin client additionally mounts a recording middleware and error
+///   policy; it requests `/protected` (login retry after 401), `/redir-chain-1`
+///   (`limited(1)` triggers a redirect policy error) and `/challenge-body` (two 401s
+///   exhaust the retry budget); the middleware inserts a typed extension on request and
+///   records it in response/error phases.
+/// - Verdict: `on_response` runs once for the final 200 and once for the final 401, seeing
+///   the extension tag, attempt count and status; the redirect policy error triggers one
+///   `on_error` and one `ErrorPolicy::on_error`, both seeing the same extension tag; and
+///   `on_request` runs once per logical operation.
+#[test]
+fn policy_e2e_raw_pluggable_middleware_extensions_() {
+    run_isolated_(|| raw_pluggable_middleware_extensions_scenario_());
+}
+
+/// 测试通用 `TrMptpClientBumpExt` 方法糖在真实连接上共享请求体、后缀、半关闭与响应路径。
+/// Test that the generic `TrMptpClientBumpExt` method sugar shares the request body, suffix,
+/// half-close and response path over a real connection.
+///
+/// - 手段：用空插件管理器包装真实连接上的 `PluggableMptpClient`，先构造七个方法糖的
+///   builder，再通过 `invoke` 发送 `body_bytes`、`body_sized`、`body_chunked` 与带 suffix
+///   的 `Call`。
+/// - 判断：四次回复状态均为 200，服务端公共 handler 命中四次，说明方法糖、定长/分块
+///   请求体、后缀与显式 close 都通过通用层完成，而不依赖 smux 旧 `RequestBuilder`。
+///
+/// - Means: wrap the real-connection `PluggableMptpClient` with an empty plugin manager,
+///   construct builders for all seven method-sugar entries, then send `Call`s with
+///   `body_bytes`, `body_sized`, `body_chunked` and an additional suffix.
+/// - Verdict: all four responses are 200 and the server public handler runs four times,
+///   proving the method sugar, sized/chunked bodies, suffix and explicit close all went
+///   through the generic layer rather than the old smux `RequestBuilder`.
 #[test]
 fn policy_e2e_generic_request_builder_() {
     run_isolated_(generic_request_builder_scenario_);
