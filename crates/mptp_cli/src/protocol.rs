@@ -12,9 +12,10 @@
 use std::{borrow::Borrow, time::Duration};
 
 use denco_macro::{Decode, Encode};
-use mptp_client::TrMptpClientBumpExt;
+use mptp_client::{PluggableMptpClient, TrMptpClientBumpExt, TrMptpPluginsManager};
 use mptp_smux::{
     DefaultBump, HeaderKey, HeaderVal, Headers, U16OrStr,
+    client::MptpClient,
     x_deps::{
         abs_buff::{
             Demand, SliceBuffRead, TrBuffRead,
@@ -27,12 +28,7 @@ use mptp_smux::{
     },
 };
 
-use crate::{
-    cli::Method,
-    connection::{CliClient, CliConnection},
-    error::CliError,
-    header_names,
-};
+use crate::{cli::Method, connection::CliConnection, error::CliError, header_names};
 
 /// 请求头键的命令行形态。
 ///
@@ -413,18 +409,18 @@ pub fn status_text(code: u16) -> &'static str {
     }
 }
 
-/// 发送一次通用 MPTP 请求并读完回复体。
+/// 发送一次通用 MPTP 请求并读完回复体（空插件组合）。
 ///
-/// 该函数创建一次性的标准插件客户端（空插件组合），复用传入的共享连接。
+/// 该函数创建一次性的标准插件客户端（空插件组合），复用传入的共享连接。需要 Cookie /
+/// 凭据 / 尝试策略插件时走 [`send_request_with_plugins`]。
 ///
 /// # Errors
 ///
 /// 请求前缀/体写入失败、服务端回复非法或读取回复体失败时返回协议或传输错误；设置了
 /// `timeout` 且超时返回 [`CliError::Timeout`]。
 ///
-/// Send one generic MPTP request and read its response body to completion. The function
-/// creates a fresh standard plugin client (empty plugin set) over the given shared
-/// connection.
+/// Send one generic MPTP request and read its response body to completion with an empty
+/// plugin set.
 pub async fn send_request<Conn>(
     shared: Shared<Conn, CoreAlloc>,
     request: &RequestSpec,
@@ -433,13 +429,42 @@ pub async fn send_request<Conn>(
 where
     Conn: CliConnection,
 {
+    send_request_with_plugins(shared, mptp_client::MptpPlugins::empty(), request, timeout).await
+}
+
+/// 使用给定插件组合发送一次通用 MPTP 请求并读完回复体。
+///
+/// `mptp_cli` 的连接发送路径用它注入 Cookie、凭据与尝试策略插件；空插件组合即
+/// [`send_request`] 的旧行为。请求前缀/体、回复前缀/体与报告构造逻辑共用一套。
+///
+/// # Errors
+///
+/// 与 [`send_request`] 相同，另包括插件观察回复或认证恢复时返回的错误。
+///
+/// Send one generic MPTP request with the given plugin manager. The CLI connection uses
+/// this to inject cookie, credential and attempt-policy plugins.
+pub(crate) async fn send_request_with_plugins<Conn, P>(
+    shared: Shared<Conn, CoreAlloc>,
+    plugins: P,
+    request: &RequestSpec,
+    timeout: Option<Duration>,
+) -> Result<ResponseReport, CliError>
+where
+    Conn: CliConnection,
+    P: TrMptpPluginsManager,
+{
     request.validate()?;
     let body = request.effective_body();
     // 分块体源必须活过请求 future；它在 `body_chunked` 中被借用为与客户端同样的
     // 生命周期，因此声明在客户端之前，随整个发送流程共存。
     let mut chunk_source = body.map(SliceBuffRead::new);
-    let client: CliClient<Conn> = crate::connection::make_client(shared);
-    let alloc = <CliClient<Conn> as Borrow<DefaultBump>>::borrow(&client).clone();
+    let low = MptpClient::<rpc_core_v1::ClientConfig<Conn>>::new(shared);
+    let client: PluggableMptpClient<rpc_core_v1::ClientConfig<Conn>, P, DefaultBump> =
+        PluggableMptpClient::new(low, plugins);
+    let alloc = <PluggableMptpClient<rpc_core_v1::ClientConfig<Conn>, P, DefaultBump> as Borrow<
+        DefaultBump,
+    >>::borrow(&client)
+    .clone();
     let mut builder = client.request(request.method.access_method(), &request.location);
     for header in &request.headers {
         builder = match (&header.key, &header.value) {

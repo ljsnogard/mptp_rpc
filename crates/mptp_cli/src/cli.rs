@@ -14,6 +14,7 @@ use clap::{Parser, ValueEnum};
 use mptp_smux::x_deps::abs_mptp::spec::access_method::AccessMethod;
 
 use crate::{
+    connection::{ClientOptions, HeaderRule, LoginOptions},
     error::CliError,
     output::OutputFormat,
     protocol::{RequestHeader, RequestSpec},
@@ -202,6 +203,47 @@ pub struct Cli {
     #[arg(long, value_name = "MS")]
     pub timeout_ms: Option<u64>,
 
+    /// 启动时加载的 cookie 文件（格式由 `--cookie-jar` 写出）。
+    #[arg(short = 'b', long = "cookie", value_name = "PATH")]
+    pub cookie: Option<PathBuf>,
+
+    /// 请求结束后保存 cookie 的文件，供后续调用按 host / path 自动复用。
+    #[arg(short = 'c', long = "cookie-jar", value_name = "PATH")]
+    pub cookie_jar: Option<PathBuf>,
+
+    /// 不把连接视作 Secure；此时 `Secure` cookie 不会被存储或发送。
+    #[arg(long = "insecure-cookies")]
+    pub insecure_cookies: bool,
+
+    /// 自动登录的登录资源位置；未提供时使用 401 挑战里的 login_location。
+    #[arg(long = "login", value_name = "LOCATION")]
+    pub login: Option<String>,
+
+    /// 自动登录请求的方法（缺省 post）。
+    #[arg(long = "login-method", value_name = "METHOD", value_enum)]
+    pub login_method: Option<Method>,
+
+    /// 自动登录请求体文本（UTF-8）。
+    #[arg(
+        long = "login-data",
+        value_name = "TEXT",
+        conflicts_with = "login_data_file"
+    )]
+    pub login_data: Option<String>,
+
+    /// 从文件读取自动登录请求体（- 表示标准输入）。
+    #[arg(long = "login-data-file", value_name = "PATH")]
+    pub login_data_file: Option<PathBuf>,
+
+    /// 固定附带 `Authorization: <TOKEN>` 请求头（显式 -H 同名头优先）。
+    #[arg(long = "auth-token", value_name = "TOKEN")]
+    pub auth_token: Option<String>,
+
+    /// 按 host / path 自动附加请求头；可重复。
+    /// CONDITION 为 `*`、`host:<host>`、`path:<prefix>`（或直接 `/prefix`）。
+    #[arg(long = "header-when", num_args = 2, value_names = ["CONDITION", "KEY: VALUE"])]
+    pub header_when: Vec<String>,
+
     /// 打印面向 AI 的使用说明（Markdown）并退出。
     #[arg(long)]
     pub skill: bool,
@@ -249,6 +291,83 @@ impl Cli {
             .collect()
     }
 
+    /// 读取 `--login-data` / `--login-data-file` 指定的登录请求体。
+    ///
+    /// Read the auto-login request body from `--login-data` / `--login-data-file`.
+    fn read_login_body_(&self) -> Result<Option<Vec<u8>>, CliError> {
+        let bytes = if let Some(path) = &self.login_data_file {
+            if path.as_os_str() == "-" {
+                let mut bytes = Vec::new();
+                std::io::stdin().read_to_end(&mut bytes)?;
+                bytes
+            } else {
+                fs::read(path)?
+            }
+        } else if let Some(text) = &self.login_data {
+            text.as_bytes().to_vec()
+        } else {
+            return Ok(None);
+        };
+        if bytes.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(bytes))
+        }
+    }
+
+    /// 构造连接级客户端选项（Cookie 文件、AuthChallenge 自动登录与自动头规则）。
+    ///
+    /// # Errors
+    ///
+    /// 登录请求体读取失败、`--header-when` 条件或请求头格式非法、`--auth-token` 含
+    /// 换行等情况下返回 [`CliError::Usage`] 或 I/O 错误。
+    ///
+    /// Build connection-level client options from the command line.
+    pub fn connection_options(&self) -> Result<ClientOptions, CliError> {
+        let login_body = self.read_login_body_()?;
+        let login_enabled =
+            self.login.is_some() || self.login_method.is_some() || login_body.is_some();
+        let login = login_enabled.then(|| LoginOptions {
+            location: self.login.clone(),
+            method: self.login_method.unwrap_or(Method::Post),
+            body: login_body,
+        });
+        let mut header_rules = Vec::new();
+        if let Some(token) = &self.auth_token {
+            if token.contains('\n') || token.contains('\r') {
+                return Err(CliError::Usage("--auth-token 不能包含换行符".to_string()));
+            }
+            let header = RequestHeader::parse(&format!("Authorization: {token}"))?;
+            header_rules.push(HeaderRule {
+                host: None,
+                path_prefix: None,
+                headers: vec![header],
+            });
+        }
+        let (pairs, rest) = self.header_when.as_chunks::<2usize>();
+        if !rest.is_empty() {
+            return Err(CliError::Usage(
+                "--header-when 需要 CONDITION 与 KEY: VALUE 两个参数".to_string(),
+            ));
+        }
+        for pair in pairs {
+            let (host, path_prefix) = parse_header_condition_(&pair[0])?;
+            let header = RequestHeader::parse(&pair[1])?;
+            header_rules.push(HeaderRule {
+                host,
+                path_prefix,
+                headers: vec![header],
+            });
+        }
+        Ok(ClientOptions {
+            cookie: self.cookie.clone(),
+            cookie_jar: self.cookie_jar.clone(),
+            cookie_secure: !self.insecure_cookies,
+            login,
+            header_rules,
+        })
+    }
+
     /// 把命令行参数构造成一次性请求。
     ///
     /// 一次性模式必须给出 `<METHOD> <LOCATION>`；请求体与 `--chunked` 冲突时由
@@ -274,6 +393,35 @@ impl Cli {
         request.validate()?;
         Ok(request)
     }
+}
+
+/// 解析 `--header-when` 的 CONDITION：`*`、`host:<host>`、`path:<prefix>` 或 `/prefix`。
+fn parse_header_condition_(condition: &str) -> Result<(Option<String>, Option<String>), CliError> {
+    if condition == "*" {
+        return Ok((None, None));
+    }
+    if let Some(host) = condition.strip_prefix("host:") {
+        if host.is_empty() {
+            return Err(CliError::Usage(
+                "--header-when 的 host 不能为空".to_string(),
+            ));
+        }
+        return Ok((Some(host.to_ascii_lowercase()), None));
+    }
+    if let Some(prefix) = condition.strip_prefix("path:") {
+        if prefix.is_empty() {
+            return Err(CliError::Usage(
+                "--header-when 的 path 不能为空".to_string(),
+            ));
+        }
+        return Ok((None, Some(prefix.to_string())));
+    }
+    if condition.starts_with('/') {
+        return Ok((None, Some(condition.to_string())));
+    }
+    Err(CliError::Usage(format!(
+        "无法识别 --header-when 条件：{condition}（应为 *、host:<host> 或 path:<prefix>）"
+    )))
 }
 
 #[cfg(test)]
@@ -357,6 +505,83 @@ mod tests_ {
         assert!(no_target.target.is_none());
         assert!(no_target.method.is_none());
         assert!(no_target.location.is_none());
+    }
+
+    /// 测试 Cookie、自动登录与自动头规则参数的解析与选项构造。
+    /// Test parsing and option construction for cookie, auto-login and header rules.
+    ///
+    /// - 手段：用 `Cli::try_parse_from` 解析 cookie 文件、cookie jar、insecure、登录位置/
+    ///   方法/请求体、`--auth-token` 与两条 `--header-when` 规则，并调用
+    ///   `connection_options`。
+    /// - 判断：路径、secure 标志、登录配置与请求体正确；自动头规则包含 Authorization
+    ///   与两条 host/path 规则，host 规则被规范化为小写，path 规则保留前缀。
+    ///
+    /// - Means: parse cookie files, login flags, `--auth-token` and two `--header-when`
+    ///   rules, then build `connection_options`.
+    /// - Verdict: paths, secure flag, login options and body match; the header rules
+    ///   include Authorization plus host/path rules with a lower-cased host.
+    #[test]
+    fn cookie_auth_and_header_rule_options_() {
+        use crate::protocol::HeaderKeySpec;
+        let cli = Cli::try_parse_from([
+            "mptp_cli",
+            "--target",
+            "tcp://127.0.0.1:9",
+            "--cookie",
+            "load.txt",
+            "--cookie-jar",
+            "save.txt",
+            "--insecure-cookies",
+            "--login",
+            "/auth/login",
+            "--login-method",
+            "call",
+            "--login-data",
+            "{\"user\":\"alice\"}",
+            "--auth-token",
+            "token-1",
+            "--header-when",
+            "path:/api",
+            "x-path: 1",
+            "--header-when",
+            "host:Example.COM",
+            "x-host: 2",
+            "call",
+            "/items",
+        ])
+        .expect("参数应能解析");
+        let options = cli.connection_options().expect("选项构造应成功");
+        assert_eq!(
+            options.cookie.as_deref(),
+            Some(std::path::Path::new("load.txt"))
+        );
+        assert_eq!(
+            options.cookie_jar.as_deref(),
+            Some(std::path::Path::new("save.txt"))
+        );
+        assert!(!options.cookie_secure);
+        let login = options.login.expect("应启用自动登录");
+        assert_eq!(login.location.as_deref(), Some("/auth/login"));
+        assert_eq!(login.method, Method::Call);
+        assert_eq!(
+            login.body.as_deref(),
+            Some(br#"{"user":"alice"}"#.as_slice())
+        );
+        assert_eq!(options.header_rules.len(), 3usize);
+        assert_eq!(options.header_rules[0usize].host, None);
+        assert_eq!(options.header_rules[0usize].path_prefix, None);
+        assert_eq!(
+            options.header_rules[0usize].headers[0usize].key,
+            HeaderKeySpec::Num(0xB2)
+        );
+        assert_eq!(
+            options.header_rules[1usize].path_prefix.as_deref(),
+            Some("/api")
+        );
+        assert_eq!(
+            options.header_rules[2usize].host.as_deref(),
+            Some("example.com")
+        );
     }
 
     /// 测试 `--help` / `--skill` 元信息参数无需目标、方法与位置即可解析。

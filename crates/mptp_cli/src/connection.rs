@@ -12,14 +12,21 @@
 //! Client configuration and ring preparation come from `rpc_core_v1` instead of being
 //! reimplemented here.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    alloc::Global,
+    net::{Ipv4Addr, Ipv6Addr},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use compio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpStream, UnixStream},
 };
-use mptp_client::{MptpPlugins, PluggableMptpClient};
+use mptp_client::{
+    MptpAuthAttemptPolicy, MptpPlugins, MptpTokenCredentialsPlugin, PluggableMptpClient,
+};
 use mptp_smux::{
     DefaultBump,
     client::MptpClient,
@@ -37,7 +44,11 @@ use smux_core::{
 };
 
 use crate::{
+    auth_::{LoginConfig_, LoginProvider_},
+    cli::Method,
+    cookies_::{CliCookiePlugin_, CookieStore_},
     error::CliError,
+    protocol::RequestHeader,
     target::{TargetSpec, format_host_port_},
 };
 
@@ -82,16 +93,17 @@ pub trait CliConnection: rpc_core_v1::TrUserConn<Dock> + 'static {}
 
 impl<C> CliConnection for C where C: rpc_core_v1::TrUserConn<Dock> + 'static {}
 
-/// 本 CLI 使用的标准插件客户端类型（空插件组合）。
+/// 本 CLI 使用的标准插件客户端类型（空插件组合，保留给兼容路径）。
 ///
 /// 配置直接取 `rpc_core_v1::ClientConfig`：连接、共享连接分配器、ring 准备工厂与缺省
 /// 服务垛口都由已有的 `ClientPrepFactory` 回答。
 pub type CliClient<Conn> =
     PluggableMptpClient<rpc_core_v1::ClientConfig<Conn>, MptpPlugins, DefaultBump>;
 
-/// 在共享连接上构造一个新的标准插件客户端。
+/// 在共享连接上构造一个新的标准插件客户端（空插件组合）。
 ///
-/// Construct a fresh standard plugin client over a shared connection.
+/// Construct a fresh standard plugin client with an empty plugin set over a shared
+/// connection.
 pub fn make_client<Conn>(shared: Shared<Conn, CoreAlloc>) -> CliClient<Conn>
 where
     Conn: CliConnection,
@@ -100,9 +112,135 @@ where
     PluggableMptpClient::new(low, MptpPlugins::empty())
 }
 
+/// 登录请求选项：`AuthChallenge` 触发自动登录时使用。
+#[derive(Clone, Debug)]
+pub struct LoginOptions {
+    /// 登录资源位置；`None` 时使用挑战中的 `login_location`。
+    pub location: Option<String>,
+    /// 登录请求方法（缺省由命令行设为 `post`）。
+    pub method: Method,
+    /// 登录请求体。
+    pub body: Option<Vec<u8>>,
+}
+
+/// 一条按目标主机与请求路径匹配的自动请求头规则。
+///
+/// `host` 为 `Some` 时只对匹配该目标主机的连接生效；`path_prefix` 为 `Some` 时只对
+/// 以该前缀开头的请求 location 生效；两者都为 `Some` 时同时满足才生效。匹配到的头会
+/// 在用户显式 `-H` 头之前附加，显式头仍可覆盖同名头。
+#[derive(Clone, Debug)]
+pub struct HeaderRule {
+    /// 目标主机精确匹配（`None` 表示任意主机）。
+    pub host: Option<String>,
+    /// 请求路径前缀匹配（`None` 表示任意路径）。
+    pub path_prefix: Option<String>,
+    /// 匹配时附加的请求头。
+    pub headers: Vec<RequestHeader>,
+}
+
+impl HeaderRule {
+    /// 本规则是否匹配目标主机与请求位置。
+    fn matches_(&self, host: Option<&str>, location: &str) -> bool {
+        if let Some(wanted) = &self.host
+            && !host.is_some_and(|host| host.eq_ignore_ascii_case(wanted.as_str()))
+        {
+            return false;
+        }
+        if let Some(prefix) = &self.path_prefix
+            && !location.starts_with(prefix.as_str())
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// 连接级客户端选项：Cookie 存储、AuthChallenge 自动登录与按主机/路径自动附加头。
+#[derive(Clone, Debug)]
+pub struct ClientOptions {
+    /// 初始加载的 cookie 文件（格式由 `--cookie-jar` 写出）。
+    pub cookie: Option<PathBuf>,
+    /// 请求结束后保存 cookie 的文件。
+    pub cookie_jar: Option<PathBuf>,
+    /// 是否把连接视作 Secure（决定 `Secure` cookie 能否存储与发送）。
+    ///
+    /// MPTP 当前没有 TLS；`mptp_cli` 缺省把连接当作受信任测试环境（`true`），以便
+    /// `AuthToken` 等 Secure cookie 能走通；需要验证 Secure 限制时设为 `false`。
+    pub cookie_secure: bool,
+    /// 401 认证挑战时触发自动登录的配置；`None` 表示不自动登录。
+    pub login: Option<LoginOptions>,
+    /// 按目标主机 / 请求路径自动附加的请求头规则。
+    pub header_rules: Vec<HeaderRule>,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        ClientOptions {
+            cookie: None,
+            cookie_jar: None,
+            cookie_secure: true,
+            login: None,
+            header_rules: Vec::new(),
+        }
+    }
+}
+
+/// 一条连接内部共享的状态：cookie 存储、目标主机、登录配置与自动头规则。
+#[derive(Clone)]
+struct ConnectionState_ {
+    /// cookie 存储（jar + 可持久化记录）。
+    store_: CookieStore_,
+    /// 目标 host；UDS 没有 host。
+    host_: Option<String>,
+    /// 是否把连接视作 secure。
+    secure_: bool,
+    /// 自动登录配置。
+    login_: Option<Arc<LoginConfig_>>,
+    /// cookie 保存路径。
+    cookie_save_: Option<PathBuf>,
+    /// 自动请求头规则。
+    header_rules_: Arc<Vec<HeaderRule>>,
+}
+
+impl ConnectionState_ {
+    /// 按目标主机与请求位置选择自动头，排用户显式头之前。
+    fn with_auto_headers_(
+        &self,
+        request: &crate::protocol::RequestSpec,
+    ) -> crate::protocol::RequestSpec {
+        if self.header_rules_.is_empty() {
+            return request.clone();
+        }
+        let mut auto_headers: Vec<RequestHeader> = Vec::new();
+        for rule in self.header_rules_.iter() {
+            if rule.matches_(self.host_.as_deref(), &request.location) {
+                auto_headers.extend(rule.headers.iter().cloned());
+            }
+        }
+        if auto_headers.is_empty() {
+            return request.clone();
+        }
+        auto_headers.extend(request.headers.iter().cloned());
+        let mut effective = request.clone();
+        effective.headers = auto_headers;
+        effective
+    }
+}
+
+/// 连接的实际传输。
+#[derive(Clone)]
+enum ConnectionInner_ {
+    /// 基于 TCP 的连接（直连或经 SOCKS5 代理）。
+    Tcp(Shared<ClientConn<TcpStream>, CoreAlloc>),
+    /// 基于 UNIX domain socket 的连接。
+    Uds(Shared<ClientConn<UnixStream>, CoreAlloc>),
+}
+
 /// 已经建立并可复用的客户端连接。
 ///
-/// 克隆只增加共享连接的引用计数，不会重连；TUI 与一次性模式都可以在多个请求间复用它。
+/// 克隆只增加共享连接的引用计数，不会重连；Cookie 存储与登录配置随连接共享，TUI 与
+/// 一次性模式都可以在多个请求间复用它。Cookie 按目标 host 与请求 path 自动附加，
+/// `Auth_Challenge` 的自动登录复用同一条连接同一个 cookie jar。
 ///
 /// # Examples
 ///
@@ -117,49 +255,108 @@ where
 /// # }
 /// ```
 #[derive(Clone)]
-pub enum Connection {
-    /// 基于 TCP 的连接（直连或经 SOCKS5 代理）。
-    Tcp(Shared<ClientConn<TcpStream>, CoreAlloc>),
-    /// 基于 UNIX domain socket 的连接。
-    Uds(Shared<ClientConn<UnixStream>, CoreAlloc>),
+pub struct Connection {
+    /// 实际传输。
+    inner_: ConnectionInner_,
+    /// 连接级共享客户端状态。
+    state_: ConnectionState_,
 }
 
 impl Connection {
+    /// 是否通过 UNIX domain socket 连接。
+    pub fn is_uds(&self) -> bool {
+        matches!(self.inner_, ConnectionInner_::Uds(_))
+    }
+
+    /// 返回应用自动请求头规则后的请求副本（不发送）。
+    ///
+    /// 用于请求报告：把按 host / path 命中的自动头显示出来；Cookie 插件在发送阶段
+    /// 另外挂入的 `Cookie` 头不包含在此副本里。
+    pub fn effective_request(
+        &self,
+        request: &crate::protocol::RequestSpec,
+    ) -> crate::protocol::RequestSpec {
+        self.state_.with_auto_headers_(request)
+    }
+
     /// 在共享连接上发送一次通用请求。
     ///
-    /// 请求成功时返回回复报告；错误按目标连接类型分发到泛型的请求函数。每次调用都会
-    /// 在同一个 `Shared` 连接上新建一个标准插件客户端，连接本身不会重建。
+    /// 生效的 Cookie、凭据与尝试策略插件会按连接状态自动附加；`Auth_Challenge` 的
+    /// 登录请求复用同一条连接。匹配的自动头规则先于用户显式头附加。请求成功时按配置
+    /// 保存 cookie 文件；请求失败时仍尝试保存（保存失败不覆盖原请求错误）。
     ///
     /// # Errors
     ///
-    /// 请求校验、前缀/体发送、回复读取失败或超时时返回错误。
+    /// 请求校验、前缀/体发送、回复读取、插件处理失败或超时时返回错误；成功请求遇到
+    /// cookie 文件写入失败也会返回 I/O 错误。
     ///
-    /// Send one generic request on this shared connection. Each call builds a fresh
-    /// standard plugin client over the same shared connection.
+    /// Send one generic request on this shared connection. Cookie, credential and retry
+    /// plugins are attached from the connection state.
     pub async fn send_request(
         &self,
         request: &crate::protocol::RequestSpec,
         timeout: Option<std::time::Duration>,
     ) -> Result<crate::protocol::ResponseReport, CliError> {
-        match self {
-            Connection::Tcp(shared) => {
-                crate::protocol::send_request::<ClientConn<TcpStream>>(
+        let effective = self.state_.with_auto_headers_(request);
+        let result = match &self.inner_ {
+            ConnectionInner_::Tcp(shared) => {
+                send_with_plugins_::<ClientConn<TcpStream>>(
                     shared.clone(),
-                    request,
+                    &self.state_,
+                    &effective,
                     timeout,
                 )
                 .await
             }
-            Connection::Uds(shared) => {
-                crate::protocol::send_request::<ClientConn<UnixStream>>(
+            ConnectionInner_::Uds(shared) => {
+                send_with_plugins_::<ClientConn<UnixStream>>(
                     shared.clone(),
-                    request,
+                    &self.state_,
+                    &effective,
                     timeout,
                 )
                 .await
+            }
+        };
+        let save_result = match &self.state_.cookie_save_ {
+            Some(path) => self.state_.store_.save_(path),
+            None => Ok(()),
+        };
+        match result {
+            Ok(report) => {
+                save_result?;
+                Ok(report)
+            }
+            Err(error) => {
+                let _ = save_result;
+                Err(error)
             }
         }
     }
+}
+
+/// 用连接状态构造插件并发送一次请求。
+async fn send_with_plugins_<Conn>(
+    shared: Shared<Conn, CoreAlloc>,
+    state: &ConnectionState_,
+    request: &crate::protocol::RequestSpec,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::protocol::ResponseReport, CliError>
+where
+    Conn: CliConnection,
+{
+    let cookie_plugin =
+        CliCookiePlugin_::new_(state.store_.clone(), state.host_.as_deref(), state.secure_);
+    let provider = LoginProvider_ {
+        shared_: shared.clone(),
+        store_: state.store_.clone(),
+        host_: state.host_.clone(),
+        secure_: state.secure_,
+        login_: state.login_.clone(),
+    };
+    let credentials = MptpTokenCredentialsPlugin::new(provider, Global);
+    let plugins = MptpPlugins::new(cookie_plugin, credentials, MptpAuthAttemptPolicy);
+    crate::protocol::send_request_with_plugins(shared, plugins, request, timeout).await
 }
 
 /// 当前是否处于可用的 compio 运行时，并返回该运行时值。
@@ -182,15 +379,68 @@ fn current_compio_runtime_() -> Result<abs_art_facade::Runtime, CliError> {
     Ok(runtime)
 }
 
-/// 按目标地址建立连接并完成 smux 握手。
+/// 按目标地址建立连接并完成 smux 握手（缺省客户端选项）。
+///
+/// 等价于用 [`ClientOptions::default`]（内存 cookie jar、Secure cookie 可用、无自动
+/// 登录、无自动头规则）调用 [`connect_target_with`]。
 ///
 /// # Errors
 ///
 /// 目标连接失败、SOCKS5 握手失败、smux 握手失败或当前不在 compio 运行时内时返回错误。
 ///
-/// Connect to the target and complete the smux handshake.
+/// Connect to the target and complete the smux handshake with default client options.
 pub async fn connect_target(target: &TargetSpec) -> Result<Connection, CliError> {
+    connect_target_with(target, &ClientOptions::default()).await
+}
+
+/// 按目标地址与客户端选项建立连接并完成 smux 握手。
+///
+/// 会创建连接级 cookie 存储（若配置了 `cookie` 则先加载文件），并记录目标 host 供
+/// Cookie 的 host 匹配与自动请求头规则使用。
+///
+/// # Errors
+///
+/// 目标连接失败、SOCKS5 握手失败、smux 握手失败、cookie 文件加载失败或当前不在 compio
+/// 运行时内时返回错误。
+///
+/// Connect to the target and complete the smux handshake with client options.
+pub async fn connect_target_with(
+    target: &TargetSpec,
+    options: &ClientOptions,
+) -> Result<Connection, CliError> {
+    let store_ = CookieStore_::new_();
+    if let Some(path) = &options.cookie {
+        store_.load_(path).await?;
+    }
+    connect_target_with_store(target, options, store_).await
+}
+
+/// 使用已有 cookie 存储建立连接（TUI 重连时共享内存 cookie jar）。
+pub(crate) async fn connect_target_with_store(
+    target: &TargetSpec,
+    options: &ClientOptions,
+    store_: CookieStore_,
+) -> Result<Connection, CliError> {
     let _ = current_compio_runtime_()?;
+    let host_ = match target {
+        TargetSpec::Tcp { host, .. } => Some(host.clone()),
+        TargetSpec::Socks5 { dest_host, .. } => Some(dest_host.clone()),
+        TargetSpec::Uds { .. } => None,
+    };
+    let state_ = ConnectionState_ {
+        store_,
+        host_,
+        secure_: options.cookie_secure,
+        login_: options.login.as_ref().map(|login| {
+            Arc::new(LoginConfig_ {
+                location_: login.location.clone(),
+                method_: login.method,
+                body_: login.body.clone(),
+            })
+        }),
+        cookie_save_: options.cookie_jar.clone(),
+        header_rules_: Arc::new(options.header_rules.clone()),
+    };
     match target {
         TargetSpec::Tcp { host, port } => {
             let stream = TcpStream::connect(format_host_port_(host, *port))
@@ -198,14 +448,20 @@ pub async fn connect_target(target: &TargetSpec) -> Result<Connection, CliError>
                 .map_err(CliError::transport)?;
             stream.set_nodelay(true)?;
             let connection = build_client_connection_(stream).await?;
-            Ok(Connection::Tcp(Shared::new(connection, CoreAlloc)))
+            Ok(Connection {
+                inner_: ConnectionInner_::Tcp(Shared::new(connection, CoreAlloc)),
+                state_,
+            })
         }
         TargetSpec::Uds { path } => {
             let stream = UnixStream::connect(path)
                 .await
                 .map_err(CliError::transport)?;
             let connection = build_client_connection_(stream).await?;
-            Ok(Connection::Uds(Shared::new(connection, CoreAlloc)))
+            Ok(Connection {
+                inner_: ConnectionInner_::Uds(Shared::new(connection, CoreAlloc)),
+                state_,
+            })
         }
         TargetSpec::Socks5 {
             proxy_host,
@@ -225,7 +481,10 @@ pub async fn connect_target(target: &TargetSpec) -> Result<Connection, CliError>
             )
             .await?;
             let connection = build_client_connection_(stream).await?;
-            Ok(Connection::Tcp(Shared::new(connection, CoreAlloc)))
+            Ok(Connection {
+                inner_: ConnectionInner_::Tcp(Shared::new(connection, CoreAlloc)),
+                state_,
+            })
         }
     }
 }

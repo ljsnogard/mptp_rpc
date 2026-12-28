@@ -36,6 +36,17 @@ Options:
         --format <FORMAT>       Output format: text (default), json, raw
         --tui                   Open the ratatui TUI (target editable; changes reconnect)
         --timeout-ms <MS>       Per-request timeout in milliseconds
+    -b, --cookie <PATH>         Load cookies from a cookie file
+    -c, --cookie-jar <PATH>     Save cookies to a cookie file after requests
+        --insecure-cookies      Do not treat the connection as Secure for cookies
+        --login <LOCATION>      Auto-login location on 401 Auth_Challenge
+        --login-method <METHOD> Method for the auto-login request (default: post)
+        --login-data <TEXT>     Auto-login request body as UTF-8 text
+        --login-data-file <PATH> Read auto-login request body from a file ("-" for stdin)
+        --auth-token <TOKEN>    Add an Authorization header automatically
+        --header-when <CONDITION> <KEY: VALUE>
+                                Add a header when target host/path matches (repeatable)
+                                  CONDITION: *, host:<host>, path:<prefix>
         --skill                 Print AI-oriented usage text and exit
     -h, --help                  Print this help and exit
     -V, --version               Print version and exit
@@ -49,6 +60,10 @@ Examples:
   mptp_cli --target uds:///tmp/mptp.sock -H 'x-trace: 1' view /
   mptp_cli --target socks5://user:pass@127.0.0.1:1080/example.com:9000 call /echo -d hi
   mptp_cli --target tcp://127.0.0.1:9000 --tui
+  mptp_cli --target tcp://127.0.0.1:9000 -c cookies.txt post /login --login-data '{"user":"alice"}'
+  mptp_cli --target tcp://127.0.0.1:9000 -b cookies.txt --login /login view /protected
+  mptp_cli --target tcp://127.0.0.1:9000 \
+    --header-when 'path:/admin' 'Authorization: admin-token' call /admin
 "#
 }
 
@@ -79,6 +94,24 @@ mptp_cli --target <URI> [options] <method> <location>
 - `uds:///path/to.sock`：UNIX domain socket（`unix://` 同义）。
 - `socks5://[user:pass@]proxy_host:port/target_host:target_port`：经 SOCKS5 代理连接。
 - IPv6 字面量必须使用方括号，例如 `tcp://[::1]:9000`。
+
+## Cookie、AuthChallenge 与自动头
+
+- `-b, --cookie <PATH>`：启动时从文件加载 cookie（`--cookie-jar` 写出的格式）。
+- `-c, --cookie-jar <PATH>`：请求结束后保存存活 cookie，供后续调用复用。
+- cookie 由 `InMemCookiesJar` 按目标 host、host-only / Domain、请求 path、Secure 与过期
+  时间匹配，匹配时自动附加 `Cookie` 头；登录或业务响应的 `Set-Cookie` 自动写回 jar。
+- 缺省把连接视作 Secure（`--insecure-cookies` 可关闭），使 `AuthToken` 等 Secure cookie
+  可在当前无 TLS 的 MPTP 测试环境工作。
+- `--login <LOCATION>`、`--login-method <METHOD>`、`--login-data <TEXT>` /
+  `--login-data-file <PATH>`：可重放请求（`Head` / `View`）收到 401
+  `Auth_Challenge`（MissingToken / InvalidToken）时，使用同一连接与 cookie jar 向给定
+  location（缺省取挑战的 `login_location`）发登录请求，成功响应里的 `Set-Cookie`
+  自动进入 jar，随后客户端重试原请求一次。
+- `--auth-token <TOKEN>`：自动附加 `Authorization: <TOKEN>` 请求头。
+- `--header-when <CONDITION> <KEY: VALUE>`（可重复）：按目标 host 或请求 path 前缀
+  自动附加任意请求头；`CONDITION` 为 `*`、`host:<host>`、`path:<prefix>` 或
+  `/prefix`。显式 `-H` 同名头优先。
 
 ## 请求头
 
@@ -167,7 +200,11 @@ TUI 需要交互式终端；自动化不要使用 `--tui`。TUI 请求体仅支�
 
 ## 当前限制
 
-- 雏形尚未支持 MPTP suffix 流、Cookie/认证插件自动处理、失败重连和 TUI 多请求并发。
+- 仍未支持 MPTP suffix 流（`Push` / `Pull` 的后缀读写）、失败重连和 TUI 多请求并发。
+- 自动认证重试只覆盖可重放的 `Head` / `View` 请求；`Call` / `Post` 等非幂等请求返回
+  401 时不会自动重试（与 mptp_client 的尝试策略一致）。
+- Cookie 文件不保留 cookie 的 Domain/path 之外的内部创建顺序；`Max-Age` 以保存时刻
+  重新计算剩余寿命。
 "#
 }
 
@@ -197,6 +234,15 @@ mod tests_ {
             "--format",
             "--tui",
             "--timeout-ms",
+            "--cookie",
+            "--cookie-jar",
+            "--insecure-cookies",
+            "--login",
+            "--login-method",
+            "--login-data",
+            "--login-data-file",
+            "--auth-token",
+            "--header-when",
             "--skill",
             "--help",
             "--version",
@@ -229,6 +275,10 @@ mod tests_ {
             "\"encoding\"",
             "自动化不要使用 `--tui`",
             "--timeout-ms",
+            "--cookie",
+            "--header-when",
+            "Auth_Challenge",
+            "login_location",
         ] {
             assert!(text.contains(needle), "AI 说明缺少：{needle}");
         }

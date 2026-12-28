@@ -26,7 +26,8 @@ use ratatui::{
 
 use crate::{
     cli::Method,
-    connection::{Connection, connect_target},
+    connection::{ClientOptions, Connection, connect_target_with_store},
+    cookies_::CookieStore_,
     error::CliError,
     output::{self, OutputFormat},
     protocol::{ExchangeReport, RequestHeader, RequestReport, RequestSpec, ResponseReport},
@@ -283,6 +284,10 @@ struct TuiState {
     format_: OutputFormat,
     /// 单次请求超时。
     timeout_: Option<Duration>,
+    /// 连接级客户端选项（cookie、自动登录与自动头规则）。
+    client_options_: ClientOptions,
+    /// 跨重连共享的内存 cookie 存储。
+    cookie_store_: CookieStore_,
     /// 当前方法。
     method_: Method,
     /// 位置输入。
@@ -313,7 +318,13 @@ struct TuiState {
 
 impl TuiState {
     /// 由进入参数构造状态。
-    fn new_(initial: TuiInitial, format: OutputFormat, timeout: Option<Duration>) -> Self {
+    fn new_(
+        initial: TuiInitial,
+        format: OutputFormat,
+        timeout: Option<Duration>,
+        client_options: ClientOptions,
+        cookie_store: CookieStore_,
+    ) -> Self {
         let (result_tx_, result_rx_) = mpsc::channel();
         let (connect_tx_, connect_rx_) = mpsc::channel();
         TuiState {
@@ -329,6 +340,8 @@ impl TuiState {
             target_changed_at_: None,
             format_: format,
             timeout_: timeout,
+            client_options_: client_options,
+            cookie_store_: cookie_store,
             method_: initial.method_,
             location_: TextBuf::new_(initial.location_),
             headers_: TextBuf::new_(initial.headers_text_),
@@ -448,8 +461,11 @@ fn commit_target_(state: &mut TuiState, force: bool) {
             state.response_text_ = format!("正在连接 {display}…");
             state.response_scroll_ = 0u16;
             let sender = state.connect_tx_.clone();
+            let client_options = state.client_options_.clone();
+            let cookie_store = state.cookie_store_.clone();
             compio::runtime::spawn(async move {
-                let result_ = connect_target(&target).await;
+                let result_ =
+                    connect_target_with_store(&target, &client_options, cookie_store).await;
                 let _ = sender.send(ConnectResult {
                     generation_: generation,
                     target_: display,
@@ -533,7 +549,7 @@ fn start_request_(state: &mut TuiState) {
             return;
         }
     };
-    let request_report = request.to_report();
+    let request_report = connection.effective_request(&request).to_report();
     state.pending_ = true;
     state.request_generation_ = state.request_generation_.wrapping_add(1);
     let generation_ = state.request_generation_;
@@ -878,8 +894,13 @@ pub(crate) async fn run_tui_(
     initial: TuiInitial,
     format: OutputFormat,
     timeout: Option<Duration>,
+    client_options: ClientOptions,
 ) -> Result<(), CliError> {
-    let mut state = TuiState::new_(initial, format, timeout);
+    let cookie_store = CookieStore_::new_();
+    if let Some(path) = &client_options.cookie {
+        cookie_store.load_(path).await?;
+    }
+    let mut state = TuiState::new_(initial, format, timeout, client_options, cookie_store);
     let mut terminal =
         ratatui::try_init().map_err(|error| CliError::Tui(format!("初始化终端失败：{error}")))?;
     if !state.target_.text_.trim().is_empty() {
@@ -933,7 +954,13 @@ mod tests_ {
             body_text_: String::new(),
             chunked_: false,
         };
-        let state = TuiState::new_(initial, OutputFormat::Text, None);
+        let state = TuiState::new_(
+            initial,
+            OutputFormat::Text,
+            None,
+            ClientOptions::default(),
+            crate::cookies_::CookieStore_::new_(),
+        );
         assert_eq!(state.target_.text_, "");
         assert_eq!(state.focus_, Focus::Target);
         assert!(state.connection_.is_none());
@@ -962,7 +989,13 @@ mod tests_ {
             body_text_: String::new(),
             chunked_: false,
         };
-        let mut state = TuiState::new_(initial, OutputFormat::Text, None);
+        let mut state = TuiState::new_(
+            initial,
+            OutputFormat::Text,
+            None,
+            ClientOptions::default(),
+            crate::cookies_::CookieStore_::new_(),
+        );
         state.connecting_ = true;
         state.pending_ = true;
         state.current_target_ = "tcp://127.0.0.1:1".to_string();
@@ -1001,7 +1034,13 @@ mod tests_ {
             body_text_: String::new(),
             chunked_: false,
         };
-        let mut state = TuiState::new_(initial, OutputFormat::Text, None);
+        let mut state = TuiState::new_(
+            initial,
+            OutputFormat::Text,
+            None,
+            ClientOptions::default(),
+            crate::cookies_::CookieStore_::new_(),
+        );
         state.target_.text_ = "not-a-target-uri".to_string();
         commit_target_(&mut state, true);
         assert!(state.connection_.is_none());

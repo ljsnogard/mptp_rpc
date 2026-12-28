@@ -18,10 +18,10 @@
 //!   `ctx`（无法实现后置读状态/定制错误）；`RadixRouter` 缺少候选端点枚举，因此
 //!   `DefaultHeadIntrospectionMiddleware` 那种「按调用者身份枚举方法集合」无法在
 //!   `mptp_cli` 中用当前公开 API 实现；资源级授权、应用宿主 / HostedService 也暂无框架
-//!   抽象。mptp_cli 自身尚未支持 suffix 流与 Cookie/认证插件组合；其 `RequestSpec` /
-//!   `-H` 头值只有 text / num 两种形态，无法发送 `Cookie` 这类协议对象头，因此本文件
-//!   无法验证 Cookie 认证与「Authorization 优先于 Cookie」，只能用代码记录该 CLI 缺口
-//!   （见 `cookie_issue_and_cli_object_header_limitation_`），流相关的横切验证也不在
+//!   抽象。mptp_cli 的 Cookie / AuthChallenge 插件链路已在本文件验证：登录响应
+//!   `Set-Cookie` 自动进入 jar，后续请求按目标 host 与请求 path 自动附加 `Cookie`；
+//!   401 `Auth_Challenge` 可按 `login_location` 自动登录并重试可重放请求；按 host/path
+//!   的自动请求头规则也可验证。mptp_cli 仍未支持 MPTP suffix 流，流相关的横切验证不在
 //!   本文件范围内。
 //!
 //! # Cross-cutting verification through `mptp_cli`
@@ -53,7 +53,9 @@ use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use compio::net::{TcpListener, TcpStream};
 use mptp_cli::{
     cli::Method,
-    connection::{Connection, connect_target},
+    connection::{
+        ClientOptions, Connection, HeaderRule, LoginOptions, connect_target, connect_target_with,
+    },
     protocol::{HeaderReport, RequestHeader, RequestSpec, ResponseReport},
     target::TargetSpec,
 };
@@ -141,6 +143,8 @@ struct SharedState_ {
     root_hits_: AtomicUsize,
     /// `/secure/profile` 处理器命中数（组默认元数据）。
     secure_profile_hits_: AtomicUsize,
+    /// `/login` 与 `/login-scoped` 处理器命中数。
+    login_hits_: AtomicUsize,
 }
 
 /// 取共享状态，测试装配缺失时明确失败。
@@ -521,6 +525,8 @@ impl TrEndpointHandler<SrvCfg> for LoginHandler_ {
         'f: 'x,
     {
         async move {
+            let shared = shared_(ctx);
+            shared.login_hits_.fetch_add(1usize, Ordering::SeqCst);
             let alloc = ctx.session().allocator();
             let token = AuthToken::from_bytes(b"cookie-read", alloc.clone()).map_err(|error| {
                 ServeError::Target {
@@ -539,6 +545,42 @@ impl TrEndpointHandler<SrvCfg> for LoginHandler_ {
             ctx.pending_headers_mut()
                 .add(StdHeaderKey::Set_Cookie, header);
             respond_text_(ctx, Status::Ok, "login-ok").await
+        }
+    }
+}
+
+/// `/login-scoped`：签发 Path=/protected 的 AuthToken cookie，验证按请求路径匹配。
+struct ScopedLoginHandler_;
+
+impl TrEndpointHandler<SrvCfg> for ScopedLoginHandler_ {
+    fn handle<'f, 'x>(
+        &'x self,
+        ctx: &'x mut MptpContext<'f, SrvCfg>,
+    ) -> impl Future<Output = Result<(), ServeError>> + 'x
+    where
+        'f: 'x,
+    {
+        async move {
+            let shared = shared_(ctx);
+            shared.login_hits_.fetch_add(1usize, Ordering::SeqCst);
+            let alloc = ctx.session().allocator();
+            let token = AuthToken::from_bytes(b"cookie-read", alloc.clone()).map_err(|error| {
+                ServeError::Target {
+                    detail: error.to_string(),
+                }
+            })?;
+            let header = mptp_serving::issue_auth_token_cookie_header(
+                &token,
+                Some("/protected"),
+                Expiration::Session,
+                alloc,
+            )
+            .map_err(|error| ServeError::Target {
+                detail: error.to_string(),
+            })?;
+            ctx.pending_headers_mut()
+                .add(StdHeaderKey::Set_Cookie, header);
+            respond_text_(ctx, Status::Ok, "login-scoped-ok").await
         }
     }
 }
@@ -680,10 +722,16 @@ fn build_router_(shared: &Shared_, app_services: &AppServicesArc_) -> SrvRouter 
             Arc::new_in(LoginHandler_, bump.clone()),
         ))
         .expect("绑定 login")
+        .bind_endpoint(Endpoint::new(
+            "login-scoped",
+            MethodSet::POST,
+            Arc::new_in(ScopedLoginHandler_, bump.clone()),
+        ))
+        .expect("绑定 login-scoped")
         .bind_endpoint(
             Endpoint::new(
                 "protected",
-                MethodSet::CALL,
+                MethodSet::CALL.union(MethodSet::VIEW),
                 Arc::new_in(ProtectedHandler_, bump.clone()),
             )
             .with_metadata(require_read()),
@@ -1199,22 +1247,20 @@ async fn action_trace_metadata_order_and_auth_short_circuit_() {
     host.shutdown_().await;
 }
 
-/// 测试 Cookie 签发，并验证 mptp_cli 当前无法发送协议对象形态的 Cookie 头。
-/// Test cookie issuance and the mptp_cli limitation on object-shaped Cookie headers.
+/// 测试登录下发 Set_Cookie 后，后续请求自动按目标 host/路径附加 Cookie。
+/// Test that Set-Cookie from login is attached automatically on later requests.
 ///
-/// - 验证能力：服务端能用 `issue_auth_token_cookie_header` 下发对象形态的 `Set_Cookie`
-///   头，`mptp_cli` 能把它作为响应报告读取并解码；同时验证 **mptp_cli 自身缺口**：
-///   `RequestSpec` 的头值只支持 text / num，无法构造 `Cookie` 所需的对象头，因此无法
-///   用当前 CLI 走通 Cookie 认证或验证 `Authorization` 优先于 Cookie。
-/// - 手段：用 `mptp_cli` 发 `Post /login`，从响应报告取 `Set_Cookie` 对象头并解码为
-///   `SetCookieDirective` 与 `AuthToken`；再把 cookie 对写成普通文本 `Cookie` 头发
-///   `Call /protected`。
-/// - 判断：登录 200，`Set_Cookie` 是对象头，键为 `mptp.auth_token`，解码出的 token 字节
-///   为 `cookie-read`；文本 `Cookie` 请求被认证中间件当作缺失凭据，返回 401
-///   `MissingToken` 且不进入处理器。该 401 是 mptp_cli 缺少对象头/ Cookie 插件能力的
-///   证据，而不是服务端 Cookie 提取逻辑失败。
+/// - 验证能力：`mptp_cli` 的 cookie jar 插件把登录响应的对象形态 `Set_Cookie` 写入
+///   jar，后续同连接请求自动附加 `Cookie` 头并完成 `AuthMiddleware` 认证；显式
+///   `Authorization` 仍优先于自动附加的 Cookie。
+/// - 手段：用 `connect_target` 建立缺省连接，发 `Post /login` 拿到 Set-Cookie，再发
+///   `Call /protected`（无显式头）与同时带 `Authorization: token-admin` 的
+///   `Call /admin`。
+/// - 判断：`/protected` 得 200 与 `subject=carol;scopes=read`，验证器记录的 Cookie
+///   来源计数为 1；`/admin` 得 200 与 `admin=admin`，Cookie 来源计数保持 1，说明
+///   Authorization 优先；登录与处理器命中计数各为 1。
 #[compio::test]
-async fn cookie_issue_and_cli_object_header_limitation_() {
+async fn cookie_auto_attach_and_authorization_precedence_() {
     let host = start_host_().await;
     let connection = connect_target(&host.target_)
         .await
@@ -1222,41 +1268,178 @@ async fn cookie_issue_and_cli_object_header_limitation_() {
 
     let login = send_(&connection, Method::Post, "/login", &[]).await;
     assert_eq!(login.status, 200u16);
-    assert_eq!(body_text_(&login), "login-ok");
     let set_cookie = find_header_(&login, "Set_Cookie").expect("登录应下发 Set_Cookie 头");
     assert_eq!(
         set_cookie.value_kind, "obj",
         "Set_Cookie 应是协议对象头而不是文本头"
     );
-    let value = decode_object_header_(set_cookie);
-    let directive = mptp_serving::x_deps::mptp_wire::cookies::set_cookie_directive_from_header_val(
-        &value, Global,
-    )
-    .expect("Set_Cookie 应能解码为指令");
-    assert_eq!(directive.key().as_text(), Some("mptp.auth_token"));
-    let token = mptp_serving::x_deps::mptp_wire::cookies::auth_token_from_cookie_value(
-        directive.value(),
-        Global,
-    )
-    .expect("cookie 值应能解码为 AuthToken");
-    assert_eq!(token.token(), b"cookie-read");
 
-    // mptp_cli 只能把 Cookie 头发成文本头，服务端按协议要求对象头，因此视为缺失凭据。
-    let text_cookie = send_(
+    let protected = send_(&connection, Method::Call, "/protected", &[]).await;
+    assert_eq!(protected.status, 200u16);
+    assert_eq!(body_text_(&protected), "subject=carol;scopes=read");
+    settle_().await;
+    assert_eq!(host.shared_.cookie_sources_.load(Ordering::SeqCst), 1usize);
+
+    let both = send_(
         &connection,
         Method::Call,
-        "/protected",
-        &["Cookie: mptp.auth_token=cookie-read"],
+        "/admin",
+        &["Authorization: token-admin"],
     )
     .await;
-    assert_eq!(text_cookie.status, 401u16);
+    assert_eq!(both.status, 200u16);
+    assert_eq!(body_text_(&both), "admin=admin");
+    settle_().await;
+    assert_eq!(host.shared_.login_hits_.load(Ordering::SeqCst), 1usize);
+    assert_eq!(host.shared_.protected_hits_.load(Ordering::SeqCst), 1usize);
+    assert_eq!(host.shared_.admin_hits_.load(Ordering::SeqCst), 1usize);
     assert_eq!(
-        decode_challenge_(&text_cookie).error(),
+        host.shared_.cookie_sources_.load(Ordering::SeqCst),
+        1usize,
+        "Authorization 存在时不应走 Cookie 来源"
+    );
+
+    host.shutdown_().await;
+}
+
+/// 测试 401 认证挑战按 login_location 自动登录并重试可重放请求。
+/// Test automatic login on a 401 challenge using login_location and retry.
+///
+/// - 验证能力：`MptpTokenCredentialsPlugin` + `MptpAuthAttemptPolicy` 观察
+///   `Auth_Challenge`，以共享连接/jar 向挑战给出的 `login_location` 发登录请求，登录
+///   `Set-Cookie` 进入 jar，随后重试原 `View` 请求并成功。
+/// - 手段：用 `connect_target_with` 配置 `LoginOptions`（location 留空、方法 post、无
+///   请求体），直接向只接受 `Call|View` 的 `/protected` 发 `View`，不带任何凭据头。
+/// - 判断：最终 200 且体为 `subject=carol;scopes=read`；登录处理器与受保护处理器各
+///   命中 1 次，验证器记录 Cookie 来源 1 次。
+#[compio::test]
+async fn auth_challenge_auto_login_and_retry_() {
+    let host = start_host_().await;
+    let options = ClientOptions {
+        login: Some(LoginOptions {
+            location: None,
+            method: Method::Post,
+            body: None,
+        }),
+        ..ClientOptions::default()
+    };
+    let connection = connect_target_with(&host.target_, &options)
+        .await
+        .expect("客户端连接应成功");
+
+    let response = send_(&connection, Method::View, "/protected", &[]).await;
+    assert_eq!(response.status, 200u16);
+    assert_eq!(body_text_(&response), "subject=carol;scopes=read");
+    settle_().await;
+    assert_eq!(host.shared_.login_hits_.load(Ordering::SeqCst), 1usize);
+    assert_eq!(host.shared_.protected_hits_.load(Ordering::SeqCst), 1usize);
+    assert_eq!(host.shared_.cookie_sources_.load(Ordering::SeqCst), 1usize);
+
+    host.shutdown_().await;
+}
+
+/// 测试 cookie 文件持久化与按请求路径的作用域匹配。
+/// Test cookie-file persistence and request-path scoping.
+///
+/// - 验证能力：`--cookie-jar` 路径保存存活 cookie，`--cookie` 路径在后续连接加载；
+///   cookie 按请求 path 匹配，窄 path cookie 不会附加到不匹配的请求。
+/// - 手段：临时 cookie 文件；第一连接配置 `cookie_jar` 后 `Post /login-scoped`（登录
+///   下发 Path=/protected 的 AuthToken cookie），再分别 `Call /protected` 与
+///   `Call /items`；第二连接配置 `cookie` 加载该文件后再次 `Call /protected`。
+/// - 判断：第一连接 `/protected` 得 200、`/items` 匿名得 401（路径不匹配）；文件存在
+///   且为两条以内记录；第二连接加载后 `/protected` 得 200，说明跨连接复用成功。
+#[compio::test]
+async fn cookie_file_persistence_and_path_scope_() {
+    let host = start_host_().await;
+    let path = std::env::temp_dir().join(format!(
+        "mptp_cli_serving_cookie_{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let save_options = ClientOptions {
+        cookie_jar: Some(path.clone()),
+        ..ClientOptions::default()
+    };
+    let first = connect_target_with(&host.target_, &save_options)
+        .await
+        .expect("第一连接应成功");
+    let login = send_(&first, Method::Post, "/login-scoped", &[]).await;
+    assert_eq!(login.status, 200u16);
+    let protected = send_(&first, Method::Call, "/protected", &[]).await;
+    assert_eq!(protected.status, 200u16);
+    assert_eq!(body_text_(&protected), "subject=carol;scopes=read");
+    let other = send_(&first, Method::Call, "/items", &[]).await;
+    assert_eq!(
+        other.status, 401u16,
+        "Path=/protected 的 cookie 不应附加到 /items"
+    );
+    assert_eq!(
+        decode_challenge_(&other).error(),
         AuthChallengeError::MissingToken
     );
-    settle_().await;
-    assert_eq!(host.shared_.protected_hits_.load(Ordering::SeqCst), 0usize);
-    assert_eq!(host.shared_.cookie_sources_.load(Ordering::SeqCst), 0usize);
+    assert!(path.exists(), "请求后应写出 cookie 文件");
+
+    let load_options = ClientOptions {
+        cookie: Some(path.clone()),
+        ..ClientOptions::default()
+    };
+    let second = connect_target_with(&host.target_, &load_options)
+        .await
+        .expect("第二连接应成功");
+    let second_protected = send_(&second, Method::Call, "/protected", &[]).await;
+    assert_eq!(second_protected.status, 200u16);
+    assert_eq!(body_text_(&second_protected), "subject=carol;scopes=read");
+    let _ = std::fs::remove_file(&path);
+
+    host.shutdown_().await;
+}
+
+/// 测试按目标 host / 请求路径匹配的自动请求头规则。
+/// Test automatic request headers matched by target host and request path.
+///
+/// - 验证能力：`ClientOptions::header_rules` 只在目标 host 与 location 前缀同时匹配时
+///   把规则头附加到请求；不匹配路径或 host 时请求仍匿名。
+/// - 手段：配置一条 `host=127.0.0.1, path_prefix=/protected` 且携带
+///   `Authorization: token-read` 的规则；同一连接分别 `Call /protected`、
+///   `Call /items`、`Call /admin`；再建一条 host 不匹配的连接请求 `/protected`。
+/// - 判断：`/protected` 得 200（`subject=alice;scopes=read`）；`/items` 与 `/admin`
+///   得 401 缺 token；host 不匹配的连接请求 `/protected` 也得 401。
+#[compio::test]
+async fn auto_header_rules_match_host_and_path_() {
+    let host = start_host_().await;
+    let auth_header = |text: &str| RequestHeader::parse(text).expect("测试请求头应合法");
+    let options = ClientOptions {
+        header_rules: vec![HeaderRule {
+            host: Some("127.0.0.1".to_string()),
+            path_prefix: Some("/protected".to_string()),
+            headers: vec![auth_header("Authorization: token-read")],
+        }],
+        ..ClientOptions::default()
+    };
+    let connection = connect_target_with(&host.target_, &options)
+        .await
+        .expect("客户端连接应成功");
+    let protected = send_(&connection, Method::Call, "/protected", &[]).await;
+    assert_eq!(protected.status, 200u16);
+    assert_eq!(body_text_(&protected), "subject=alice;scopes=read");
+    let items = send_(&connection, Method::Call, "/items", &[]).await;
+    assert_eq!(items.status, 401u16);
+    let admin = send_(&connection, Method::Call, "/admin", &[]).await;
+    assert_eq!(admin.status, 401u16);
+
+    let wrong_host = ClientOptions {
+        header_rules: vec![HeaderRule {
+            host: Some("example.invalid".to_string()),
+            path_prefix: Some("/protected".to_string()),
+            headers: vec![auth_header("Authorization: token-read")],
+        }],
+        ..ClientOptions::default()
+    };
+    let wrong = connect_target_with(&host.target_, &wrong_host)
+        .await
+        .expect("客户端连接应成功");
+    let wrong_protected = send_(&wrong, Method::Call, "/protected", &[]).await;
+    assert_eq!(wrong_protected.status, 401u16);
 
     host.shutdown_().await;
 }

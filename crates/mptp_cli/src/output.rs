@@ -9,8 +9,8 @@
 //! `text` renders a human summary, `json` emits the full structured exchange through
 //! denco/json_denco, and `raw` writes only the raw response body bytes.
 
-use std::fmt::Write as _;
 use std::io::Write as _;
+use std::{alloc::Global, fmt::Write as _};
 
 use abs_denco::{
     driver::sync::XtWriteEncode as _,
@@ -18,10 +18,13 @@ use abs_denco::{
 };
 use clap::ValueEnum;
 use json_denco::message::{JsonEncoder, JsonFormatConfig};
+use mptp_client::x_deps::mptp_wire::{
+    HeaderVal, auth::auth_challenge_from_header_val, cookies::set_cookie_directive_from_header_val,
+};
 
 use crate::{
     error::CliError,
-    protocol::{BodyReport, ExchangeReport},
+    protocol::{BodyReport, ExchangeReport, HeaderReport},
 };
 
 /// 命令行输出格式。
@@ -61,7 +64,7 @@ pub fn render_text(report: &ExchangeReport) -> String {
     } else {
         let _ = writeln!(out, "请求头:");
         for header in &report.request.headers {
-            let _ = writeln!(out, "  {}: {}", header.key, header.value);
+            let _ = writeln!(out, "  {}: {}", header.key, render_header_value_(header));
         }
     }
     render_body_line_("请求体", &report.request.body, &mut out);
@@ -73,7 +76,7 @@ pub fn render_text(report: &ExchangeReport) -> String {
         } else {
             let _ = writeln!(out, "回复头:");
             for header in &response.headers {
-                let _ = writeln!(out, "  {}: {}", header.key, header.value);
+                let _ = writeln!(out, "  {}: {}", header.key, render_header_value_(header));
             }
         }
         render_body_line_("回复体", &response.body, &mut out);
@@ -83,6 +86,102 @@ pub fn render_text(report: &ExchangeReport) -> String {
         let _ = writeln!(out, "{error}");
     }
     out
+}
+
+/// 把文本输出里的结构化头值解码成人可读文本。
+///
+/// `Auth_Challenge` 渲染为错误/域/scope/方式/登录位置；`Set_Cookie` 渲染为键、值、
+/// 生效属性与寿命。其它头或无法解码的结构化头保持原样。
+fn render_header_value_(header: &HeaderReport) -> String {
+    if header.value_kind != "obj" {
+        return header.value.clone();
+    }
+    let Some(value) = decode_object_header_(header) else {
+        return header.value.clone();
+    };
+    match header.key.as_str() {
+        "Auth_Challenge" => match auth_challenge_from_header_val(&value, Global) {
+            Ok(challenge) => {
+                let scopes: Vec<&str> = challenge.scopes().collect();
+                format!(
+                    "error={:?} realm={:?} scopes={:?} scheme={:?} login_location={:?}",
+                    challenge.error(),
+                    challenge.realm(),
+                    scopes,
+                    challenge.scheme(),
+                    challenge.login_location()
+                )
+            }
+            Err(_) => header.value.clone(),
+        },
+        "Set_Cookie" => match set_cookie_directive_from_header_val(&value, Global) {
+            Ok(directive) => {
+                let key = match directive.key().as_text() {
+                    Some(text) => text.to_string(),
+                    None => directive
+                        .key()
+                        .as_num()
+                        .map(|num| num.to_string())
+                        .unwrap_or_default(),
+                };
+                let cookie_value = match directive.value().as_num() {
+                    Some(num) => num.to_string(),
+                    None => format!(
+                        "type_id=0x{:08X}",
+                        directive.value().type_id().unwrap_or(0u32)
+                    ),
+                };
+                format!(
+                    "key={} value={} domain={:?} path={:?} max_age_ms={:?} secure={}",
+                    key,
+                    cookie_value,
+                    directive.domain(),
+                    directive.path(),
+                    directive.max_age_ms(),
+                    directive.is_secure()
+                )
+            }
+            Err(_) => header.value.clone(),
+        },
+        _ => header.value.clone(),
+    }
+}
+
+/// 从展示字符串还原一个对象头 `HeaderVal`。
+fn decode_object_header_(header: &HeaderReport) -> Option<HeaderVal<Global>> {
+    let rest = header.value.strip_prefix("type_id=0x")?;
+    let (type_hex, rest) = rest.split_once(',')?;
+    let type_id = u32::from_str_radix(type_hex, 16u32).ok()?;
+    let data_hex = rest.split("data=").nth(1usize)?;
+    let data = decode_hex_(data_hex)?;
+    Some(HeaderVal::from_bytes(type_id, &data, Global))
+}
+
+/// 十六进制文本解码。
+fn decode_hex_(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2usize != 0 {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2usize);
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let high = hex_digit_(bytes[index])?;
+        let low = hex_digit_(bytes[index + 1usize])?;
+        out.push((high << 4usize) | low);
+        index += 2usize;
+    }
+    Some(out)
+}
+
+/// 单个十六进制字符转数值。
+fn hex_digit_(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10u8),
+        b'A'..=b'F' => Some(byte - b'A' + 10u8),
+        _ => None,
+    }
 }
 
 /// 在文本输出里追加一段体摘要。
@@ -267,6 +366,61 @@ mod tests_ {
             .decode(decoder, &mut window)
             .expect("输出应能被 denco 解码为合法 JSON");
         assert_eq!(decoded, sample_report_());
+    }
+
+    /// 测试文本输出把 `Auth_Challenge` 对象头解码成可读字段。
+    /// Test that text output decodes the Auth_Challenge object header into fields.
+    ///
+    /// - 手段：用 `AuthChallenge` 编码出对象头并拼成 `HeaderReport` 的展示字符串，加入
+    ///   样例回复头后调用 `render_text`。
+    /// - 判断：文本包含 `error=MissingToken` 与 realm/scope 字段，不再只显示十六进制载荷。
+    ///
+    /// - Means: encode an AuthChallenge object header, build its display string, append it
+    ///   to a sample response and call render_text.
+    /// - Verdict: the text contains `error=MissingToken` and realm/scope fields instead
+    ///   of only the hex payload.
+    #[test]
+    fn auth_challenge_text_decoding_() {
+        use mptp_client::x_deps::{
+            abs_mptp::auth::AuthChallengeError,
+            mptp_wire::auth::{AuthChallenge, auth_challenge_to_header_val},
+        };
+
+        fn hex_(bytes: &[u8]) -> String {
+            let mut out = String::new();
+            for byte in bytes {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            out
+        }
+
+        let challenge = AuthChallenge::new(AuthChallengeError::MissingToken, Global)
+            .with_realm("chat", Global)
+            .with_scopes(["read"], Global);
+        let value = auth_challenge_to_header_val(&challenge, Global).expect("应能编码挑战");
+        let obj = value.as_obj().expect("挑战头应为对象");
+        let header_report = HeaderReport {
+            key: "Auth_Challenge".to_string(),
+            value: format!(
+                "type_id=0x{:08X}, len={}, data={}",
+                obj.type_id(),
+                obj.data().len(),
+                hex_(obj.data())
+            ),
+            key_kind: "num".to_string(),
+            value_kind: "obj".to_string(),
+        };
+        let mut exchange = sample_report_();
+        if let Some(response) = exchange.response.as_mut() {
+            response.headers.push(header_report);
+        }
+        let text = render_text(&exchange);
+        assert!(
+            text.contains("error=MissingToken"),
+            "文本应解码挑战：{text}"
+        );
+        assert!(text.contains("realm=Some(\"chat\")"));
+        assert!(text.contains("scopes=[\"read\"]"));
     }
 
     /// 测试 raw 模式能还原回复体原始字节。

@@ -4,9 +4,9 @@
 发到目标 MPTP 服务器，并把请求与回复按文本或 JSON 呈现。默认异步运行时是
 **compio**，目标地址支持 TCP、UDS 与 SOCKS5。
 
-当前是**雏形**：覆盖通用请求/回复、三种目标地址、JSON/文本/raw 输出与 ratatui 交互
-界面；尚未实现 MPTP suffix 流、Cookie/认证插件组合、失败重连、多请求并发与 TUI
-自动化测试。
+当前是**雏形**：覆盖通用请求/回复、三种目标地址、JSON/文本/raw 输出、ratatui 交互
+界面，以及 Cookie jar、AuthChallenge 自动登录重试与按 host/path 自动附加请求头；尚未
+实现 MPTP suffix 流、失败重连、多请求并发与 TUI 自动化测试。
 
 ## 复用的已有实现
 
@@ -18,6 +18,9 @@
 - 客户端配置、共享连接分配策略、ring 准备工厂与缺省服务垛口直接复用
   `rpc_core_v1::{ClientConfig, ClientPrepFactory}`，CLI 只写连接装配与命令层；
 - 头与前缀类型来自 `mptp_wire` / `mptp_smux`；
+- Cookie 存储与自动附加使用 `mptp_wire` 的 `InMemCookiesJar` 与 `mptp_client` 的
+  `MptpCookiePlugin`；401 `Auth_Challenge` 自动登录使用 `MptpTokenCredentialsPlugin` +
+  `MptpAuthAttemptPolicy`；
 - 示例服务器的路由与 handler 装配复用 `mptp_serving` 的
   `RadixRouter` / `Endpoint` / `MptpServlet` 与 `rpc_core_v1::ServingConfig`；
 - JSON 输出序列化使用 denco 家族（`denco_macro` 派生 + `json_denco` 编码 +
@@ -91,6 +94,47 @@ mptp_cli --target socks5://user:pass@127.0.0.1:1080/example.com:9000 call /echo 
 
 IPv6 字面量必须加方括号，例如 `tcp://[::1]:9000`。SOCKS5 用户名/密码中的特殊字符
 可使用 `%XX` 百分号编码；展示文本会隐藏凭据。
+
+## Cookie、AuthChallenge 与自动请求头
+
+```bash
+# 登录并把 cookie 保存到文件；后续调用按目标 host / 请求 path 自动附加 Cookie
+mptp_cli --target tcp://127.0.0.1:9000 -c cookies.txt post /auth/login \
+  --login-data '{"username":"alice","password":"alice123"}'
+
+# 加载 cookie 文件；受保护资源的 Cookie 头自动附加
+mptp_cli --target tcp://127.0.0.1:9000 -b cookies.txt view /protected
+
+# 遇到 401 Auth_Challenge 时自动向 login_location 登录并重试可重放请求
+mptp_cli --target tcp://127.0.0.1:9000 --login /auth/login \
+  --login-data '{"username":"alice","password":"alice123"}' view /protected
+
+# 按目标 host / 请求路径自动附加任意请求头
+mptp_cli --target tcp://127.0.0.1:9000 \
+  --header-when 'path:/admin' 'Authorization: admin-token' call /admin
+mptp_cli --target tcp://127.0.0.1:9000 \
+  --header-when 'host:example.com' 'x-tenant: acme' call /echo
+```
+
+- `-b, --cookie <PATH>`：启动时加载 cookie 文件（由 `--cookie-jar` 写出）。
+- `-c, --cookie-jar <PATH>`：每次请求结束后保存存活 cookie。
+- Cookie 按目标 host、host-only / Domain、请求 path、Secure 与过期时间匹配；响应
+  （包括登录、401/403 与成功响应）里的 `Set-Cookie` 自动写回 jar。
+- 缺省把连接视作 Secure（`--insecure-cookies` 设为非 Secure）：MPTP 当前没有 TLS，
+  这是为了让 `AuthToken` 等 Secure cookie 能在受信任测试环境工作；设为非 Secure 时
+  Secure cookie 不会被存储或发送。
+- `--login <LOCATION>`：自动登录资源位置；省略时使用 `Auth_Challenge` 里的
+  `login_location`。`--login-method` 缺省 `post`，`--login-data` /
+  `--login-data-file` 提供登录请求体。
+- 自动登录与重试遵循 `mptp_client` 的尝试策略：仅对可重放且非流式的 `head` / `view`
+  请求在 401 `MissingToken` / `InvalidToken` 挑战后自动登录并重试一次；`403` 或
+  `Call` / `Post` 等非重放请求只返回当前回复。
+- `--auth-token <TOKEN>`：自动附带 `Authorization: <TOKEN>` 头。
+- `--header-when <CONDITION> <KEY: VALUE>`：可重复的自动请求头规则；`CONDITION` 可为
+  `*`、`host:<host>`、`path:<prefix>` 或直接 `/prefix`。匹配到的头排在用户显式 `-H`
+  头之前，同名时显式头优先。
+- 文本输出会把 `Auth_Challenge` 解码成 error/realm/scopes/scheme/login_location，
+  并把 `Set_Cookie` 解码成键、值、path、寿命与 Secure 属性；JSON 仍保留原始头报告。
 
 ## 请求头语法
 

@@ -28,6 +28,8 @@ mptp_client = { path = "../mptp_client" }
 mptp_smux = { path = "../mptp_smux", default-features = false, features = ["client"] }
 # 复用 rpc_core_v1 现成的 `ClientConfig` / `ClientPrepFactory`；其缺省后端已是 compio。
 rpc_core_v1 = { path = "../rpc_core_v1" }
+# 取消感知 future 的宏：Cookie 插件包装与登录 provider 的异步入口使用。
+gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 
 # 命令行参数与输出格式。
 clap = { version = "4", features = ["derive"] }

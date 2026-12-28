@@ -24,6 +24,13 @@
   Markdown 使用说明；两者都不需要 `--target`，也不建立连接。
 - 示例 `examples/echo_server.rs`：`Call /echo` 原样回显请求体，用于手工联调；
   已实际启动该示例并通过 tmux 验证 TUI 发送与回复展示。
+- Cookie / AuthChallenge：连接持有共享 `InMemCookiesJar` 与可持久化 cookie 记录；
+  `MptpCookiePlugin` 按目标 host / 请求 path 自动附加 `Cookie`；`--cookie` /
+  `--cookie-jar` 支持文件复用；`MptpTokenCredentialsPlugin` +
+  `MptpAuthAttemptPolicy` 在 401 `Auth_Challenge` 时按 `--login*` 或挑战
+  `login_location` 登录并重试可重放请求；`--auth-token` 与
+  `--header-when`（host/path 条件）自动附加请求头；文本输出解码
+  `Auth_Challenge` / `Set_Cookie`。
 - 报告结构：`ExchangeReport { target, elapsed_ms, request, response, error }`，体按
   `utf8` 或 `hex` 编码。
 - 报告 JSON 由 denco 家族序列化：`denco_macro` 派生 `Encode`/`Decode`，
@@ -32,8 +39,8 @@
 
 ## 尚未定稿 / 后续
 
-- suffix 流、Cookie/认证插件组合、请求失败后的自动重试、TUI 多请求并发、TUI 自动化
-  测试尚未实现。
+- suffix 流、请求失败后的自动重连、TUI 多请求并发、TUI 自动化测试尚未实现；
+  自动认证重试仅覆盖可重放的非流式请求（`Head` / `View`）。
 - `rpc_core_v1` 缺省已改为 `rt-compio`，与 CLI / smux 默认装配统一；旧的
   `policy_e2e` 是 tokio 夹具，挂在 `rt-tokio` feature 上（`just e2e` 显式启用）。
   若下游显式启用 `rt-tokio` / `rt-smol` 覆盖后端，`mptp_cli` 启动仍会报运行时错误。

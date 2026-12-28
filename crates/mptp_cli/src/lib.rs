@@ -18,6 +18,10 @@
 //! persistent-connection mode. The default runtime is compio and targets may be TCP, UDS
 //! or SOCKS5.
 
+#![feature(impl_trait_in_assoc_type)]
+
+mod auth_;
+mod cookies_;
 mod header_names;
 mod help;
 mod tui;
@@ -35,7 +39,7 @@ use std::{
 };
 
 use cli::{Cli, Method};
-use connection::connect_target;
+use connection::connect_target_with;
 use error::CliError;
 use output::OutputFormat;
 use protocol::ExchangeReport;
@@ -65,9 +69,10 @@ pub async fn run(args: Cli) -> Result<(), CliError> {
         return Ok(());
     }
     let timeout = args.timeout_ms.map(Duration::from_millis);
+    let options = args.connection_options()?;
     if args.tui {
         let initial = build_tui_initial_(&args)?;
-        return tui::run_tui_(initial, args.format, timeout).await;
+        return tui::run_tui_(initial, args.format, timeout, options).await;
     }
 
     let target = TargetSpec::parse(
@@ -76,7 +81,8 @@ pub async fn run(args: Cli) -> Result<(), CliError> {
             .ok_or_else(|| CliError::Usage("缺少 --target <URI>".to_string()))?,
     )?;
     let request = args.build_request()?;
-    let connection = connect_target(&target).await?;
+    let connection = connect_target_with(&target, &options).await?;
+    let report_request = connection.effective_request(&request);
     let started = Instant::now();
     let result = connection.send_request(&request, timeout).await;
     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -85,7 +91,7 @@ pub async fn run(args: Cli) -> Result<(), CliError> {
             let report = ExchangeReport {
                 target: target.display(),
                 elapsed_ms,
-                request: request.to_report(),
+                request: report_request.to_report(),
                 response: Some(response),
                 error: None,
             };
@@ -96,7 +102,7 @@ pub async fn run(args: Cli) -> Result<(), CliError> {
             let report = ExchangeReport {
                 target: target.display(),
                 elapsed_ms,
-                request: request.to_report(),
+                request: report_request.to_report(),
                 response: None,
                 error: Some(error.to_string()),
             };

@@ -299,10 +299,7 @@ async fn uds_connect_and_handshake_() {
     let connection = connect_target(&target)
         .await
         .expect("UDS 目标应能完成 smux 握手");
-    assert!(
-        matches!(connection, mptp_cli::connection::Connection::Uds(_)),
-        "UDS 目标应返回 Uds 连接分支"
-    );
+    assert!(connection.is_uds(), "UDS 目标应返回 UDS 连接");
     drop(connection);
     let _ = server.cancel().await;
     let _ = std::fs::remove_file(&path);
