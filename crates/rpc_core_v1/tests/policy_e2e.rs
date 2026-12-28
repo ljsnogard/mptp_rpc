@@ -1352,15 +1352,16 @@ async fn raw_pluggable_redirect_scenario_() {
         .await
         .expect("302 跟随应成功");
         assert_eq!(status, Status::Ok);
-        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
-        let last = seen.last().expect("应命中重定向目标");
+        let last = {
+            let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+            seen.last().cloned().expect("应命中重定向目标")
+        };
         assert_eq!(last.0, AccessMethod::Call);
         assert_eq!(
             last.2.as_deref(),
             Option::Some("payload"),
             "302 应重放原请求体"
         );
-        drop(seen);
 
         // 303：即使原请求不可重放，也改成无体 View。
         let status = raw_exchange_result_(
@@ -1371,14 +1372,15 @@ async fn raw_pluggable_redirect_scenario_() {
         .await
         .expect("303 跟随应成功");
         assert_eq!(status, Status::Ok);
-        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
-        let last = seen.last().expect("应命中重定向目标");
+        let last = {
+            let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+            seen.last().cloned().expect("应命中重定向目标")
+        };
         assert_eq!(last.0, AccessMethod::View);
         assert_eq!(
             last.2, Option::None,
             "303 应改成无体 View，目标不应收到请求体"
         );
-        drop(seen);
 
         // 不可重放的 302 不跟随，返回 302 响应。
         let status = raw_exchange_result_(
@@ -1422,8 +1424,10 @@ async fn raw_pluggable_redirect_scenario_() {
         .await
         .expect("Cookie 重定向应成功");
         assert_eq!(status, Status::Ok);
-        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
-        let last = seen.last().expect("应命中重定向目标");
+        let last = {
+            let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+            seen.last().cloned().expect("应命中重定向目标")
+        };
         assert_eq!(last.0, AccessMethod::View);
         assert!(last.1, "跟随重定向后应按新 path 附加 Cookie");
 
@@ -1501,15 +1505,16 @@ async fn raw_pluggable_redirect_301_scenario_() {
         .await
         .expect("301 跟随应成功");
         assert_eq!(reply.status_, Status::Ok);
-        let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
-        let last = seen.last().expect("应命中重定向目标");
+        let last = {
+            let seen = state.redirect_seen_.lock().expect("测试锁未中毒");
+            seen.last().cloned().expect("应命中重定向目标")
+        };
         assert_eq!(last.0, AccessMethod::Call);
         assert_eq!(
             last.2.as_deref(),
             Option::Some("payload"),
             "301 应重放原请求体"
         );
-        drop(seen);
 
         // 带体 View 在 301 下也保持方法并重放请求体。
         let view_body = msgpack_str_("view-body");
@@ -2476,7 +2481,7 @@ fn policy_e2e_raw_pluggable_cancel_acquire_() {
 ///   without a redirect policy returns 3xx unchanged.
 #[test]
 fn policy_e2e_raw_pluggable_redirect_() {
-    run_isolated_(|| raw_pluggable_redirect_scenario_());
+    run_isolated_(raw_pluggable_redirect_scenario_);
 }
 
 /// 测试真实连接上 301 的默认不跟随与安装受限策略后的正向跟随（含带体 View 重放）。
@@ -2498,7 +2503,7 @@ fn policy_e2e_raw_pluggable_redirect_() {
 ///   target observes the original method (`Call`/`View`) and original request body.
 #[test]
 fn policy_e2e_raw_pluggable_redirect_301_() {
-    run_isolated_(|| raw_pluggable_redirect_301_scenario_());
+    run_isolated_(raw_pluggable_redirect_301_scenario_);
 }
 
 /// 测试真实连接上 401/403 短路响应的 `Set-Cookie` 被客户端 Cookie 插件接收并应用。
@@ -2520,7 +2525,7 @@ fn policy_e2e_raw_pluggable_redirect_301_() {
 ///   runs zero times.
 #[test]
 fn policy_e2e_raw_pluggable_short_circuit_cookie_() {
-    run_isolated_(|| raw_pluggable_short_circuit_cookie_scenario_());
+    run_isolated_(raw_pluggable_short_circuit_cookie_scenario_);
 }
 
 /// 测试真实连接上客户端中间件两阶段、Extensions 跨重试保留与 ErrorPolicy 触发点。
@@ -2546,7 +2551,7 @@ fn policy_e2e_raw_pluggable_short_circuit_cookie_() {
 ///   `on_request` runs once per logical operation.
 #[test]
 fn policy_e2e_raw_pluggable_middleware_extensions_() {
-    run_isolated_(|| raw_pluggable_middleware_extensions_scenario_());
+    run_isolated_(raw_pluggable_middleware_extensions_scenario_);
 }
 
 /// 测试通用 `TrMptpClientBumpExt` 方法糖在真实连接上共享请求体、后缀、半关闭与响应路径。
