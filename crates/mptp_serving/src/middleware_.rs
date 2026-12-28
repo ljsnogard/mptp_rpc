@@ -2,8 +2,12 @@
 //!
 //! 中间件是**洋葱**：每个 [`TrMiddleware::call`] 拿到一个 `next` 回调，调用它就把控制权
 //! 交给下一环（最后一环是终端处理器），自己可以在 `.await` 前后做事。这与设计稿 §6.5 的
-//! `next` 形状一致，但不用 `Service` / `Layer` 泛型栈：`next` 是请求级 bump 里的普通
-//! `FnMut`，链上没有一个泛型包装器。
+//! `next` 形状一致，但不用 `Service` / `Layer` 泛型栈：`next` 是对象安全的
+//! [`TrMiddlewareNext`] trait 对象，链上没有一个泛型包装器。
+//!
+//! `next` 只把 `ctx` 借用到本次 `.await` 结束：中间件在 `next(...).await` 返回后仍可
+//! 安全借用 `ctx`（读最终状态、`reply_written()`、`RequestState`，或写定制回复）。这是
+//! 相对旧 `NextFn<'x, 'f>`（把 `ctx` 按 `'x` 借到整个 `call` future）的关键修正。
 //!
 //! 短路有两种写法：返回 `Ok(Some(status))` 让管线写该状态的无体回复（省事、统一），或者
 //! 自己写完回复后返回 `Ok(None)` 且不调用 `next`（需要写头 / 写体时）。
@@ -22,10 +26,11 @@
 //! to hand control to the next layer (the terminal handler is the innermost one), and may do
 //! work before and after the `.await`. Short-circuiting either returns `Ok(Some(status))`
 //! (the pipeline writes a no-body rejection) or writes the reply itself and returns
-//! `Ok(None)` without calling `next`.
+//! `Ok(None)` without calling `next`. `next` only borrows `ctx` for the duration of the
+//! `.await`, so the middleware may borrow `ctx` again after `next` returns.
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::alloc::AllocatorClone;
+use alloc::{sync::Arc, vec::Vec};
+use core::{alloc::AllocatorClone, marker::PhantomData};
 
 use abs_mptp::spec::Status;
 use bumplist_alloc::TrBumpListAlloc;
@@ -47,17 +52,39 @@ pub type MiddlewareFuture<'x, B = DefaultBump> =
 
 /// 中间件的 `next` 回调：把控制权交给链上的下一环。
 ///
-/// `'x` 是本次借用的生命周期，`'f` 是 [`MptpContext`] 内部借用的生命周期，`'a` 是请求级
-/// bump。回调由 [`Pipeline`] 在请求作用域、从请求级 bump 里构造，因此可以在中间件的
-/// future 里跨 `.await` 存活；中间件调用 `next(ctx)` 即放行，不调用即短路。
-pub type NextFn<'x, 'f, C, B = DefaultBump> =
-    dyn FnMut(&'x mut MptpContext<'f, C, B>) -> MiddlewareFuture<'x, B> + 'x;
+/// `'f` 是 [`MptpContext`] 内部借用的生命周期；`next` 方法自身对 `ctx` 的借用生命周期
+/// 泛型（`'c`），因此每次调用只借用 `ctx` 一次 `.await` 的时长，中间件在 `next` 返回后
+/// 仍可继续使用 `ctx`。回调由 [`Pipeline`] 在请求作用域构造为栈上的对象，不进行堆分配。
+///
+/// 用法：中间件调用 `next.next(&mut *ctx).await` 即放行，不调用即短路。
+///
+/// # `TrMiddlewareNext`: the next-stage callback
+///
+/// The callback is an object-safe trait whose `next` method borrows `ctx` only for the
+/// duration of the await, allowing middleware to reuse `ctx` afterwards.
+pub trait TrMiddlewareNext<'f, C, B = DefaultBump>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 把控制权交给链上的下一环（最终到达终端处理器）。
+    ///
+    /// `'c` 只覆盖本次调用：返回的 future 借用 `ctx` 到 `.await` 结束，之后调用者可以
+    /// 再次借用 `ctx`。返回值与 [`TrMiddleware::call`] 相同：`Ok(Some(status))` 表示更
+    /// 内层中间件短路、管线稍后写该状态的无体回复；`Ok(None)` 表示回复已由处理器或
+    /// 中间件写出（或尚未写出，由框架收尾）。
+    ///
+    /// Pass control to the next stage. The borrow of `ctx` lasts only for this await.
+    fn next<'c>(&'c mut self, ctx: &'c mut MptpContext<'f, C, B>) -> MiddlewareFuture<'c, B>
+    where
+        'f: 'c;
+}
 
 /// 一个横切策略中间件。
 ///
 /// 对象安全：`call` 返回类型擦除的 bump box（[`MiddlewareFuture`]）。它通常先读
-/// `endpoint.metadata()` 决定是否介入，然后调用 `next(ctx).await` 放行；也可以在 `next`
-/// 返回之后再做清理 / 计量（洋葱的「后置」半边）。
+/// `endpoint.metadata()` 决定是否介入，然后调用 `next.next(&mut *ctx).await` 放行；
+/// 也可以在 `next` 返回之后继续借用 `ctx` 做清理 / 计量（洋葱的「后置」半边）。
 ///
 /// 返回值约定：
 ///
@@ -65,22 +92,58 @@ pub type NextFn<'x, 'f, C, B = DefaultBump> =
 /// - `Ok(Some(status))`：短路，且由管线写该状态的无体回复（中间件不必自己写）；
 /// - `Err(err)`：按 [`ServeError`] 上抛，收尾仍由 servlet 兜底。
 ///
-/// `'x` 是本次借用，`'f` 是 [`MptpContext`] 内部借用，`'a` 是请求级 bump；三者分离，
-/// 使管线在一次 `.await` 之后能重新借用 `ctx`。
+/// `'x` 是本次借用，`'f` 是 [`MptpContext`] 内部借用；`next` 参数是 [`TrMiddlewareNext`]
+/// 的 trait 对象。中间件可写成 `let result = next.next(&mut *ctx).await;`，返回后继续
+/// 借用 `ctx`。
 pub trait TrMiddleware<C, B = DefaultBump>: Send + Sync
 where
     C: TrConfig<B>,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync,
 {
     /// 包裹一次请求处理：在调用 `next` 之前 / 之后做本中间件的事。
+    ///
+    /// Wrap one request: do this middleware's work before and/or after `next`.
     fn call<'x, 'f>(
         &'x self,
         endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
-        next: &'x mut NextFn<'x, 'f, C, B>,
+        next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
     ) -> MiddlewareFuture<'x, B>
     where
         'f: 'x;
+}
+
+/// 管线内部的“下一环”：持有所属管线、端点与下一环索引的借用。
+struct NextStage_<'a, 'f, C, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    /// 管线本身。
+    pipeline_: &'a Pipeline<C, B>,
+
+    /// 当前请求匹配到的端点。
+    endpoint_: &'a Endpoint<C, B>,
+
+    /// 下一环的索引（已指向 `middlewares_` 的下一项，越界即终端处理器）。
+    index_: usize,
+
+    /// 让 `'f` 出现在类型参数里；不实际持有上下文。
+    marker_: PhantomData<&'f ()>,
+}
+
+impl<'a, 'f, C, B> TrMiddlewareNext<'f, C, B> for NextStage_<'a, 'f, C, B>
+where
+    C: TrConfig<B>,
+    B: TrBumpListAlloc + AllocatorClone + Send + Sync,
+{
+    fn next<'c>(&'c mut self, ctx: &'c mut MptpContext<'f, C, B>) -> MiddlewareFuture<'c, B>
+    where
+        'f: 'c,
+    {
+        let bump = ctx.bump_clone();
+        bump_future_::bump_future_(bump, self.pipeline_.run_from_(self.index_, self.endpoint_, ctx))
+    }
 }
 
 /// 一条有序的中间件链，末端接终端处理器。
@@ -168,22 +231,15 @@ where
             endpoint.handler().handle_bump(ctx).await?;
             return Result::Ok(Option::None);
         };
-        let next = move |ctx: &'x mut MptpContext<'f, C, B>| -> MiddlewareFuture<'x, B> {
-            let bump = ctx.bump_clone();
-            bump_future_::bump_future_(bump, self.run_from_(index + 1usize, endpoint, ctx))
+        // `next` 是本函数栈上的对象：它只借用本环的 `&self` / `endpoint` 与调用者传入的
+        // `ctx`，而 `TrMiddlewareNext::next` 的借用生命周期是方法级泛型，因此不再需要
+        // 把回调装箱进请求级 bump，也不存在 `ctx` 被借到整个调用结束的问题。
+        let mut next_stage = NextStage_::<'_, 'f, C, B> {
+            pipeline_: self,
+            endpoint_: endpoint,
+            index_: index + 1usize,
+            marker_: PhantomData,
         };
-        // `next` 只在本次 `call` 期间被使用。这里用拥有所有权的 bump 克隆分配盒子，
-        // await 完成后立刻按同一个 allocator 重建并 drop，既不借 ctx（否则无法同时
-        // 可变借用它），也不会像 `Box::leak` 那样把 bump 句柄连同页一起泄漏。
-        let next_box: Box<_, B> = Box::new_in(next, ctx.bump_clone());
-        let next_box: Box<NextFn<'x, 'f, C, B>, B> = next_box;
-        let (raw, alloc) = Box::into_raw_with_allocator(next_box);
-        // SAFETY: `raw` 指向刚分配的盒子；下面只在 `call` 的 future 完成前借用它，
-        // 完成后立即用同一个 allocator 重建并 drop，之后不再使用 `next_ref`。
-        let next_ref: &'x mut NextFn<'x, 'f, C, B> = unsafe { &mut *raw };
-        let result = middleware.call(endpoint, ctx, next_ref).await;
-        // SAFETY: `next_ref` 的借用随上面的 await 结束；用同一个 allocator 重建盒子。
-        drop(unsafe { Box::from_raw_in(raw, alloc) });
-        result
+        middleware.call(endpoint, ctx, &mut next_stage).await
     }
 }

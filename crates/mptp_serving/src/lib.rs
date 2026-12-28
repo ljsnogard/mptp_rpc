@@ -26,7 +26,7 @@
 //! trait，收 [`MptpContext`] 并返回普通 future）与对象安全的
 //! [`TrEndpointHandlerBumpExt`]（自动完成请求级 bump 装箱）、
 //! [`TrMiddleware`] + [`Pipeline`]（**洋葱**中间件：`next` 回调，
-//! 可前置 / 后置 / 短路）、
+//! 可前置 / 后置 / 短路；`next` 只借用 `ctx` 一次 `.await`，返回后可继续借用）、
 //! [`ReqHandlerTarget`]（旧 `TrReqHandler` 适配）、`RouteParams`、[`TrRouteMatcher`] 与
 //! 默认实现 [`RadixRouter`]（复用 `matchit_route`，同一路径可挂多个方法不同的端点），以及：
 //!
@@ -98,7 +98,7 @@ pub use extract_::{App, Conn, ExtractionError, TrExtractionRejection, TrFromRequ
 pub use handler_::{HandlerFuture, TrEndpointHandler, TrEndpointHandlerBumpExt};
 pub use header_param_::{HeaderParamError, TrFromHeaderParam};
 pub use metadata_::EndpointMetadata;
-pub use middleware_::{MiddlewareFuture, NextFn, Pipeline, TrMiddleware};
+pub use middleware_::{MiddlewareFuture, Pipeline, TrMiddleware, TrMiddlewareNext};
 /// 访问方法集合：来自 [`mptp_smux`]，本 crate 不重复定义。
 pub use mptp_smux::MethodSet;
 pub use req_handler_target_::ReqHandlerTarget;

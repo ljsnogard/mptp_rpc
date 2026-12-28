@@ -180,13 +180,13 @@ where
         &'x self,
         _endpoint: &'x mptp_serving::Endpoint<C, B>,
         ctx: &'x mut mptp_serving::MptpContext<'f, C, B>,
-        next: &'x mut mptp_serving::NextFn<'x, 'f, C, B>,
+        next: &'x mut dyn mptp_serving::TrMiddlewareNext<'f, C, B>,
     ) -> mptp_serving::MiddlewareFuture<'x, B>
     where
         'f: 'x,
     {
         let bump = ctx.bump_clone();
-        mptp_serving::bump_future_(bump, async move { next(ctx).await })
+        mptp_serving::bump_future_(bump, async move { next.next(&mut *ctx).await })
     }
 }
 

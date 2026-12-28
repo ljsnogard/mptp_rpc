@@ -37,7 +37,7 @@ use mptp_wire::{
 use mptp_smux::ServeError;
 
 use crate::{
-    Endpoint, MiddlewareFuture, MptpContext, NextFn, TrMiddleware,
+    Endpoint, MiddlewareFuture, MptpContext, TrMiddleware, TrMiddlewareNext,
     bump_future_,
     x_deps::{abs_cancel, abs_mptp, mptp_wire, mptp_smux},
 };
@@ -526,7 +526,7 @@ where
         &'x self,
         endpoint: &'x Endpoint<C, B>,
         ctx: &'x mut MptpContext<'f, C, B>,
-        next: &'x mut NextFn<'x, 'f, C, B>,
+        next: &'x mut dyn TrMiddlewareNext<'f, C, B>,
     ) -> MiddlewareFuture<'x, B>
     where
         'f: 'x,
@@ -534,7 +534,7 @@ where
         let bump = ctx.bump_clone();
         bump_future_(bump, async move {
             let Some(require) = endpoint.metadata().get::<RequireAuth>() else {
-                return next(ctx).await;
+                return next.next(&mut *ctx).await;
             };
             let outcome = {
                 let headers = ctx.headers();
@@ -543,7 +543,7 @@ where
             match outcome {
                 AuthOutcome::Allowed(identity) => {
                     ctx.request_state_mut().insert(identity);
-                    next(ctx).await
+                    next.next(&mut *ctx).await
                 }
                 AuthOutcome::Challenge { status, error } => {
                     let alloc = ctx.session().allocator();

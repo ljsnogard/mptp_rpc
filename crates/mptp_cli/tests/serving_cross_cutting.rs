@@ -62,9 +62,9 @@ use mptp_cli::{
 use mptp_client::HeaderRule;
 use mptp_serving::{
     App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
-    AuthMiddleware, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn,
-    RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt,
-    TrFromRequestParts, TrMiddleware, bump_future_,
+    AuthMiddleware, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, RadixRouter,
+    RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt, TrFromRequestParts,
+    TrMiddleware, TrMiddlewareNext, bump_future_,
     x_deps::{
         abs_mptp::{
             auth::AuthChallengeError,
@@ -195,7 +195,7 @@ impl TrMiddleware<SrvCfg> for RequestLogMiddleware_ {
         &'x self,
         _endpoint: &'x Endpoint<SrvCfg>,
         ctx: &'x mut MptpContext<'f, SrvCfg>,
-        next: &'x mut NextFn<'x, 'f, SrvCfg>,
+        next: &'x mut dyn TrMiddlewareNext<'f, SrvCfg>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
@@ -208,7 +208,7 @@ impl TrMiddleware<SrvCfg> for RequestLogMiddleware_ {
             push_event_(&shared, format!("log:pre:{method} {location}"));
             ctx.pending_headers_mut()
                 .set_text_named("x-request-log", "1");
-            let result = next(ctx).await;
+            let result = next.next(&mut *ctx).await;
             let suffix = if result.is_err() { " err" } else { "" };
             push_event_(&shared, format!("log:post:{method} {location}{suffix}"));
             shared.requests_.fetch_add(1usize, Ordering::SeqCst);
@@ -233,7 +233,7 @@ impl TrMiddleware<SrvCfg> for ErrorObserverMiddleware_ {
         &'x self,
         _endpoint: &'x Endpoint<SrvCfg>,
         ctx: &'x mut MptpContext<'f, SrvCfg>,
-        next: &'x mut NextFn<'x, 'f, SrvCfg>,
+        next: &'x mut dyn TrMiddlewareNext<'f, SrvCfg>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
@@ -241,7 +241,7 @@ impl TrMiddleware<SrvCfg> for ErrorObserverMiddleware_ {
         let bump = ctx.bump_clone();
         bump_future_(bump, async move {
             let shared = shared_(ctx);
-            let result = next(ctx).await;
+            let result = next.next(&mut *ctx).await;
             if result.is_err() {
                 shared.boundary_errors_.fetch_add(1usize, Ordering::SeqCst);
                 push_event_(&shared, "boundary:error".to_string());
@@ -265,13 +265,13 @@ impl TrMiddleware<SrvCfg> for ActionTraceMiddleware_ {
         &'x self,
         endpoint: &'x Endpoint<SrvCfg>,
         ctx: &'x mut MptpContext<'f, SrvCfg>,
-        next: &'x mut NextFn<'x, 'f, SrvCfg>,
+        next: &'x mut dyn TrMiddlewareNext<'f, SrvCfg>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
     {
         let Some(label) = endpoint.metadata().get::<ActionLabel_>().copied() else {
-            return next(ctx);
+            return next.next(&mut *ctx);
         };
         let bump = ctx.bump_clone();
         bump_future_(bump, async move {
@@ -280,7 +280,7 @@ impl TrMiddleware<SrvCfg> for ActionTraceMiddleware_ {
             push_event_(&shared, format!("action:{}", label.0));
             ctx.pending_headers_mut()
                 .set_text_named("x-action", label.0);
-            next(ctx).await
+            next.next(&mut *ctx).await
         })
     }
 }

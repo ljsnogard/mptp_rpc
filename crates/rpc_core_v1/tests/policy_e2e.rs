@@ -42,9 +42,10 @@ use mptp_client::{
 };
 use mptp_serving::{
     App, AppServices, AuthCredentialSource, AuthCredentials, AuthDecision, AuthIdentity,
-    AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext, NextFn,
+    AuthMiddleware, Conn, DefaultBump, Endpoint, MethodSet, MiddlewareFuture, MptpContext,
     RadixRouter, RequireAuth, TrAuthVerifier, TrEndpointHandler, TrEndpointHandlerBumpExt,
-    TrFromRequestParts, TrMiddleware, bump_future_, issue_auth_token_cookie_header,
+    TrFromRequestParts, TrMiddleware, TrMiddlewareNext, bump_future_,
+    issue_auth_token_cookie_header,
     x_deps::{
         abs_str,
         bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit},
@@ -516,7 +517,7 @@ impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
         &'x self,
         _endpoint: &'x Endpoint<TestServerCfg>,
         ctx: &'x mut MptpContext<'f, TestServerCfg>,
-        next: &'x mut NextFn<'x, 'f, TestServerCfg>,
+        next: &'x mut dyn TrMiddlewareNext<'f, TestServerCfg>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
@@ -540,7 +541,7 @@ impl TrMiddleware<TestServerCfg> for ProbeMiddleware_ {
                 ctx.pending_headers_mut()
                     .add(StdHeaderKey::Set_Cookie, header);
             }
-            next(ctx).await
+            next.next(&mut *ctx).await
         })
     }
 }

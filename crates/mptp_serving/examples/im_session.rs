@@ -46,7 +46,8 @@ use abs_mptp::spec::{Status, access_method::AccessMethod};
 use bumplist_alloc::{BigPage, BumpListAlloc, PageSize, SegregatedFit};
 use mptp_serving::{
     AppServices, DefaultBump, Endpoint, EndpointMetadata, MethodSet, MiddlewareFuture, MptpContext,
-    NextFn, RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, bump_future_,
+    RadixRouter, TrEndpointHandler, TrEndpointHandlerBumpExt, TrMiddleware, TrMiddlewareNext,
+    bump_future_,
     x_deps::{abs_mptp, mptp_smux},
 };
 use mptp_smux::{
@@ -112,7 +113,7 @@ where
         &'x self,
         endpoint: &'x Endpoint<C>,
         ctx: &'x mut MptpContext<'f, C>,
-        next: &'x mut NextFn<'x, 'f, C>,
+        next: &'x mut dyn TrMiddlewareNext<'f, C>,
     ) -> MiddlewareFuture<'x>
     where
         'f: 'x,
@@ -127,7 +128,7 @@ where
             let status = rejection.status();
             return bump_future_(bump, async move { Ok(Option::Some(status)) });
         }
-        bump_future_(bump, async move { next(ctx).await })
+        bump_future_(bump, async move { next.next(&mut *ctx).await })
     }
 }
 
