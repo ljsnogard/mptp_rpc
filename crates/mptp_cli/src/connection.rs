@@ -12,18 +12,21 @@
 //! Client configuration and ring preparation come from `rpc_core_v1` instead of being
 //! reimplemented here.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use core::net::{Ipv4Addr, Ipv6Addr};
 
-use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use compio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpStream, UnixStream},
 };
+
+use abs_mm::CoreAlloc;
+use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
+use mm_ptr::Shared;
 use mptp_client::{MptpPlugins, PluggableMptpClient};
 use mptp_smux::{
     DefaultBump,
     client::MptpClient,
-    x_deps::{abs_mm::CoreAlloc, mm_ptr::Shared},
+    x_deps::{abs_mm, mm_ptr},
 };
 use smux_core::{
     connection::{DefaultConnCfg, Dock, MuxConnection},

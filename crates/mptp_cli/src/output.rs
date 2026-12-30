@@ -9,14 +9,15 @@
 //! `text` renders a human summary, `json` emits the full structured exchange through
 //! denco/json_denco, and `raw` writes only the raw response body bytes.
 
-use std::fmt::Write as _;
-use std::io::Write as _;
+use std::{fmt::Write as _, io::Write as _};
+
+use clap::ValueEnum;
 
 use abs_denco::{
+    TrEncodeExt as _,
     driver::sync::XtWriteEncode as _,
-    message::{DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, TrEncode, UnknownPolicy},
+    message::{DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, UnknownPolicy},
 };
-use clap::ValueEnum;
 use json_denco::message::{JsonEncoder, JsonFormatConfig};
 
 use crate::{

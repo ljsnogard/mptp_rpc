@@ -31,6 +31,29 @@ MPTP 的**传输无关线上格式**：前缀、头表、限长体与分块体�
 `rmp-serde` 只作为 dev-dependency 用于字节互操作 / 黄金测试，不进入运行时依赖；这与
 denco 项目自身的 `mp_denco/tests/interop_.rs` 做法一致。
 
+## 语义头键 / 头值与 denco 适配器
+
+`U16OrStr::U16` 直接保存 `abs_mptp::spec::StdHeaderKey`，`HeaderVal::Num` 直接保存
+`StdHeaderVal`；线上仍是裸 `u16`。`abs_mptp` 保持不依赖 denco：
+
+- 合法值域的唯一权威声明在 `abs_mptp`：`StdHeaderKey::try_from` / `StdHeaderVal::try_from`
+  里的 `match` 列出全部标准常量与仓库中出现过的具体值，其余 `u16` 一律非法；新增合法值
+  只改该 `match`。编码方向保留 `into_inner` / `From<Self> for u16`（`TryInto<u16>`）。
+- `U16OrStr`（数字 | 字符串）与 `HeaderVal`（数字 | 对象）都是**无 tag 联合**；v0.3
+  的自动 untagged 只接受静态叶子 payload，带适配器的语义 payload 会被拒绝 / 退回
+  tagged，因此这两个联合继续手写 `NeedValueOneOf` / 对象分派，转换只调用上述
+  `TryFrom` / `Into`。
+- 需要派生 codec 的字段直接写 `StdHeaderKey` / `StdHeaderVal`，用
+  `#[denco(as = TryFromInto<u16>)]`（或 `FromInto<u16>`）让 denco 调用 `abs_mptp`
+  的转换实现；`mptp_wire` 不再有本地包装类型。字面 `#[denco(as = u16)]` 不是转换
+  简写：`as` 需要一个实现 `TrEncode<Target>` / `TrDecode<Target>` 的适配器。
+- 头表读侧：数字键由 `HeaderKeyDecoder` 调 `StdHeaderKey::try_from`，数字值由
+  `TryFromInto<u16>` 适配器调 `StdHeaderVal::try_from`；非法编码报
+  `MessagingError::Decode`（`ValidationFailed`）。写侧外部 `TrHeaders` 的未登记数字编码
+  报 `MessagingError::InvalidHeaderCode`。
+- `Body_Size` 的长度也走同一白名单；运行期长度未登记时（或超过 `u16::MAX`），请求
+  builder 与服务端定长回复都退回分块声明，避免任意长度被截断或整条回复失败。
+
 ## 不负责
 
 - 子流 open / accept / reset；

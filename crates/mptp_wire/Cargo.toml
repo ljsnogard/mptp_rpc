@@ -13,16 +13,16 @@ readme = "README.md"
 #=== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
 # 序列化相关依赖 denco 家族
 #=== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0", features = [
     "type-id",
     # 前缀的每个值都走 denco 的 sans-io 状态机；`driver-buffex` 提供
     # 「一条完整消息」的异步驱动，本 crate 只在头表的动态分派处预喂首字节。
     "driver-buffex",
 ] }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+denco_derive = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0", features = [
     "type-id",
 ] }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0" }
 
 #=== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ==== ====
 # MPTP 协议基础，可以 x_deps 导出 abs_buff, abs_cancel, abs_smux 等，勿额外依赖

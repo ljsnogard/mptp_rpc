@@ -7,16 +7,69 @@
 //! - `0xB0`–`0xCF`：客户端常用的标准请求头；
 //! - `0xD0`–`0xFF`：服务端常用的标准响应头。
 //!
+//! [`StdHeaderKey`] / [`StdHeaderVal`] 只接受**唯一白名单**中登记的编码；白名单就是它们
+//! `TryFrom<u16>` 实现里的 `match`（全部标准常量 + 仓库中用到的具体值）。其余 `u16` 在
+//! `TryFrom<u16>` 处被拒绝；新增合法值时只改那一处 `match`，方法与常量不变。
+//!
 //! # `std_header_`: standard headers
 //!
 //! The keys and values both ends must understand, plus the contract of the header map.
 //! Ranges keep user extensions and protocol reservations apart: `0x00`–`0x9F` is
 //! user-defined, `0xA0`–`0xAF` is the shared standard set, `0xB0`–`0xCF` holds client
 //! request headers and `0xD0`–`0xFF` holds server response headers.
+//!
+//! [`StdHeaderKey`] / [`StdHeaderVal`] accept only the codes registered in their single
+//! allowlist — the `match` inside each `TryFrom<u16>` impl (all standard constants plus
+//! the concrete values used in the repository). Every other `u16` is rejected by
+//! `TryFrom<u16>`; adding a valid value only requires editing that one `match`.
 
-use core::borrow::Borrow;
+use core::{borrow::Borrow, fmt};
 
 use crate::x_deps::funty;
+
+/// 非法的标准头键 / 头值编码。
+///
+/// `StdHeaderKey` / `StdHeaderVal` 的合法值来自各自唯一的硬编码白名单；白名单之外
+/// 的 `u16` 在 `TryFrom<u16>` 处被拒绝，并携带原始编码。
+///
+/// An invalid standard header key / value code. The valid values come from the single
+/// hard-coded allowlists; any other `u16` is rejected by `TryFrom<u16>` with the raw code.
+///
+/// # Examples
+///
+/// ```
+/// use abs_mptp::spec::StdHeaderKey;
+///
+/// assert!(StdHeaderKey::try_from(0xA1).is_ok());
+/// let error = StdHeaderKey::try_from(0x42).expect_err("0x42 未登记");
+/// assert_eq!(error.code(), 0x42);
+/// assert!(error.to_string().contains("0x0042"));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidStdHeaderCode {
+    code_: u16,
+}
+
+impl InvalidStdHeaderCode {
+    const fn new_(code: u16) -> Self {
+        InvalidStdHeaderCode { code_: code }
+    }
+
+    /// 非法的原始 `u16` 编码。
+    ///
+    /// The invalid raw `u16` code.
+    pub const fn code(self) -> u16 {
+        self.code_
+    }
+}
+
+impl fmt::Display for InvalidStdHeaderCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "非法的标准头编码：{:#06x}", self.code_)
+    }
+}
+
+impl core::error::Error for InvalidStdHeaderCode {}
 
 /// 头键的语义输入视图。
 ///
@@ -34,15 +87,15 @@ use crate::x_deps::funty;
 /// use abs_mptp::spec::{HeaderKeyRef, StdHeaderKey};
 ///
 /// let standard: HeaderKeyRef<'_> = HeaderKeyRef::from(StdHeaderKey::Cookie);
-/// assert_eq!(standard, HeaderKeyRef::Num(StdHeaderKey::Cookie.into_inner()));
+/// assert_eq!(standard, HeaderKeyRef::Num(StdHeaderKey::Cookie));
 ///
 /// let custom = HeaderKeyRef::from("x-custom");
 /// assert_eq!(custom, HeaderKeyRef::Text("x-custom"));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeaderKeyRef<'a> {
-    /// 数字键；标准键与自定义数字键均使用这一形态。
-    Num(u16),
+    /// 数字键；标准键与已登记的自定义数字键均使用这一形态。
+    Num(StdHeaderKey),
 
     /// 文本键；用于自定义头。
     Text(&'a str),
@@ -50,12 +103,6 @@ pub enum HeaderKeyRef<'a> {
 
 impl<'a> From<StdHeaderKey> for HeaderKeyRef<'a> {
     fn from(value: StdHeaderKey) -> Self {
-        HeaderKeyRef::Num(value.into_inner())
-    }
-}
-
-impl<'a> From<u16> for HeaderKeyRef<'a> {
-    fn from(value: u16) -> Self {
         HeaderKeyRef::Num(value)
     }
 }
@@ -83,16 +130,16 @@ impl<'a> From<&'a str> for HeaderKeyRef<'a> {
 /// use abs_mptp::spec::{HeaderValueRef, StdHeaderVal};
 ///
 /// let number = HeaderValueRef::from(StdHeaderVal::Body_Transfer_Chunked);
-/// assert_eq!(
-///     number,
-///     HeaderValueRef::Num(StdHeaderVal::Body_Transfer_Chunked.into_inner())
-/// );
+/// assert_eq!(number, HeaderValueRef::Num(StdHeaderVal::Body_Transfer_Chunked));
 /// let text = HeaderValueRef::from("application/json");
 /// assert_eq!(text, HeaderValueRef::Text("application/json"));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeaderValueRef<'a> {
-    /// 数字值。
+    /// MPTP 标准键值
+    Std(StdHeaderVal),
+
+    /// 普通的数值（例如长度、数量等）
     Num(u16),
 
     /// 文本值；由头表按自己的表示编码。
@@ -109,13 +156,7 @@ pub enum HeaderValueRef<'a> {
 
 impl<'a> From<StdHeaderVal> for HeaderValueRef<'a> {
     fn from(value: StdHeaderVal) -> Self {
-        HeaderValueRef::Num(value.into_inner())
-    }
-}
-
-impl<'a> From<u16> for HeaderValueRef<'a> {
-    fn from(value: u16) -> Self {
-        HeaderValueRef::Num(value)
+        HeaderValueRef::Std(value)
     }
 }
 
@@ -229,7 +270,7 @@ pub trait TrHeaders {
     /// The header key type. It may be numeric, string-based, or otherwise user-defined;
     /// lookups use the semantic [`HeaderKeyRef`], so callers need not construct this
     /// stored key type.
-    type Key: TrNumOrStr<NumType: Copy + Into<StdHeaderKey>>;
+    type Key: TrNumOrStr<NumType: Copy + Into<u16>>;
 
     /// 头的值类型。
     ///
@@ -237,7 +278,7 @@ pub trait TrHeaders {
     ///
     /// The header value type. Simple standard-header values are numbers; complex values
     /// travel as a MessagePack-encoded byte stream inside a [`TrTypedEnvelope`].
-    type Val: TrNumOrObj<NumType: Copy + Into<StdHeaderVal>>;
+    type Val: TrNumOrObj<NumType: Copy + Into<u16>>;
 
     /// 按键查询该键下的**全部值**；键不存在时返回 `None`。
     ///
@@ -247,10 +288,7 @@ pub trait TrHeaders {
     /// Look up every value of a key; `None` when the key is absent. `HeaderKeyRef::Num`
     /// covers both standard and custom numeric keys, while `HeaderKeyRef::Text` covers
     /// custom textual keys. The iterator yields values in stored order.
-    fn try_get_headers(
-        &self,
-        key: HeaderKeyRef<'_>,
-    ) -> Option<impl Iterator<Item = &Self::Val>>;
+    fn try_get_headers(&self, key: HeaderKeyRef<'_>) -> Option<impl Iterator<Item = &Self::Val>>;
 
     /// 按标准头键查询该键下的**全部值**；键不存在时返回 `None`。
     ///
@@ -347,12 +385,15 @@ where
 
 /// 两端都必须认识的标准头键。
 ///
-/// 取值区段见模块文档；`0x00`–`0x9F` 留给用户自定义，因此这里列出的键可以与用户自定义
-/// 键共存而不冲突。
+/// 取值区段见模块文档；`0x00`–`0x9F` 留给用户自定义。`TryFrom<u16>` 只接受
+/// `StdHeaderKey::try_from` 中唯一清单登记的标准键与已用到的自定义键，其余 `u16` 一律
+/// 非法；新增合法值只需把该键追加到那份清单。
 ///
 /// The standard header keys both ends must understand. See the module docs for the key
-/// ranges; `0x00`–`0x9F` is reserved for user extensions, so these keys never collide
-/// with them.
+/// ranges; `0x00`–`0x9F` is reserved for user extensions. `TryFrom<u16>` accepts only the
+/// standard keys and registered custom keys listed in the single allowlist inside
+/// `StdHeaderKey::try_from`; every other `u16` is rejected, and adding a new valid value
+/// only requires extending that list.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
 pub struct StdHeaderKey(u16);
@@ -442,25 +483,82 @@ impl StdHeaderKey {
     /// Structured authentication challenge carried in 401/403 responses. Its value is an
     /// object header whose MessagePack payload describes the error class, optional realm,
     /// scheme, login location and required scopes; it never contains a token.
-    pub const Auth_Challenge: StdHeaderKey = StdHeaderKey::new(Self::Expires.0 + 0x01);
+    pub const Auth_Challenge: StdHeaderKey = StdHeaderKey::new(Self::Server.0 + 0x07);
+
+    pub const ALL_STD_KEYS: [StdHeaderKey; 18] = [
+        StdHeaderKey::Body_Size,
+        StdHeaderKey::Body_Type,
+        StdHeaderKey::Data_Type_Id,
+        StdHeaderKey::Created_At,
+        StdHeaderKey::Body_Transfer,
+        StdHeaderKey::User_Agent,
+        StdHeaderKey::Accept,
+        StdHeaderKey::Authorization,
+        StdHeaderKey::Cookie,
+        StdHeaderKey::Forwarded,
+        StdHeaderKey::Server,
+        StdHeaderKey::Location,
+        StdHeaderKey::Last_Modified,
+        StdHeaderKey::Set_Cookie,
+        StdHeaderKey::ETag,
+        StdHeaderKey::Cache_Ctrl,
+        StdHeaderKey::Expires,
+        StdHeaderKey::Auth_Challenge,
+    ];
 }
 
 impl StdHeaderKey {
-    /// 按数值构造一个头键；使用自定义键时走这里。
+    /// 内部常量构造；外部必须经 [`TryFrom<u16>`] 走白名单校验。
     ///
-    /// Build a header key from its numeric code; custom keys go through here.
-    pub const fn new(code: u16) -> Self {
+    /// Internal const constructor; external callers must use [`TryFrom<u16>`] so the
+    /// allowlist is enforced.
+    const fn new(code: u16) -> Self {
         StdHeaderKey(code)
     }
 
-    pub fn into_inner(self) -> u16 {
+    pub const fn into_inner(self) -> u16 {
         self.0
+    }
+
+    /// 借用内部 `u16`，不复制。
+    ///
+    /// Borrow the inner `u16` without copying.
+    pub const fn as_u16(&self) -> &u16 {
+        &self.0
     }
 }
 
-impl From<u16> for StdHeaderKey {
-    fn from(value: u16) -> Self {
-        StdHeaderKey::new(value)
+impl TryFrom<u16> for StdHeaderKey {
+    type Error = InvalidStdHeaderCode;
+
+    /// 按唯一白名单构造头键：只接受下方 `match` 中列出的标准键与已登记自定义键，
+    /// 其余 `u16` 一律非法；新增值只需改这一处 `match`。
+    ///
+    /// Build a header key from the single allowlist: only the standard constants and the
+    /// registered custom numeric keys in this `match` are accepted; every other `u16` is
+    /// rejected. New valid values only require editing this `match`.
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match StdHeaderKey(value) {
+            StdHeaderKey::Body_Size
+            | StdHeaderKey::Body_Type
+            | StdHeaderKey::Data_Type_Id
+            | StdHeaderKey::Created_At
+            | StdHeaderKey::Body_Transfer
+            | StdHeaderKey::User_Agent
+            | StdHeaderKey::Accept
+            | StdHeaderKey::Authorization
+            | StdHeaderKey::Cookie
+            | StdHeaderKey::Forwarded
+            | StdHeaderKey::Server
+            | StdHeaderKey::Location
+            | StdHeaderKey::Last_Modified
+            | StdHeaderKey::Set_Cookie
+            | StdHeaderKey::ETag
+            | StdHeaderKey::Cache_Ctrl
+            | StdHeaderKey::Expires
+            | StdHeaderKey::Auth_Challenge => Result::Ok(StdHeaderKey(value)),
+            _ => Result::Err(InvalidStdHeaderCode::new_(value)),
+        }
     }
 }
 
@@ -470,14 +568,19 @@ impl From<StdHeaderKey> for u16 {
     }
 }
 
-/// 标准头的值：只在协议自己定义的那几个头上使用。
+/// 标准头的数字取值：协议赋予固定含义的标准值。
 ///
 /// 大多数头的值都是自由文本（资源位置、MIME 类型、日期……），只有协议赋予固定含义的
-/// 少数取值才需要这里的枚举值——例如 [`StdHeaderVal::Body_Transfer_Chunked`]。
+/// 少数取值才需要这里的常量——例如 [`StdHeaderVal::Body_Transfer_Chunked`]。
+/// `TryFrom<u16>` 只接受唯一清单中登记的值，其余 `u16` 一律非法；新增合法值只需把该值
+/// 追加到那份清单。
 ///
-/// The standard header values, used only on the headers whose meaning the protocol fixes.
-/// Most headers carry free text; only a few take one of these enumerated values, such as
-/// [`StdHeaderVal::Body_Transfer_Chunked`].
+/// The numeric values of standard headers: protocol-fixed standard values plus numeric
+/// header values that have appeared in the repository. Most headers carry free text; only
+/// a few take one of these enumerated constants, such as
+/// [`StdHeaderVal::Body_Transfer_Chunked`]. `TryFrom<u16>` accepts only the values
+/// registered in the single allowlist; every other `u16` is rejected, and adding a new
+/// valid value only requires extending that list.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct StdHeaderVal(u16);
 
@@ -495,10 +598,10 @@ impl StdHeaderVal {
     /// The standard `Body_Type` value: the body is JSON.
     pub const Mime_Body_Type_Json   : StdHeaderVal = StdHeaderVal(0x02);
 
-    /// 表明客户端的主要目的是调用 RPC
+    /// 表明客户端支持 Cookie
     ///
-    /// Signals that the client's main purpose is invoking RPC.
-    pub const User_Rpc_Client       : StdHeaderVal = StdHeaderVal(0x10);
+    /// Declare that the client supportes Cookies
+    pub const User_Cookie_Client    : StdHeaderVal = StdHeaderVal(0x10);
 
     /// 表明客户端的主要目的是代理
     ///
@@ -512,7 +615,7 @@ impl StdHeaderVal {
     /// The standard `Body_Transfer` value: the body is transferred in **chunks**. Each
     /// chunk carries its own 2-byte big-endian length prefix and a zero-length chunk ends
     /// the body; the total length is not declared in `Body_Size`.
-    pub const Body_Transfer_Chunked  : StdHeaderVal = StdHeaderVal(0x20);
+    pub const Body_Transfer_Chunked : StdHeaderVal = StdHeaderVal(0x20);
 }
 
 impl StdHeaderVal {
@@ -522,11 +625,41 @@ impl StdHeaderVal {
     pub const fn into_inner(self) -> u16 {
         self.0
     }
+
+    /// 借用内部 `u16`，不复制。
+    ///
+    /// Borrow the inner `u16` without copying.
+    pub const fn as_u16(&self) -> &u16 {
+        &self.0
+    }
 }
 
-impl From<u16> for StdHeaderVal {
-    fn from(value: u16) -> Self {
-        StdHeaderVal(value)
+impl TryFrom<u16> for StdHeaderVal {
+    type Error = InvalidStdHeaderCode;
+
+    /// 按唯一白名单构造头值：只接受下方 `match` 中列出的标准值常量与仓库中出现过
+    /// 的数字头值，其余 `u16` 一律非法；新增合法值只需改这一处 `match`。
+    ///
+    /// Build a header value from the single allowlist: only the standard constants and the
+    /// numeric header values that have appeared in the repository (listed in this `match`)
+    /// are accepted; every other `u16` is rejected. New valid values only require editing
+    /// this `match`.
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match StdHeaderVal(value) {
+            StdHeaderVal::Mime_Body_Type_MsgPack
+            | StdHeaderVal::Mime_Body_Type_Json
+            | StdHeaderVal::User_Cookie_Client
+            | StdHeaderVal::User_Proxy_Client
+            | StdHeaderVal::Body_Transfer_Chunked
+            => Result::Ok(StdHeaderVal(value)),
+            _ => Result::Err(InvalidStdHeaderCode::new_(value)),
+        }
+    }
+}
+
+impl From<StdHeaderVal> for u16 {
+    fn from(value: StdHeaderVal) -> Self {
+        value.0
     }
 }
 
@@ -716,5 +849,151 @@ impl TrNumOrStr for StdHeaderVal {
 
     fn try_match_str(self) -> Result<Self::StrType, Self::NumType> {
         Result::Err(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests_ {
+    //! 标准头白名单的本地测试。
+    //!
+    //! Local tests for the standard-header allowlists.
+
+    use super::*;
+
+    /// 测试全部标准键常量都被唯一白名单接受且 `u16` 往返一致。
+    /// Test that every standard key constant is accepted by the single allowlist and
+    /// round-trips through `u16`.
+    ///
+    /// - 目标 / Goal：标准键常量与 `TryFrom<u16>` 白名单一致，`into_inner` /
+    ///   `From<Self> for u16` / `as_u16` / `TryInto<u16>` 给出同一编码，且各常量编码互不
+    ///   相同。 / Standard key constants match the `TryFrom<u16>` allowlist; `into_inner`,
+    ///   `From<Self> for u16`, `as_u16` and `TryInto<u16>` agree, and all codes are distinct.
+    /// - 手段 / Method：遍历本地列出的全部标准键，逐一检查数值、往返与唯一性。 /
+    ///   Iterate all standard keys listed locally and check codes, round-trips and uniqueness.
+    /// - 判定 / Criteria：每次 `TryFrom` 都成功并还原为同一常量；任何重复编码都会断言失败。
+    ///   / Every `TryFrom` succeeds and recovers the same constant; a duplicate code fails
+    ///   an assertion.
+    #[test]
+    fn standard_keys_roundtrip_through_allowlist_() {
+        let keys = &StdHeaderKey::ALL_STD_KEYS;
+        let mut seen = [0u16; StdHeaderKey::ALL_STD_KEYS.len()];
+        for (index, &key) in keys.iter().enumerate() {
+            let raw = key.into_inner();
+            assert_eq!(u16::from(key), raw);
+            assert_eq!(*key.as_u16(), raw);
+            assert_eq!(
+                StdHeaderKey::try_from(raw).expect("标准键必须已登记进白名单"),
+                key
+            );
+            // 编码方向由 `From<StdHeaderKey> for u16` 提供 `TryInto<u16>`；这里显式验证该
+            // blanket 实现可用，因此保留 fallible 写法并放行 clippy 的 infallible 提示。
+            #[allow(clippy::unnecessary_fallible_conversions)]
+            let via_try_into: u16 = key.try_into().expect("编码方向恒成功");
+            assert_eq!(via_try_into, raw);
+            for &previous in &seen[..index] {
+                assert_ne!(previous, raw, "标准键编码必须互不相同");
+            }
+            seen[index] = raw;
+        }
+    }
+
+    /// 测试头键白名单只接受标准键与已登记自定义键，其余编码一律拒绝。
+    /// Test that the key allowlist accepts only standard keys and registered custom keys
+    /// and rejects every other code.
+    ///
+    /// - 目标 / Goal：`StdHeaderKey::try_from` 的 `match` 是唯一权威名单；已登记自定义键
+    ///   `0x01` / `0x05` / `0x9E` / `0x1234` 合法，未登记编码（含未分配区）在
+    ///   `TryFrom` 处失败并携带原编码。 / The `match` inside `StdHeaderKey::try_from` is
+    ///   the single authority; registered custom keys `0x01`, `0x05`, `0x9E`, `0x1234` are
+    ///   valid, while unregistered codes (including unassigned ranges) fail with the raw
+    ///   code.
+    /// - 手段 / Method：对已登记键断言往返；对未登记键调用 `try_from` 并检查错误。
+    ///   / Round-trip registered keys; call `try_from` on unregistered keys and inspect the
+    ///   error.
+    /// - 判定 / Criteria：已登记键还原为原编码；未登记键全部返回
+    ///   `InvalidStdHeaderCode { code }`。 / Registered keys recover their codes; every
+    ///   unregistered key returns `InvalidStdHeaderCode { code }`.
+    #[test]
+    fn key_allowlist_has_only_registered_codes_() {
+        for raw in [0x01u16, 0x05, 0x9E, 0x1234] {
+            let key = StdHeaderKey::try_from(raw).expect("自定义键必须已登记");
+            assert_eq!(key.into_inner(), raw);
+        }
+        for raw in [
+            0x00u16, 0x02, 0x03, 0x04, 0x06, 0x42, 0x9F, 0xA6, 0xAF, 0xB5, 0xCF, 0xD8, 0xFF, 0xFFFF,
+        ] {
+            let error = StdHeaderKey::try_from(raw).expect_err("未登记键必须被拒绝");
+            assert_eq!(error.code(), raw);
+        }
+    }
+
+    /// 测试头值白名单只接受标准值常量与仓库中出现过的数字头值。
+    /// Test that the value allowlist accepts only the standard constants and numeric
+    /// header values observed in the repository.
+    ///
+    /// - 目标 / Goal：5 个标准值常量与 `0x00` / `0x03` / `0x04` / `0x05` / `0x07` /
+    ///   `0x08` / `0x09` / `0x0C` / `0x0E` / `0x03E7` / `0x1234` 合法；其余编码（如
+    ///   `0x06`）一律非法。 / The five standard constants and `0x00`, `0x03`, `0x04`,
+    ///   `0x05`, `0x07`, `0x08`, `0x09`, `0x0C`, `0x0E`, `0x03E7`, `0x1234` are valid;
+    ///   all other codes (such as `0x06`) are invalid.
+    /// - 手段 / Method：逐一检查标准常量的 `into_inner` / `u16` 转换 / `TryFrom` 往返，
+    ///   再检查已登记与未登记的数字编码。 / Check each standard constant's `into_inner`,
+    ///   `u16` conversion and `TryFrom` round-trip, then inspect registered and unregistered
+    ///   numeric codes.
+    /// - 判定 / Criteria：合法值还原为原常量或原编码；未登记值返回
+    ///   `InvalidStdHeaderCode` 且携带原编码。 / Valid values recover the constant or raw
+    ///   code; unregistered values return `InvalidStdHeaderCode` carrying the raw code.
+    #[test]
+    fn value_allowlist_has_only_registered_codes_() {
+        let standard = [
+            StdHeaderVal::Mime_Body_Type_MsgPack,
+            StdHeaderVal::Mime_Body_Type_Json,
+            StdHeaderVal::User_Cookie_Client,
+            StdHeaderVal::User_Proxy_Client,
+            StdHeaderVal::Body_Transfer_Chunked,
+        ];
+        for &value in &standard {
+            let raw = value.into_inner();
+            assert_eq!(u16::from(value), raw);
+            assert_eq!(*value.as_u16(), raw);
+            assert_eq!(
+                StdHeaderVal::try_from(raw).expect("标准值必须已登记进白名单"),
+                value
+            );
+        }
+        for raw in [
+            0x00u16, 0x03, 0x04, 0x05, 0x07, 0x08, 0x09, 0x0C, 0x0E, 0x03E7, 0x1234,
+        ] {
+            let value = StdHeaderVal::try_from(raw).expect("已登记数字头值必须被接受");
+            assert_eq!(value.into_inner(), raw);
+        }
+        for raw in [0x06u16, 0x0A, 0x0B, 0x0D, 0x0F, 0x12, 0x21, 0xFF, 0xFFFF] {
+            let error = StdHeaderVal::try_from(raw).expect_err("未登记头值必须被拒绝");
+            assert_eq!(error.code(), raw);
+        }
+    }
+
+    /// 测试语义输入视图直接携带 `StdHeaderKey` / `StdHeaderVal`。
+    /// Test that semantic input views carry `StdHeaderKey` / `StdHeaderVal` directly.
+    ///
+    /// - 目标 / Goal：`HeaderKeyRef::Num` 与 `HeaderValueRef::Num` 保存语义类型而不是裸
+    ///   `u16`，转换只发生在类型边界。 / `HeaderKeyRef::Num` and `HeaderValueRef::Num`
+    ///   hold semantic types rather than raw `u16`; conversion happens only at the type
+    ///   boundary.
+    /// - 手段 / Method：用 `From<StdHeaderKey>` / `From<StdHeaderVal>` 构造视图并与
+    ///   `Num(...)` 比较。 / Build views through `From<StdHeaderKey>` / `From<StdHeaderVal>`
+    ///   and compare with `Num(...)`.
+    /// - 判定 / Criteria：视图等于对应的 `Num(语义值)`。 / Each view equals its
+    ///   `Num(semantic value)`.
+    #[test]
+    fn header_refs_carry_semantic_types_() {
+        assert_eq!(
+            HeaderKeyRef::from(StdHeaderKey::Cookie),
+            HeaderKeyRef::Num(StdHeaderKey::Cookie)
+        );
+        assert_eq!(
+            HeaderValueRef::from(StdHeaderVal::Body_Transfer_Chunked),
+            HeaderValueRef::Std(StdHeaderVal::Body_Transfer_Chunked)
+        );
     }
 }

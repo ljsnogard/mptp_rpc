@@ -21,7 +21,7 @@ use alloc::{
 };
 use core::{alloc::AllocatorClone, fmt, str::FromStr};
 
-use abs_mptp::spec::{Status, StdHeaderKey, access_method::AccessMethod};
+use abs_mptp::spec::{Status, StdHeaderKey, StdHeaderVal, access_method::AccessMethod};
 use mptp_wire::Headers;
 
 use crate::x_deps::{abs_mptp, mptp_wire};
@@ -419,10 +419,14 @@ pub fn read_body_codec<A: AllocatorClone>(
     Result::Ok(Option::Some(codec))
 }
 
-/// 写 `Body_Type`：有标准数字用数字，否则写 MIME。
+/// 写 `Body_Type`：有已登记的标准数字用数字，否则写 MIME。
 pub fn write_body_codec<A: AllocatorClone>(headers: &mut Headers<A>, codec: BodyCodec) {
     match codec.standard_code() {
-        Option::Some(code) => headers.set_num(StdHeaderKey::Body_Type, code),
+        Option::Some(code) => match StdHeaderVal::try_from(code) {
+            Result::Ok(value) => headers.set_num(StdHeaderKey::Body_Type, value),
+            // 未登记的标准码不能写成数字头值，退回 MIME 文本，避免写侧白名单失败。
+            Result::Err(_) => headers.set_text(StdHeaderKey::Body_Type, codec.mime()),
+        },
         Option::None => headers.set_text(StdHeaderKey::Body_Type, codec.mime()),
     }
 }

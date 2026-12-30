@@ -24,7 +24,7 @@ use abs_mptp::{
     spec::{TrNumOrObj, TrNumOrStr},
 };
 use abs_str::str_alloc::String;
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 
 use super::request_target_::{domain_matches, path_matches};
 use crate::ObjEnvelope;

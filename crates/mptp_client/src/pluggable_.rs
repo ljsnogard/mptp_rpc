@@ -42,7 +42,7 @@ use mptp_smux::{
         config::{ChannelRx, TrConfig},
     },
 };
-use mptp_wire::{Headers, RequestPrefix, ResponsePrefix, cookies::CookieRequestTarget};
+use mptp_wire::{HeaderVal, Headers, RequestPrefix, ResponsePrefix, cookies::CookieRequestTarget};
 
 use crate::{
     capture_::CaptureReader_,
@@ -573,6 +573,16 @@ where
 }
 
 /// 把任意标准头表复制到 `B` 的新头表。
+///
+/// 源表的数字键 / 数字值经 `StdHeaderKey::try_from` / `StdHeaderVal::try_from` 转成语义
+/// 类型；未登记编码无法表示成 `HeaderKeyRef` / `HeaderValueRef`，会被跳过——它们本来也
+/// 不能合法上线。文本键、文本值与对象值原样复制。
+///
+/// Copy an arbitrary standard header map onto a new `B` header map. Numeric keys / values
+/// go through `StdHeaderKey::try_from` / `StdHeaderVal::try_from`; unregistered codes
+/// cannot be represented as `HeaderKeyRef` / `HeaderValueRef` and are skipped — they could
+/// not legally go on the wire anyway. Textual keys, textual values and object values are
+/// copied as-is.
 fn copy_headers_<B, H>(source: &H, alloc: B) -> Headers<B>
 where
     B: AllocatorClone,
@@ -580,35 +590,52 @@ where
 {
     let mut headers = Headers::new_in(alloc);
     for (key, value) in source.iter() {
-        headers.add_header(header_key_ref_(key), header_value_ref_(value));
+        let (Option::Some(key_ref), Option::Some(value_ref)) =
+            (header_key_ref_(key), header_value_ref_(value))
+        else {
+            continue;
+        };
+        headers.add_header(key_ref, value_ref);
     }
     headers
 }
 
-/// 把存储键转换为语义输入视图。
-fn header_key_ref_<'a, K>(key: &'a K) -> HeaderKeyRef<'a>
+/// 把存储键转换为语义输入视图；未登记的数字键返回 `None`。
+///
+/// Convert a stored key into the semantic input view; an unregistered numeric key yields
+/// `None`.
+fn header_key_ref_<'a, K>(key: &'a K) -> Option<HeaderKeyRef<'a>>
 where
     K: TrNumOrStr + ?Sized,
-    K::NumType: Copy + Into<StdHeaderKey>,
+    K::NumType: Copy + Into<u16>,
 {
     match key.try_as_num() {
-        Result::Ok(num) => HeaderKeyRef::Num((*num).into().into_inner()),
-        Result::Err(text) => HeaderKeyRef::Text(text),
+        Result::Ok(num) => {
+            let raw: u16 = (*num).into();
+            StdHeaderKey::try_from(raw).ok().map(HeaderKeyRef::Num)
+        }
+        Result::Err(text) => Option::Some(HeaderKeyRef::Text(text)),
     }
 }
 
-/// 把存储值转换为语义输入视图。
-fn header_value_ref_<'a, V>(value: &'a V) -> HeaderValueRef<'a>
+/// 把存储值转换为语义输入视图；未登记的数字值返回 `None`。
+///
+/// Convert a stored value into the semantic input view; an unregistered numeric value
+/// yields `None`.
+fn header_value_ref_<'a, V>(value: &'a V) -> Option<HeaderValueRef<'a>>
 where
     V: TrNumOrObj + ?Sized,
-    V::NumType: Copy + Into<StdHeaderVal>,
+    V::NumType: Copy + Into<u16>,
 {
     match value.try_as_num() {
-        Result::Ok(num) => HeaderValueRef::Num((*num).into().into_inner()),
-        Result::Err(obj) => HeaderValueRef::Obj {
+        Result::Ok(num) => {
+            let raw: u16 = (*num).into();
+            StdHeaderVal::try_from(raw).ok().map(HeaderValueRef::Std)
+        }
+        Result::Err(obj) => Option::Some(HeaderValueRef::Obj {
             type_id: TrTypedEnvelope::type_id(obj),
             data: TrTypedEnvelope::data(obj),
-        },
+        }),
     }
 }
 
@@ -623,7 +650,15 @@ where
         && let Option::Some(values) = template.try_get_std_headers(key)
     {
         for value in values {
-            working.add_header(key_ref, header_value_ref_(value));
+            let value_ref = match value {
+                HeaderVal::Std(val) => HeaderValueRef::Std(*val),
+                HeaderVal::Num(num) => HeaderValueRef::Num(*num),
+                HeaderVal::Obj(obj) => HeaderValueRef::Obj {
+                    type_id: obj.type_id(),
+                    data: obj.data(),
+                },
+            };
+            working.add_header(key_ref, value_ref);
         }
     }
 }
@@ -1254,6 +1289,12 @@ mod tests_ {
         x_deps::{abs_mm, mm_ptr},
     };
 
+    /// 测试用：从已登记的裸 `u16` 构造 `StdHeaderVal`（未登记则 panic）。
+    /// Test helper: build `StdHeaderVal` from a registered raw `u16` (panics otherwise).
+    fn std_val_(num: u16) -> StdHeaderVal {
+        StdHeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
+
     type Events_ = Rc<RefCell<Vec<&'static str>>>;
 
     fn events_() -> Events_ {
@@ -1322,7 +1363,7 @@ mod tests_ {
             if self.write_body_size_ {
                 headers.add_header(
                     HeaderKeyRef::from(StdHeaderKey::Body_Size),
-                    HeaderValueRef::Num(999u16),
+                    HeaderValueRef::Std(std_val_(999u16)),
                 );
             }
             if self.write_auth_ {
@@ -1617,7 +1658,7 @@ mod tests_ {
             );
             headers.add_header(
                 HeaderKeyRef::from(StdHeaderKey::Body_Size),
-                HeaderValueRef::Num(12u16),
+                HeaderValueRef::Std(std_val_(12u16)),
             );
             headers.add_header(
                 HeaderKeyRef::from(StdHeaderKey::Accept),
@@ -2247,14 +2288,14 @@ mod tests_ {
 
         let mut zero = RequestPrefix::new_in(AccessMethod::View, "/zero", alloc::alloc::Global);
         zero.headers_mut(alloc::alloc::Global)
-            .set_num(StdHeaderKey::Body_Size, 0u16);
+            .set_num(StdHeaderKey::Body_Size, std_val_(0u16));
         assert!(!body_declared_(&template_(zero)));
 
         let mut chunked =
             RequestPrefix::new_in(AccessMethod::View, "/chunked", alloc::alloc::Global);
         chunked.headers_mut(alloc::alloc::Global).set_num(
             StdHeaderKey::Body_Transfer,
-            StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+            StdHeaderVal::Body_Transfer_Chunked,
         );
         assert!(body_declared_(&template_(chunked)));
     }

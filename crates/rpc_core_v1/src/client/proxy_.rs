@@ -210,11 +210,11 @@ where
     let mut headers = Headers::new_in(alloc.clone());
     headers.set_num(
         StdHeaderKey::Body_Transfer,
-        StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
     headers.set_num(
         StdHeaderKey::Body_Type,
-        StdHeaderVal::Mime_Body_Type_MsgPack.into_inner(),
+        StdHeaderVal::Mime_Body_Type_MsgPack,
     );
     let prefix =
         RequestPrefix::with_headers_in(AccessMethod::Call, &location, Option::Some(headers), alloc);
@@ -345,11 +345,11 @@ where
     }
     headers.set_num(
         StdHeaderKey::Body_Transfer,
-        StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
     headers.set_num(
         StdHeaderKey::Body_Type,
-        StdHeaderVal::Mime_Body_Type_MsgPack.into_inner(),
+        StdHeaderVal::Mime_Body_Type_MsgPack,
     );
     let prefix = RequestPrefix::with_headers_in(method, &location, Option::Some(headers), alloc);
     let mut session = client
@@ -557,7 +557,7 @@ where
     }
     headers.set_num(
         StdHeaderKey::Body_Transfer,
-        StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
     apply_request_type_headers(&mut headers, method, &info);
     if let Option::Some(accept) = info.accept() {
@@ -741,11 +741,11 @@ where
     let mut headers = Headers::new_in(alloc.clone());
     headers.set_num(
         StdHeaderKey::Body_Transfer,
-        StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
     headers.set_num(
         StdHeaderKey::Body_Type,
-        StdHeaderVal::Mime_Body_Type_MsgPack.into_inner(),
+        StdHeaderVal::Mime_Body_Type_MsgPack,
     );
     let prefix = RequestPrefix::with_headers_in(method, &location, Option::Some(headers), alloc);
     let mut session = client

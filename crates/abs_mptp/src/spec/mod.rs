@@ -16,6 +16,6 @@ pub mod access_method;
 
 pub use status_::Status;
 pub use std_header_::{
-    HeaderKeyRef, HeaderValueRef, StdHeaderKey, StdHeaderVal, TrHeaders,
+    HeaderKeyRef, HeaderValueRef, InvalidStdHeaderCode, StdHeaderKey, StdHeaderVal, TrHeaders,
     TrHeadersMut, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
 };

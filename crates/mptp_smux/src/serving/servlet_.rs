@@ -15,16 +15,14 @@ use core::{alloc::AllocatorClone, marker::PhantomData};
 
 use abs_buff::{TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
-use abs_mptp::spec::Status;
+use abs_mptp::spec::{Status, StdHeaderKey};
 use abs_smux::{
     chan::{TrChannelHalf, TrChannelHandle},
     conn::{TrChannelListener, TrDockBinding},
 };
 use bumplist_alloc::{BigPage, PageSize, SegregatedFit, TrBumpListAlloc};
 use gen_mcf2::gen_may_cancel_future;
-use mptp_wire::{
-    HeaderKey, HeaderVal, ResponsePrefix, XtReadPrefixAsync,
-};
+use mptp_wire::{HeaderKey, HeaderVal, ResponsePrefix, XtReadPrefixAsync};
 
 use super::{
     config::{ChannelHandle, ChannelRx, DockBinding, Listener, MuxCfg, TrConfig},
@@ -43,6 +41,8 @@ use crate::{
 /// 临时 `Allow` 头键：用户自定义区最高位。
 ///
 /// 协议尚未给 `Allow` 分配标准头键；协议分配后替换本常量即可，上层 API 不变。
+/// `0x9E` 必须同时登记在 `abs_mptp` 的 `StdHeaderKey::try_from` 白名单里；写入前用
+/// `StdHeaderKey::try_from` 校验，未登记时按方法不允许上报。
 pub const K_TMP_ALLOW_HEADER_KEY: u16 = 0x009E;
 
 /// 临时 `Allow` 头的文本名。
@@ -87,12 +87,11 @@ where
     /// 构造 servlet 的 root arena 时 panic。需要显式处理时用
     /// [`MptpServlet::new_with`] 直接交入一个 root arena。
     pub fn new(handler: H) -> Self {
-        let bump =
-            bumplist_alloc::BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(
-                alloc::alloc::Global,
-                PageSize::P2K,
-            )
-            .expect("PageSize::P2K 应当在当前平台受支持");
+        let bump = bumplist_alloc::BumpListAlloc::with_policy::<BigPage<SegregatedFit>>(
+            alloc::alloc::Global,
+            PageSize::P2K,
+        )
+        .expect("PageSize::P2K 应当在当前平台受支持");
         Self::new_with(handler, bump)
     }
 }
@@ -285,9 +284,14 @@ where
 
     // 405：方法不在 handler 声明的集合内。先写回复，再收尾，不进入 handler。
     if !allow.contains(method) {
+        let Result::Ok(allow_key) = StdHeaderKey::try_from(K_TMP_ALLOW_HEADER_KEY) else {
+            // 0x9E 必须留在 `abs_mptp` 白名单里；万一被移除，按方法不允许上报而不是静默
+            // 丢掉 `Allow` 头。
+            return Result::Err(ServeError::NotAllowed { method, allow });
+        };
         let mut prefix = ResponsePrefix::new(Status::MethodNotAllowed);
         prefix.headers_mut(session.allocator().clone()).set(
-            HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
+            HeaderKey::from(allow_key),
             HeaderVal::from_text(allow.to_allow_value().as_str(), session.allocator().clone()),
         );
         session
@@ -430,16 +434,17 @@ mod tests_ {
     #[test]
     fn method_not_allowed_allow_header_round_trips_() {
         let allow = MethodSet::POST.union(MethodSet::CALL);
+        let allow_key = HeaderKey::from(
+            StdHeaderKey::try_from(K_TMP_ALLOW_HEADER_KEY).expect("0x9E 必须已登记"),
+        );
         let mut prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::MethodNotAllowed);
         prefix.headers_mut(Global).set(
-            HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
+            allow_key.clone(),
             HeaderVal::from_text(allow.to_allow_value().as_str(), Global),
         );
 
         let headers = prefix.headers().expect("刚刚写过头表");
-        let value = headers
-            .try_get(HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY))
-            .expect("Allow 头应当在场");
+        let value = headers.try_get(allow_key).expect("Allow 头应当在场");
         let text = value.as_text().expect("Allow 头应当是文本");
         assert_eq!(text, "POST,CALL");
         assert_eq!(MethodSet::from_allow_value(text), allow);

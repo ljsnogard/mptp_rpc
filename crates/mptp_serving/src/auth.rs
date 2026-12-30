@@ -607,7 +607,7 @@ mod tests_ {
     use crate::x_deps::abs_mptp::{
         auth::AuthChallengeError,
         cookies::{Expiration, K_AUTH_TOKEN_COOKIE_KEY},
-        spec::{Status, StdHeaderKey},
+        spec::{Status, StdHeaderKey, StdHeaderVal},
     };
     use crate::x_deps::mptp_wire::{
         Headers,
@@ -709,7 +709,10 @@ mod tests_ {
         assert_eq!(extract_credentials(&bad_cookie), AuthExtraction::Invalid);
 
         let mut bad_auth = Headers::new_in(test_bump_());
-        bad_auth.set_num(StdHeaderKey::Authorization, 1u16);
+        bad_auth.set_num(
+            StdHeaderKey::Authorization,
+            StdHeaderVal::try_from(1u16).expect("1 已登记进白名单"),
+        );
         assert_eq!(extract_credentials(&bad_auth), AuthExtraction::Invalid);
 
         let mut legacy_cookie = Headers::new_in(test_bump_());

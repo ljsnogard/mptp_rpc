@@ -11,20 +11,22 @@
 
 use std::{borrow::Borrow, time::Duration};
 
-use denco_macro::{Decode, Encode};
+use abs_buff::{
+    Demand, SliceBuffRead, TrBuffRead,
+    buffer::{TrConsumerState, TrSegmRef},
+    error::{ReadErrTag, TrTaggedError},
+};
+use abs_mm::CoreAlloc;
+use abs_mptp::{
+    messaging::content::TrMptpContRecv,
+    spec::{StdHeaderKey, StdHeaderVal},
+};
+use denco_derive::{Decode, Encode};
+use mm_ptr::Shared;
 use mptp_client::TrMptpClientBumpExt;
 use mptp_smux::{
     DefaultBump, HeaderKey, HeaderVal, Headers, U16OrStr,
-    x_deps::{
-        abs_buff::{
-            Demand, SliceBuffRead, TrBuffRead,
-            buffer::{TrConsumerState, TrSegmRef},
-            error::{ReadErrTag, TrTaggedError},
-        },
-        abs_mm::CoreAlloc,
-        abs_mptp::messaging::content::TrMptpContRecv,
-        mm_ptr::Shared,
-    },
+    x_deps::{abs_buff, abs_mm, abs_mptp, mm_ptr},
 };
 
 use crate::{
@@ -446,16 +448,30 @@ where
             (HeaderKeySpec::Text(key), HeaderValueSpec::Text(value)) => {
                 builder.header_text_named(key, value)
             }
-            (HeaderKeySpec::Num(key), HeaderValueSpec::Text(value)) => builder.header(
-                HeaderKey::from(*key),
-                HeaderVal::from_text(value, alloc.clone()),
-            ),
-            (HeaderKeySpec::Text(key), HeaderValueSpec::Num(value)) => builder.header(
-                HeaderKey::from_text(key, alloc.clone()),
-                HeaderVal::from_u16(*value),
-            ),
+            (HeaderKeySpec::Num(key), HeaderValueSpec::Text(value)) => {
+                // 数字键必须是 `abs_mptp` 唯一白名单里登记过的编码。
+                let key = StdHeaderKey::try_from(*key)
+                    .map_err(|_| CliError::Protocol(format!("未登记的数字头键：{key:#06x}")))?;
+                builder.header(
+                    HeaderKey::from(key),
+                    HeaderVal::from_text(value, alloc.clone()),
+                )
+            }
+            (HeaderKeySpec::Text(key), HeaderValueSpec::Num(value)) => {
+                // 数字头值同样走 `abs_mptp` 的唯一白名单。
+                let value = StdHeaderVal::try_from(*value)
+                    .map_err(|_| CliError::Protocol(format!("未登记的数字头值：{value:#06x}")))?;
+                builder.header(
+                    HeaderKey::from_text(key, alloc.clone()),
+                    HeaderVal::from_std_header_val(value),
+                )
+            }
             (HeaderKeySpec::Num(key), HeaderValueSpec::Num(value)) => {
-                builder.header(HeaderKey::from(*key), HeaderVal::from_u16(*value))
+                let key = StdHeaderKey::try_from(*key)
+                    .map_err(|_| CliError::Protocol(format!("未登记的数字头键：{key:#06x}")))?;
+                let value = StdHeaderVal::try_from(*value)
+                    .map_err(|_| CliError::Protocol(format!("未登记的数字头值：{value:#06x}")))?;
+                builder.header(HeaderKey::from(key), HeaderVal::from_std_header_val(value))
             }
         };
     }
@@ -504,7 +520,10 @@ fn header_reports_(headers: Option<&Headers<DefaultBump>>) -> Vec<HeaderReport> 
         .iter()
         .map(|(key, value)| {
             let (key_text, key_kind) = match key {
-                U16OrStr::U16(code) => (header_names::display_code_(*code), "num".to_string()),
+                U16OrStr::U16(code) => (
+                    header_names::display_code_(u16::from(*code)),
+                    "num".to_string(),
+                ),
                 U16OrStr::Str(text) => (text.as_str().to_string(), "text".to_string()),
             };
             let (value_text, value_kind) = if let Some(text) = value.as_text() {

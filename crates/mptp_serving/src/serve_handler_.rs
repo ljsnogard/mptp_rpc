@@ -16,7 +16,7 @@
 use core::alloc::AllocatorClone;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::spec::{Status, access_method::AccessMethod};
+use abs_mptp::spec::{Status, StdHeaderKey, access_method::AccessMethod};
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_smux::{
@@ -101,9 +101,17 @@ where
             settle_reply_(&mut ctx, result, router.error_hook_()).await
         }
         MatchOutcome::MethodNotAllowed { allowed } => {
+            let Result::Ok(allow_key) = StdHeaderKey::try_from(K_TMP_ALLOW_HEADER_KEY) else {
+                // 0x9E 必须留在 `abs_mptp` 白名单里；万一被移除，按方法不允许上报而不是
+                // 静默丢掉 `Allow` 头。
+                return Result::Err(ServeError::NotAllowed {
+                    method,
+                    allow: allowed,
+                });
+            };
             let mut prefix = ResponsePrefix::new(Status::MethodNotAllowed);
             prefix.headers_mut(session.allocator().clone()).set(
-                HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
+                HeaderKey::from(allow_key),
                 HeaderVal::from_text(
                     allowed.to_allow_value().as_str(),
                     session.allocator().clone(),

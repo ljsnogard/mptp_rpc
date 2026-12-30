@@ -37,11 +37,11 @@ ratatui = "0.30"
 
 # 结构化报告沿用 workspace 的 denco 家族：`denco_macro` 派生 Encode/Decode，
 # `json_denco` + `abs_denco` 的同步驱动负责输出 JSON；不引入 serde。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0", features = [
     "driver-std",
 ] }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
-json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+denco_derive = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0" }
+json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0" }
 
 [features]
 # 真实连接 e2e 需要额外的服务端测试依赖；默认关闭，显式 `--features e2e` 时运行。

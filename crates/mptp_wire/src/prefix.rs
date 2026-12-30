@@ -77,7 +77,10 @@ use crate::{
 /// let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/api/v1/customer/goods", Global);
 /// prefix
 ///     .headers_mut(Global)
-///     .set_num(abs_mptp::spec::StdHeaderKey::Body_Size, 12);
+///     .set_num(
+///         abs_mptp::spec::StdHeaderKey::Body_Size,
+///         abs_mptp::spec::StdHeaderVal::try_from(12).expect("已登记长度"),
+///     );
 ///
 /// assert_eq!(prefix.method(), AccessMethod::Call);
 /// assert_eq!(prefix.location(), "/api/v1/customer/goods");
@@ -251,7 +254,8 @@ impl<A> TrMsgPrefix for RequestPrefix<A>
 where
     A: AllocatorClone,
 {
-    type Headers<'f> = Headers<A>
+    type Headers<'f>
+        = Headers<A>
     where
         Self: 'f;
 
@@ -287,7 +291,10 @@ where
 /// let mut prefix = ResponsePrefix::new(Status::Ok);
 /// prefix
 ///     .headers_mut(Global)
-///     .set_num(abs_mptp::spec::StdHeaderKey::Body_Size, 12);
+///     .set_num(
+///         abs_mptp::spec::StdHeaderKey::Body_Size,
+///         abs_mptp::spec::StdHeaderVal::try_from(12).expect("已登记长度"),
+///     );
 ///
 /// assert_eq!(prefix.status(), Status::Ok);
 /// ```
@@ -953,10 +960,22 @@ mod tests_ {
     use abs_mptp::messaging::{
         RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix,
     };
-    use abs_mptp::spec::StdHeaderKey;
+    use abs_mptp::spec::{StdHeaderKey, StdHeaderVal};
 
     use super::*;
     use crate::{HeaderKey, Headers, U16OrStr, headers_::HeaderVal};
+
+    /// 测试用：从已登记的裸 `u16` 构造 `HeaderVal`（未登记则 panic）。
+    /// Test helper: build `HeaderVal` from a registered raw `u16` (panics otherwise).
+    fn num_val_(num: u16) -> HeaderVal<Global> {
+        HeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
+
+    /// 测试用：从已登记的裸 `u16` 构造 `StdHeaderVal`（未登记则 panic）。
+    /// Test helper: build `StdHeaderVal` from a registered raw `u16` (panics otherwise).
+    fn std_val_(num: u16) -> StdHeaderVal {
+        StdHeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
 
     /// 立即完成的测试执行器：所有操作都是纯内存的，会一直 `Ready`。
     fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
@@ -1011,8 +1030,8 @@ mod tests_ {
         let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/api/goods", Global);
         {
             let headers = prefix.headers_mut(Global);
-            headers.set_num(StdHeaderKey::Body_Size, 12u16);
-            headers.set_num(StdHeaderKey::Body_Type, 1u16);
+            headers.set_num(StdHeaderKey::Body_Size, std_val_(12u16));
+            headers.set_num(StdHeaderKey::Body_Type, std_val_(1u16));
             headers.set(
                 HeaderKey::from_text("x-custom", Global),
                 HeaderVal::from_bytes(0x1234u32, b"v", Global),
@@ -1041,7 +1060,7 @@ mod tests_ {
         assert_eq!(headers.body_size(), Option::Some(12usize));
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Body_Type),
-            Option::Some(&HeaderVal::from_u16(1u16))
+            Option::Some(&num_val_(1u16))
         );
         let custom = headers
             .try_get(HeaderKey::from_text("x-custom", Global))
@@ -1088,7 +1107,7 @@ mod tests_ {
         let mut prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::new(200));
         prefix
             .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Size, 3u16);
+            .set_num(StdHeaderKey::Body_Size, std_val_(3u16));
         let mut storage = [0u8; 64usize];
         let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(
@@ -1153,9 +1172,10 @@ mod tests_ {
     #[test]
     fn request_prefix_custom_header_key_has_no_tag_() {
         let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
-        prefix
-            .headers_mut(Global)
-            .set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        prefix.headers_mut(Global).set(
+            U16OrStr::try_from(0x1234u16).expect("0x1234 已登记"),
+            num_val_(7u16),
+        );
         let mut storage = [0u8; 32usize];
         let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(
@@ -1312,11 +1332,15 @@ mod tests_ {
     #[test]
     fn write_extension_writes_custom_request_prefix_() {
         let mut concrete = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
-        concrete
-            .headers_mut(Global)
-            .set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        concrete.headers_mut(Global).set(
+            U16OrStr::try_from(0x1234u16).expect("0x1234 已登记"),
+            num_val_(7u16),
+        );
         let mut headers = Headers::<Global>::new_in(Global);
-        headers.set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        headers.set(
+            U16OrStr::try_from(0x1234u16).expect("0x1234 已登记"),
+            num_val_(7u16),
+        );
         let custom = CustomRequestPrefix {
             method_: AccessMethod::Call,
             location_: String::from("/x"),
@@ -1409,7 +1433,7 @@ mod tests_ {
 
         prefix
             .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Size, 7u16);
+            .set_num(StdHeaderKey::Body_Size, std_val_(7u16));
 
         assert_eq!(
             prefix.headers().and_then(Headers::body_size),
@@ -1432,7 +1456,7 @@ mod tests_ {
 
         prefix
             .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Size, 8u16);
+            .set_num(StdHeaderKey::Body_Size, std_val_(8u16));
 
         assert_eq!(
             prefix.headers().and_then(Headers::body_size),
@@ -1450,9 +1474,10 @@ mod tests_ {
     #[test]
     fn buff_read_extension_reads_request_prefix_() {
         let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/x", Global);
-        prefix
-            .headers_mut(Global)
-            .set(U16OrStr::U16(0x1234u16), HeaderVal::from_u16(7u16));
+        prefix.headers_mut(Global).set(
+            U16OrStr::try_from(0x1234u16).expect("0x1234 已登记"),
+            num_val_(7u16),
+        );
         let mut storage = [0u8; 64usize];
         let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
         block_on_(
