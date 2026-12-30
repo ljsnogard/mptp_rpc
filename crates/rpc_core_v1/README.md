@@ -114,7 +114,7 @@ headers, never mismatches.
 **denco's structured type fingerprint**, not allocated by hand:
 
 ```rust
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 
 #[derive(Decode, Encode, TrHasTypeId)]
 pub struct ChatMessage {
@@ -137,10 +137,10 @@ Feature contract:
 
 | feature | effect |
 | --- | --- |
-| `type-id` (**default**) | enables `abs_denco/type-id` + `denco_macro/type-id` and the blanket impl |
+| `type-id` (**default**) | enables `abs_denco/type-id` + `denco_derive/type-id` and the blanket impl |
 | `type-id-murmur3` | switches denco to Murmur3; implies `type-id`; never enable it by default |
 
-`abs_denco/type-id` and `denco_macro/type-id` must be enabled together. A workspace must use
+`abs_denco/type-id` and `denco_derive/type-id` must be enabled together. A workspace must use
 **one** hash family and one denco revision on both ends of a connection.
 
 If you must pin an old id (wire compatibility) or break a recursive type, hand-write

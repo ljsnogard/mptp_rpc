@@ -173,7 +173,9 @@ where
         D: 'a + TrCancellationToken,
     {
         let StreamFuture { inner_, .. } = self;
-        let cancel_fut = cancel.child_token().cancellation();
+        // 使用拥有所有权的克隆令牌：`child_token()` 借用令牌且带生命周期参数，
+        // 无法装进与调用方无关的 `StreamFuture` 的固定取消 future 类型。
+        let cancel_fut = cancel.clone_token().cancellation();
         StreamFuture {
             inner_,
             cancel_: Box::pin(cancel),

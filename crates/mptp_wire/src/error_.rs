@@ -50,6 +50,17 @@ pub enum MessagingError {
     #[error("报文前缀的驱动 / 状态机契约被破坏")]
     Contract,
 
+    /// 头表写出时数字键 / 头值不在 `StdHeaderKey` / `StdHeaderVal` 的登记表内。
+    ///
+    /// 头表读入时同类错误由 `TrMessageError::ValidationFailed` 经
+    /// [`MessagingError::Decode`] 上报；本变体只用于写侧（例如外部 `TrHeaders`
+    /// 实现持有的数字类型未通过白名单）。
+    #[error("非法的标准头编码：{code:#06x}")]
+    InvalidHeaderCode {
+        /// 未登记的原始 `u16` 编码。
+        code: u16,
+    },
+
     /// 线上 tag 不是 MPTP 前缀允许的形状。
     ///
     /// 头值必须是整数或 `[type_id, bin]` 数组，头表的 map 头必须是 map 标记；

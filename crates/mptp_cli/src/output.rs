@@ -9,14 +9,15 @@
 //! `text` renders a human summary, `json` emits the full structured exchange through
 //! denco/json_denco, and `raw` writes only the raw response body bytes.
 
-use std::io::Write as _;
-use std::{alloc::Global, fmt::Write as _};
+use std::{alloc::Global, fmt::Write as _, io::Write as _};
+
+use clap::ValueEnum;
 
 use abs_denco::{
+    TrEncodeExt as _,
     driver::sync::XtWriteEncode as _,
-    message::{DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, TrEncode, UnknownPolicy},
+    message::{DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, UnknownPolicy},
 };
-use clap::ValueEnum;
 use json_denco::message::{JsonEncoder, JsonFormatConfig};
 use mptp_client::x_deps::mptp_wire::{
     HeaderVal, auth::auth_challenge_from_header_val, cookies::set_cookie_directive_from_header_val,

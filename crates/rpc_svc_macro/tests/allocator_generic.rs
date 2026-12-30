@@ -12,7 +12,7 @@ extern crate alloc;
 use core::alloc::AllocatorClone;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_serving::x_deps::abs_str;
 use mptp_serving::x_deps::bumplist_alloc::{

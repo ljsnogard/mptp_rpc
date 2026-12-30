@@ -23,7 +23,10 @@ use core::alloc::AllocatorClone;
 
 use abs_buff::{IntoBuffRead, TrBuffRead, buffer::TrConsumerState};
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::{client::TrRoundtripSession, spec::StdHeaderKey};
+use abs_mptp::{
+    client::TrRoundtripSession,
+    spec::{StdHeaderKey, StdHeaderVal},
+};
 
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
@@ -80,8 +83,8 @@ pub struct RequestBuilder<'a,
 
 /// 把前缀写成「定长体」声明；`size == 0` 时清掉两个体头（等价于没有体）。
 ///
-/// `Body_Size` 的 Num 形态是 `u16`；超过 `u16::MAX` 的体改用分块声明。这样大请求体仍然
-/// 发得出去，而不是被静默截断。
+/// `Body_Size` 只能写 `StdHeaderVal` 白名单里登记的长度；超过 `u16::MAX` 或未登记的长度
+/// 退回分块声明。头表决定体计划，所以会话会按分块发送，不会被静默截断。
 fn set_sized_header_<A>(
     prefix: &mut RequestPrefix<A>,
     size: usize,
@@ -96,10 +99,13 @@ fn set_sized_header_<A>(
         prefix
             .headers_mut(alloc.clone())
             .remove(StdHeaderKey::Body_Size);
-    } else if let Result::Ok(size) = u16::try_from(size) {
+    } else if let Option::Some(value) = u16::try_from(size)
+        .ok()
+        .and_then(|raw| StdHeaderVal::try_from(raw).ok())
+    {
         prefix
             .headers_mut(alloc)
-            .set_num(StdHeaderKey::Body_Size, size);
+            .set_num(StdHeaderKey::Body_Size, value);
     } else {
         set_chunked_header_(prefix, alloc);
     }
@@ -117,7 +123,7 @@ fn set_chunked_header_<A>(
         .remove(StdHeaderKey::Body_Size);
     prefix.headers_mut(alloc).set_num(
         StdHeaderKey::Body_Transfer,
-        abs_mptp::spec::StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
 }
 
@@ -531,6 +537,31 @@ mod tests_ {
         set_sized_header_(&mut prefix, 8usize, Global);
         set_chunked_header_(&mut prefix, Global);
         assert_eq!(prefix.body_info(), BodyInfo::ChunkedData);
+    }
+
+    /// 测试未登记长度与超过 `u16::MAX` 的定长体退回分块声明。
+    /// Test that unregistered sizes and sizes above `u16::MAX` fall back to a chunked
+    /// declaration.
+    ///
+    /// - 目标 / Goal：`Body_Size` 走 `StdHeaderVal` 白名单；未登记长度（如 6）与超过
+    ///   `u16::MAX` 的长度都不能写成数字 `Body_Size`，helper 应改写成 `ChunkedData`，
+    ///   避免静默截断。 / `Body_Size` follows the `StdHeaderVal` allowlist; an
+    ///   unregistered length (such as 6) and a length above `u16::MAX` cannot be written as
+    ///   a numeric `Body_Size`, so the helper falls back to `ChunkedData` instead of
+    ///   truncating.
+    /// - 手段 / Method：分别调用 `set_sized_header_(6)` 与
+    ///   `set_sized_header_(usize::from(u16::MAX) + 1)`，检查 `body_info`。 / Call
+    ///   `set_sized_header_(6)` and `set_sized_header_(usize::from(u16::MAX) + 1)` and
+    ///   inspect `body_info`.
+    /// - 判定 / Criteria：两者 `body_info` 都是 `ChunkedData`。 / Both report
+    ///   `ChunkedData`.
+    #[test]
+    fn unregistered_sized_body_falls_back_to_chunked_() {
+        for size in [6usize, usize::from(u16::MAX) + 1] {
+            let mut prefix = RequestPrefix::new_in(AccessMethod::Post, "/x", Global);
+            set_sized_header_(&mut prefix, size, Global);
+            assert_eq!(prefix.body_info(), BodyInfo::ChunkedData, "size={size}");
+        }
     }
 
     /// 测试零长度定长体归一成「没有体」。

@@ -26,7 +26,7 @@
   `TrMptpLoginExecutor`、标准库文件/锁/墙钟适配与输出/TUI；
 - 示例服务器的路由与 handler 装配复用 `mptp_serving` 的
   `RadixRouter` / `Endpoint` / `MptpServlet` 与 `rpc_core_v1::ServingConfig`；
-- JSON 输出序列化使用 denco 家族（`denco_macro` 派生 + `json_denco` 编码 +
+- JSON 输出序列化使用 denco 家族（`denco_derive` 派生 + `json_denco` 编码 +
   `abs_denco` 同步驱动），不引入 serde / serde_json。
 
 ## 构建

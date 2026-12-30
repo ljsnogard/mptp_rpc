@@ -19,7 +19,7 @@ use abs_mptp::{
     spec::{TrNumOrObj, TrTypedEnvelope},
 };
 use abs_str::str_alloc::String;
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 
 use crate::{
     HeaderVal, MessagingError,

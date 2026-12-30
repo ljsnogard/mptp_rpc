@@ -43,7 +43,7 @@
 #![feature(associated_type_defaults, impl_trait_in_assoc_type)]
 
 use abs_cancel::TrMayCancel;
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 use rpc_core_v1::messaging::RpcResult;
 use rpc_svc_macro::rpc;
 

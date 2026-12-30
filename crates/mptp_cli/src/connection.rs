@@ -12,12 +12,8 @@
 //! Client configuration and ring preparation come from `rpc_core_v1` instead of being
 //! reimplemented here.
 
-use std::{
-    alloc::Global,
-    net::{Ipv4Addr, Ipv6Addr},
-    path::PathBuf,
-    sync::Arc,
-};
+use core::net::{Ipv4Addr, Ipv6Addr};
+use std::{alloc::Global, path::PathBuf, sync::Arc};
 
 use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use compio::{

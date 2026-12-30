@@ -473,6 +473,10 @@ where
     }
 
     /// 定长回复体：自动写 `Body_Size`。
+    ///
+    /// 长度必须在 `StdHeaderVal` 白名单内且不超过 `u16::MAX`；否则自动退回分块回复
+    /// （与请求 builder 的定长体处理一致），不静默截断。需要明确分块时用
+    /// [`Self::chunked_async`]。
     pub fn sized_async<R>(self, body: &'b mut R, size: usize) -> ResponseSizedAsync<'b, 'b, C, R, B>
     where
         C: 'b,
@@ -687,17 +691,19 @@ where
         mut prefix_,
     } = builder;
 
-    ensure_body_allowed_(session_.method_)?;
-
-    let Option::Some(size) = u16::try_from(size).ok() else {
-        return Result::Err(ServeError::Protocol(ProtocolError::InvalidBodySize {
-            text: StdString::from("定长回复体超过 u16::MAX；请改用分块体"),
-        }));
+    let Option::Some(value) = u16::try_from(size)
+        .ok()
+        .and_then(|raw| StdHeaderVal::try_from(raw).ok())
+    else {
+        // 长度未登记进 `StdHeaderVal` 白名单或超过 `u16::MAX`：退回分块回复，保持任意
+        // 长度可发，而不是静默截断或拒绝整条回复。
+        return response_chunked_async_(ResponseBuilder { session_, prefix_ }, body, cancel).await;
     };
+    ensure_body_allowed_(session_.method_)?;
     let alloc = session_.allocator().clone();
     prefix_
         .headers_mut(alloc.clone())
-        .set_num(StdHeaderKey::Body_Size, size);
+        .set_num(StdHeaderKey::Body_Size, value);
     prefix_
         .headers_mut(alloc)
         .remove(StdHeaderKey::Body_Transfer);
@@ -706,9 +712,14 @@ where
 
     {
         let tx = session_.core_.tx_mut_()?;
-        copy_sized_async_(body, tx, usize::from(size), cancel.child_token())
-            .await
-            .map_err(resp_copy_error_)?;
+        copy_sized_async_(
+            body,
+            tx,
+            usize::from(value.into_inner()),
+            cancel.child_token(),
+        )
+        .await
+        .map_err(resp_copy_error_)?;
     }
     Result::Ok(ResponseBodyWriter { session_ })
 }
@@ -740,7 +751,7 @@ where
         .remove(StdHeaderKey::Body_Size);
     prefix_.headers_mut(alloc).set_num(
         StdHeaderKey::Body_Transfer,
-        StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
 
     write_response_prefix_inner_(session_, prefix_, cancel.child_token()).await?;
@@ -1097,6 +1108,12 @@ mod tests_ {
 
     use super::*;
 
+    /// 测试用：从已登记的裸 `u16` 构造 `StdHeaderVal`（未登记则 panic）。
+    /// Test helper: build `StdHeaderVal` from a registered raw `u16` (panics otherwise).
+    fn std_val_(num: u16) -> StdHeaderVal {
+        StdHeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
+
     /// 测试 `Head` 与 `Drop` 的回复体在 helper 层被拒绝。
     /// Test that `Head` and `Drop` response bodies are rejected at the helper layer.
     ///
@@ -1153,7 +1170,7 @@ mod tests_ {
         let mut prefix: ResponsePrefix<Global> = ResponsePrefix::new(Status::Ok);
         prefix
             .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Size, 8u16);
+            .set_num(StdHeaderKey::Body_Size, std_val_(8u16));
         let res = ensure_no_body_(&prefix);
         assert!(matches!(
             res,
@@ -1221,15 +1238,15 @@ mod tests_ {
     #[test]
     fn pending_headers_merge_appends_set_cookie_() {
         let mut pending = Headers::new_in(Global);
-        pending.add_num(StdHeaderKey::Set_Cookie, 1u16);
-        pending.add_num(StdHeaderKey::Set_Cookie, 2u16);
-        pending.add_num(StdHeaderKey::Body_Type, 9u16);
-        pending.add_num(StdHeaderKey::Auth_Challenge, 5u16);
+        pending.add_num(StdHeaderKey::Set_Cookie, std_val_(1u16));
+        pending.add_num(StdHeaderKey::Set_Cookie, std_val_(2u16));
+        pending.add_num(StdHeaderKey::Body_Type, std_val_(9u16));
+        pending.add_num(StdHeaderKey::Auth_Challenge, std_val_(5u16));
 
         let mut prefix = ResponsePrefix::new(Status::Ok);
         prefix
             .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Type, 7u16);
+            .set_num(StdHeaderKey::Body_Type, std_val_(7u16));
         merge_pending_headers_(&pending, &mut prefix, Global);
 
         let headers = prefix.headers().expect("合并后应有头表");

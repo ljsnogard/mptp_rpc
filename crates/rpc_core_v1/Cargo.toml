@@ -18,9 +18,9 @@ abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git" }
 # abs_art-facade = { path = "../../../abs_art/abs_art-facade" }
 
 # RPC body 编解码直接使用 denco 的异步抽象。
-abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = ["driver-buffex"] }
-denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
-mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0", features = ["driver-buffex"] }
+denco_derive = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0" }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.3.0" }
 
 # body 的 ring 读写。RPC 层只提供字节源/汇，不在会话状态机上另开一条路径；错误体的
 # 小段字节也直接走段拷贝，不再经过 `abs_buff_stdio_adapt`。
@@ -92,12 +92,12 @@ rt-compio = ["abs_art-facade/rt-compio"]
 rt-tokio  = ["abs_art-facade/rt-tokio", "smux_core/test-tokio-runtime"]
 rt-smol   = ["abs_art-facade/rt-smol"]
 # 用 denco 的结构化 TypeId 生成 `Data_Type_Id`。`abs_denco/type-id` 与
-# `denco_macro/type-id` 必须同时开启；只开一个时，错误分别落在「找不到 derive」与
+# `denco_derive/type-id` 必须同时开启；只开一个时，错误分别落在「找不到 derive」与
 # 「`abs_denco::type_id` 被 cfg 掉」上（proc macro 看不到下游 feature，无法自动检测）。
-type-id = ["abs_denco/type-id", "denco_macro/type-id"]
+type-id = ["abs_denco/type-id", "denco_derive/type-id"]
 # 把默认的 FNV-1a 换成 Murmur3；隐含 `type-id`。同一 workspace 只能启用一种 hash，
 # 且 hash 算法是线上兼容性契约的一部分，**不要**默认打开。
-type-id-murmur3 = ["abs_denco/type-id-murmur3", "denco_macro/type-id", "type-id"]
+type-id-murmur3 = ["abs_denco/type-id-murmur3", "denco_derive/type-id", "type-id"]
 
 # 示例演示的是 denco 结构化 TypeId 的默认路径（DTO derive `TrHasTypeId`）。
 # 关闭 `type-id` 时示例没有手写 impl 可退回，因此显式要求该 feature。

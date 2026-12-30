@@ -25,7 +25,7 @@ use core::fmt;
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_denco::{
     driver::buffex::{XtBuffReadDecode, XtBuffWriteEncode},
-    message::{DecodeCtx, MessageConfig, TrDecode, TrEncode},
+    message::{DecodeCtx, MessageConfig, TrDecode, TrEncode, TrEncodeExt},
 };
 use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
 
@@ -74,7 +74,7 @@ where
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
-    let generator = TrEncode::encoder_with_ctx(value, K_BODY_MESSAGE);
+    let generator = value.encoder_with_ctx(K_BODY_MESSAGE);
     let mut encoder = MpEncoder::new(generator, K_BODY_FORMAT);
     tx.encode_async::<_, V>(&mut encoder)
         .may_cancel_with(cancel)

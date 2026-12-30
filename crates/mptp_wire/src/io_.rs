@@ -11,7 +11,7 @@ use abs_buff::{
 };
 use abs_cancel::TrCancellationToken;
 use abs_denco::{
-    TrEncode,
+    TrEncode, TrEncodeExt,
     de::{TrDecodeMachine, TrDecoder},
     driver::{
         DriverError,
@@ -191,7 +191,7 @@ pub(crate) async fn encode_value_async_<'v, T, W, K>(
     cancel: K,
 ) -> Result<usize, MessagingError>
 where
-    T: TrEncode + 'v,
+    T: TrEncode<T> + 'v,
     W: TrBuffWrite<u8>,
     K: TrCancellationToken,
 {
@@ -217,7 +217,8 @@ where
     decode_value_with_prefix_async_(rx, parser, Option::None, cancel).await
 }
 
-/// 同上，但第一个 tag 字节已经由调用方从 `rx` 读掉，作为 `prefix` 预喂给 parser。
+/// 同 `decode_value_async_`，但第一个 tag 字节已经由调用方从 `rx` 读掉，作为
+/// `prefix` 预喂给 parser。
 ///
 /// 这是 `u16 | [type_id, bin]` 未标记联合的分派点：格式层先看首字节决定形状，
 /// 再把同一个字节交给对应 parser 的状态机，避免要求设备支持 peek。

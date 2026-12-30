@@ -418,7 +418,10 @@ async fn jar_apply_and_attach_headers_() {
         let val = set_cookie_directive_to_header_val(&directive, Global).expect("应能编码");
         response_headers.add(StdHeaderKey::Set_Cookie, val);
     }
-    response_headers.add(StdHeaderKey::Set_Cookie, HeaderVal::from_num(7u16));
+    response_headers.add(
+        StdHeaderKey::Set_Cookie,
+        HeaderVal::try_from(7u16).expect("7 已登记进白名单"),
+    );
     let applied = jar
         .apply_set_cookie_header_async(&target, Duration::ZERO, &response_headers)
         .may_cancel_with(NonCancellableToken::new())

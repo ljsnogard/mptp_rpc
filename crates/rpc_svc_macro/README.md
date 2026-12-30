@@ -294,5 +294,5 @@ let reply: HelloReply = proxy.hello(req).may_cancel_with(token).await?;
 `abs_cancel`；业务类型的 denco 派生还需要 `abs_denco`。协议 crate 的 `Cargo.toml` 里
 把这些依赖列全即可（`rpc_core_v1::x_deps` 也转出了其中大部分）。
 
-Call service 形态的生成代码还引用 `::rpc_core_v1::x_deps::denco_macro` 的派生宏，
+Call service 形态的生成代码还引用 `::rpc_core_v1::x_deps::denco_derive` 的派生宏，
 因此协议 crate 需要直接依赖 `abs_denco`（派生展开会硬编码 `abs_denco::...`）。

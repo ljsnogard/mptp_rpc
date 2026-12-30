@@ -1889,9 +1889,9 @@ fn payload_struct_(method: &CallMethodModel_, alloc: &Option<AllocGeneric_>) -> 
         #[allow(non_camel_case_types)]
         #(#cfg)*
         #[derive(
-            ::rpc_core_v1::x_deps::denco_macro::Decode,
-            ::rpc_core_v1::x_deps::denco_macro::Encode,
-            ::rpc_core_v1::x_deps::denco_macro::TrHasTypeId,
+            ::rpc_core_v1::x_deps::denco_derive::Decode,
+            ::rpc_core_v1::x_deps::denco_derive::Encode,
+            ::rpc_core_v1::x_deps::denco_derive::TrHasTypeId,
         )]
         pub struct #ident #generics {
             #(#fields)*
@@ -1942,8 +1942,8 @@ fn service_call_enum_(model: &ServiceModel_) -> ::zyn::TokenStream {
         /// Call service 的请求枚举；变体线上名 = trait 方法名。
         #[doc(hidden)]
         #[derive(
-            ::rpc_core_v1::x_deps::denco_macro::Encode,
-            ::rpc_core_v1::x_deps::denco_macro::Decode,
+            ::rpc_core_v1::x_deps::denco_derive::Encode,
+            ::rpc_core_v1::x_deps::denco_derive::Decode,
         )]
         #vis enum #enum_ident #generics {
             #(#variants)*

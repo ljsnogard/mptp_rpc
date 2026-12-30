@@ -42,7 +42,7 @@ use abs_buff::{
 };
 use abs_cancel::{CancelledToken, TrMayCancel};
 use abs_mptp::spec::access_method::AccessMethod;
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 use futures::executor::block_on;
 use mptp_smux::Headers;
 use rpc_core_v1::{

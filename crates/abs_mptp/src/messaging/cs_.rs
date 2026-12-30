@@ -14,8 +14,8 @@ use funty::Fundamental as _;
 
 use crate::{
     spec::{
-        self, StdHeaderKey, StdHeaderVal, TrHeaders, TrNumOrObj,
-        access_method::AccessMethod,
+        self, access_method::AccessMethod,
+        StdHeaderKey, StdHeaderVal, TrHeaders, TrNumOrObj,
     },
     x_deps::{abs_smux, funty},
 };
@@ -58,8 +58,12 @@ impl<'a> PartialEq for BodyInfo<'a> {
         match (self, other) {
             (Self::ChunkedData, Self::ChunkedData) => true,
             (Self::NilBody, Self::NilBody) => true,
-            (Self::FixedLength(EitherOf::Left(lhs)), Self::FixedLength(EitherOf::Left(rhs))) => lhs.eq(rhs),
-            (Self::FixedLength(EitherOf::Right(lhs)), Self::FixedLength(EitherOf::Right(rhs))) => lhs.eq(rhs),
+            (Self::FixedLength(EitherOf::Left(lhs)), Self::FixedLength(EitherOf::Left(rhs))) => {
+                lhs.eq(rhs)
+            }
+            (Self::FixedLength(EitherOf::Right(lhs)), Self::FixedLength(EitherOf::Right(rhs))) => {
+                lhs.eq(rhs)
+            }
             _ => false,
         }
     }
@@ -102,7 +106,9 @@ pub trait TrMsgPrefix {
     /// 本前缀携带的头表类型。
     ///
     /// The header-map type carried by this prefix.
-    type Headers<'f>: spec::TrHeaders where Self: 'f;
+    type Headers<'f>: spec::TrHeaders
+    where
+        Self: 'f;
 
     /// 取头表；没有头时返回 `None`。
     ///
@@ -149,8 +155,9 @@ pub trait TrMsgPrefix {
         if let Option::Some(value) = headers.try_get_std_header(StdHeaderKey::Body_Transfer) {
             let chunked = match value.try_as_num() {
                 Result::Ok(num) => {
-                    let code: StdHeaderVal = (*num).into();
-                    code == StdHeaderVal::Body_Transfer_Chunked
+                    let raw: u16 = (*num).into();
+                    StdHeaderVal::try_from(raw)
+                        .is_ok_and(|code| code == StdHeaderVal::Body_Transfer_Chunked)
                 }
                 Result::Err(_) => false,
             };

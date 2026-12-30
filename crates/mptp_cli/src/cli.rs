@@ -15,7 +15,9 @@ use mptp_client::{
     HeaderRule,
     x_deps::mptp_wire::{HeaderKey, HeaderVal},
 };
-use mptp_smux::x_deps::abs_mptp::spec::access_method::AccessMethod;
+use mptp_smux::x_deps::abs_mptp::spec::{
+    StdHeaderKey, StdHeaderVal, access_method::AccessMethod,
+};
 
 use crate::{
     connection::{ClientOptions, LoginOptions},
@@ -348,7 +350,7 @@ impl Cli {
                 return Err(CliError::Usage("--auth-token 不能包含换行符".to_string()));
             }
             let header = RequestHeader::parse(&format!("Authorization: {token}"))?;
-            header_rules.push(header_rule_from_(None, None, header));
+            header_rules.push(header_rule_from_(None, None, header)?);
         }
         let (pairs, rest) = self.header_when.as_chunks::<2usize>();
         if !rest.is_empty() {
@@ -359,7 +361,7 @@ impl Cli {
         for pair in pairs {
             let (host, path_prefix) = parse_header_condition_(&pair[0])?;
             let header = RequestHeader::parse(&pair[1])?;
-            header_rules.push(header_rule_from_(host, path_prefix, header));
+            header_rules.push(header_rule_from_(host, path_prefix, header)?);
         }
         Ok(ClientOptions {
             cookie: self.cookie.clone(),
@@ -405,7 +407,7 @@ fn header_rule_from_(
     host: Option<String>,
     path_prefix: Option<String>,
     header: RequestHeader,
-) -> HeaderRule {
+) -> Result<HeaderRule, CliError> {
     let rule = match host {
         Some(host) => HeaderRule::host(&host),
         None => HeaderRule::new(),
@@ -415,20 +417,35 @@ fn header_rule_from_(
         None => rule,
     };
     let alloc = std::alloc::Global;
-    match (header.key, header.value) {
+    let rule = match (header.key, header.value) {
         (HeaderKeySpec::Text(key), HeaderValueSpec::Text(value)) => rule.header(&key, &value),
         (HeaderKeySpec::Num(key), HeaderValueSpec::Text(value)) => {
+            // 数字键必须是 `abs_mptp` 唯一白名单里登记过的编码。
+            let key = StdHeaderKey::try_from(key)
+                .map_err(|_| CliError::Usage(format!("未登记的数字头键：{key:#06x}")))?;
             rule.header_entry(HeaderKey::from(key), HeaderVal::from_text(&value, alloc))
         }
-        (HeaderKeySpec::Text(key), HeaderValueSpec::Num(value)) => rule.header_entry(
-            HeaderKey::from_text(&key, alloc),
-            HeaderVal::from_u16(value),
-        ),
-        (HeaderKeySpec::Num(key), HeaderValueSpec::Num(value)) => rule.header_entry(
-            HeaderKey::from(key),
-            HeaderVal::from_u16(value),
-        ),
-    }
+        (HeaderKeySpec::Text(key), HeaderValueSpec::Num(value)) => {
+            // 数字头值同样走 `abs_mptp` 的唯一白名单。
+            let value = StdHeaderVal::try_from(value)
+                .map_err(|_| CliError::Usage(format!("未登记的数字头值：{value:#06x}")))?;
+            rule.header_entry(
+                HeaderKey::from_text(&key, alloc),
+                HeaderVal::from_std_header_val(value),
+            )
+        }
+        (HeaderKeySpec::Num(key), HeaderValueSpec::Num(value)) => {
+            let key = StdHeaderKey::try_from(key)
+                .map_err(|_| CliError::Usage(format!("未登记的数字头键：{key:#06x}")))?;
+            let value = StdHeaderVal::try_from(value)
+                .map_err(|_| CliError::Usage(format!("未登记的数字头值：{value:#06x}")))?;
+            rule.header_entry(
+                HeaderKey::from(key),
+                HeaderVal::from_std_header_val(value),
+            )
+        }
+    };
+    Result::Ok(rule)
 }
 
 /// 解析 `--header-when` 的 CONDITION：`*`、`host:<host>`、`path:<prefix>` 或 `/prefix`。
@@ -612,7 +629,7 @@ mod tests_ {
             .expect("应有 Authorization 头");
         assert_eq!(
             key.as_u16_or_str(),
-            &mptp_smux::U16OrStr::U16(0xB2)
+            &mptp_smux::U16OrStr::U16(StdHeaderKey::Authorization)
         );
         assert_eq!(
             options.header_rules[1usize].path_prefix_condition(),

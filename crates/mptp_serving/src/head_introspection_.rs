@@ -42,7 +42,7 @@ use crate::{
     auth::{AuthDecision, RequireAuth, authenticate_headers_async},
     context_::RouteResultKind,
     router_::RouteCandidates,
-    x_deps::abs_mptp::spec::{Status, access_method::AccessMethod},
+    x_deps::abs_mptp::spec::{Status, StdHeaderKey, access_method::AccessMethod},
 };
 
 /// 默认 Head 自省中间件。
@@ -141,9 +141,16 @@ where
         // 写 200 + 无体 + 临时结构头；不进入终端 405 处理器。
         let text = allowed.to_allow_value();
         let alloc = ctx.session().allocator();
+        let Result::Ok(header_key) = StdHeaderKey::try_from(K_TMP_AVAILABLE_METHODS_HEADER_KEY)
+        else {
+            // 0x009F 必须留在 `abs_mptp` 白名单里；万一被移除，上报框架错误而不是静默丢头。
+            return Result::Err(ServeError::Target {
+                detail: "临时可用方法头键 0x009F 未登记进 abs_mptp 白名单".into(),
+            });
+        };
         let mut response = ctx.response(Status::Ok);
         response.header(
-            HeaderKey::<B>::from_num(K_TMP_AVAILABLE_METHODS_HEADER_KEY),
+            HeaderKey::<B>::from(header_key),
             HeaderVal::from_text(text.as_str(), alloc),
         );
         response.no_body_async().await?;

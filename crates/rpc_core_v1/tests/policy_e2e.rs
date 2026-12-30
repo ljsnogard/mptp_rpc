@@ -35,7 +35,7 @@ use abs_art_facade::TrLocalScope;
 use abs_art_mock_clock::{ManualClock, ManualClockApi};
 use buffex_tokio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use cantok_rs::CancellationSource;
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 use gen_mcf2::gen_may_cancel_future;
 use mptp_client::{
     AuthChallengePolicy, ErrorAction, MptpClientError, MptpCookiePlugin, MptpElapsedClock,
@@ -82,7 +82,7 @@ use rpc_core_v1::{
             client::{TrMptpClient, TrRoundtripSession},
             cookies::Expiration,
             messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix, TrResponsePrefix},
-            spec::{Status, StdHeaderKey, TrHeaders, access_method::AccessMethod},
+            spec::{Status, StdHeaderKey, StdHeaderVal, TrHeaders, access_method::AccessMethod},
         },
         mm_ptr::Shared,
     },
@@ -1015,7 +1015,10 @@ where
     let mut prefix = RequestPrefix::new_in(AccessMethod::Call, "/login", Global);
     prefix
         .headers_mut(Global)
-        .set_num(StdHeaderKey::Body_Size, body.len() as u16);
+        .set_num(
+            StdHeaderKey::Body_Size,
+            StdHeaderVal::try_from(body.len() as u16).expect("测试体长必须已登记进白名单"),
+        );
     let mut session = provider
         .client_
         .request_roundtrip_async(prefix)
@@ -1163,7 +1166,10 @@ fn raw_prefix_(location: &'static str, method: AccessMethod, body: &[u8]) -> Req
     if !body.is_empty() {
         prefix
             .headers_mut(Global)
-            .set_num(StdHeaderKey::Body_Size, body.len() as u16);
+            .set_num(
+                StdHeaderKey::Body_Size,
+                StdHeaderVal::try_from(body.len() as u16).expect("测试体长必须已登记进白名单"),
+            );
     }
     prefix
 }

@@ -16,7 +16,7 @@ use core::alloc::AllocatorClone;
 use abs_str::str_alloc::String;
 use mptp_wire::{HeaderKey, HeaderVal};
 
-use abs_mptp::spec::{TrHeaders, TrHeadersMut};
+use abs_mptp::spec::{StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut};
 
 use crate::{
     client_error_::MptpClientError,
@@ -325,7 +325,11 @@ where
     pub fn header(mut self, name: &str, value: &str) -> Self {
         let alloc = self.alloc_.clone();
         let key = match standard_header_code_(name) {
-            Option::Some(code) => HeaderKey::from(code),
+            Option::Some(code) => match StdHeaderKey::try_from(code) {
+                Result::Ok(key) => HeaderKey::from(key),
+                // 表里的名字若尚未登记进 `abs_mptp` 白名单，保留为文本键而不是静默丢头。
+                Result::Err(_) => HeaderKey::from_text(name, alloc.clone()),
+            },
             Option::None => HeaderKey::from_text(name, alloc.clone()),
         };
         let value = HeaderVal::from_text(value, alloc);
@@ -335,10 +339,22 @@ where
 
     /// 追加一个数字键/数字值的请求头。
     ///
-    /// Add a numeric-key, numeric-value request header.
+    /// 数字编码只接受 `abs_mptp` 白名单里登记过的 `StdHeaderKey` / `StdHeaderVal`；
+    /// 任一未登记时整条规则被忽略（未登记编码本来也不能合法上线）。
+    ///
+    /// Add a numeric-key, numeric-value request header. Numeric codes must be registered in
+    /// the `abs_mptp` allowlist (`StdHeaderKey` / `StdHeaderVal`); if either is unregistered
+    /// the entry is ignored, since unregistered codes cannot legally go on the wire.
     pub fn header_num(mut self, key: u16, value: u16) -> Self {
-        self.headers_
-            .push((HeaderKey::from_num(key), HeaderVal::from_u16(value)));
+        let (Result::Ok(key), Result::Ok(value)) =
+            (StdHeaderKey::try_from(key), StdHeaderVal::try_from(value))
+        else {
+            return self;
+        };
+        self.headers_.push((
+            HeaderKey::from(key),
+            HeaderVal::from_std_header_val(value),
+        ));
         self
     }
 
@@ -398,16 +414,19 @@ where
             return Result::Ok(());
         }
         for (key, value) in self.headers_.iter() {
-            let key_ref = header_key_ref_(key);
+            // 未登记的数字键/值无法表示成语义头视图，跳过（它们本来也不能合法上线）。
+            let (Option::Some(key_ref), Option::Some(value_ref)) =
+                (header_key_ref_(key), header_value_ref_(value))
+            else {
+                continue;
+            };
             let present = request
                 .headers()
                 .is_some_and(|headers| headers.try_get_header(key_ref).is_some());
             if present {
                 continue;
             }
-            request
-                .headers_mut()
-                .add_header(key_ref, header_value_ref_(value));
+            request.headers_mut().add_header(key_ref, value_ref);
         }
         Result::Ok(())
     }

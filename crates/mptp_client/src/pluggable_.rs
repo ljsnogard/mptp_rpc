@@ -31,7 +31,7 @@ use abs_mptp::{
     client::{RoundtripState, TrMptpClient, TrMptpCloseReqSession, TrRoundtripSession},
     messaging::{RequestReplayability, TrMsgPrefix, TrRequestPrefix},
     spec::{
-        HeaderKeyRef, Status, StdHeaderKey, TrHeaders, TrHeadersMut,
+        HeaderKeyRef, HeaderValueRef, Status, StdHeaderKey, TrHeaders, TrHeadersMut,
         access_method::AccessMethod,
     },
 };
@@ -64,7 +64,7 @@ use crate::{
         TrMptpErrorPolicy, TrMptpPluginsManager, TrMptpRedirectPolicy,
         TrMptpRequestInitialiser,
     },
-    util_::{copy_headers_, header_value_ref_},
+    util_::copy_headers_,
     x_deps::{abs_buff, abs_cancel, abs_mptp, abs_str, gen_mcf2, mptp_wire},
 };
 
@@ -797,7 +797,15 @@ where
         && let Option::Some(values) = template.try_get_std_headers(key)
     {
         for value in values {
-            working.add_header(key_ref, header_value_ref_(value));
+            let value_ref = match value {
+                HeaderVal::Std(val) => HeaderValueRef::Std(*val),
+                HeaderVal::Num(num) => HeaderValueRef::Num(*num),
+                HeaderVal::Obj(obj) => HeaderValueRef::Obj {
+                    type_id: obj.type_id(),
+                    data: obj.data(),
+                },
+            };
+            working.add_header(key_ref, value_ref);
         }
     }
 }
@@ -1818,6 +1826,12 @@ mod tests_ {
         x_deps::{abs_mm, mm_ptr},
     };
 
+    /// 测试用：从已登记的裸 `u16` 构造 `StdHeaderVal`（未登记则 panic）。
+    /// Test helper: build `StdHeaderVal` from a registered raw `u16` (panics otherwise).
+    fn std_val_(num: u16) -> StdHeaderVal {
+        StdHeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
+
     type Events_ = Rc<RefCell<Vec<&'static str>>>;
 
     fn events_() -> Events_ {
@@ -1886,7 +1900,7 @@ mod tests_ {
             if self.write_body_size_ {
                 headers.add_header(
                     HeaderKeyRef::from(StdHeaderKey::Body_Size),
-                    HeaderValueRef::Num(999u16),
+                    HeaderValueRef::Std(std_val_(999u16)),
                 );
             }
             if self.write_auth_ {
@@ -2211,7 +2225,7 @@ mod tests_ {
             );
             headers.add_header(
                 HeaderKeyRef::from(StdHeaderKey::Body_Size),
-                HeaderValueRef::Num(12u16),
+                HeaderValueRef::Std(std_val_(12u16)),
             );
             headers.add_header(
                 HeaderKeyRef::from(StdHeaderKey::Accept),
@@ -2820,14 +2834,14 @@ mod tests_ {
 
         let mut zero = RequestPrefix::new_in(AccessMethod::View, "/zero", alloc::alloc::Global);
         zero.headers_mut(alloc::alloc::Global)
-            .set_num(StdHeaderKey::Body_Size, 0u16);
+            .set_num(StdHeaderKey::Body_Size, std_val_(0u16));
         assert!(!body_declared_(&template_(zero)));
 
         let mut chunked =
             RequestPrefix::new_in(AccessMethod::View, "/chunked", alloc::alloc::Global);
         chunked.headers_mut(alloc::alloc::Global).set_num(
             StdHeaderKey::Body_Transfer,
-            StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+            StdHeaderVal::Body_Transfer_Chunked,
         );
         assert!(body_declared_(&template_(chunked)));
     }

@@ -109,13 +109,13 @@ pub struct Suffix<'a, R> {
 ///
 /// ```
 /// use abs_mptp::client::{TrRoundtripSession, config::TrConfig};
-/// use mptp_msging::{TrRequestBodySend, x_deps::*};
+/// use mptp_msging::{TrSendRequestBody, x_deps::*};
 ///
 /// fn assert_body_send<'a, C, S, B>()
 /// where
 ///     C: TrConfig,
 ///     S: TrRoundtripSession<'a, C>,
-///     B: TrRequestBodySend<'a, C, S>,
+///     B: TrSendRequestBody<'a, C, S>,
 /// {
 /// }
 /// ```
@@ -147,13 +147,13 @@ where
 ///
 /// ```
 /// use abs_mptp::client::{TrRoundtripSession, config::TrConfig};
-/// use mptp_msging::{TrRequestSuffixSend, x_deps::*};
+/// use mptp_msging::{TrSendRequestSuffix, x_deps::*};
 ///
 /// fn assert_suffix_send<'a, C, S, B>()
 /// where
 ///     C: TrConfig,
 ///     S: TrRoundtripSession<'a, C>,
-///     B: TrRequestSuffixSend<'a, C, S>,
+///     B: TrSendRequestSuffix<'a, C, S>,
 /// {
 /// }
 /// ```

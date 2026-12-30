@@ -32,7 +32,7 @@ use abs_mptp::{
         config as client_config,
     },
     messaging::{TrMsgPrefix, TrRequestPrefix, TrResponsePrefix},
-    spec::{StdHeaderKey, access_method::AccessMethod},
+    spec::{StdHeaderKey, StdHeaderVal, access_method::AccessMethod},
 };
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
@@ -43,7 +43,7 @@ use crate::{
         self, BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody,
         TrSendRequestBody, TrSendRequestSuffix,
     },
-    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_wire}
+    x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_wire},
 };
 
 /// 客户端请求 builder。
@@ -107,6 +107,10 @@ where
 }
 
 /// 把前缀写成「定长体」声明；`size == 0` 时清掉两个体头（等价于没有体）。
+///
+/// `Body_Size` 只能写 `StdHeaderVal` 白名单里登记的长度；超过 `u16::MAX` 或未登记的长度
+/// 退回分块声明。头表决定体计划，所以即使发起方是字节体 / 定长体，会话也会按分块发送，
+/// 不会被静默截断。
 fn set_sized_header_<B>(prefix: &mut RequestPrefix<B>, size: usize, alloc: B)
 where
     B: AllocatorClone,
@@ -116,10 +120,13 @@ where
         .remove(StdHeaderKey::Body_Transfer);
     if size == 0usize {
         prefix.headers_mut(alloc).remove(StdHeaderKey::Body_Size);
-    } else if let Result::Ok(size) = u16::try_from(size) {
+    } else if let Option::Some(value) = u16::try_from(size)
+        .ok()
+        .and_then(|raw| StdHeaderVal::try_from(raw).ok())
+    {
         prefix
             .headers_mut(alloc)
-            .set_num(StdHeaderKey::Body_Size, size);
+            .set_num(StdHeaderKey::Body_Size, value);
     } else {
         set_chunked_header_(prefix, alloc);
     }
@@ -135,7 +142,7 @@ where
         .remove(StdHeaderKey::Body_Size);
     prefix.headers_mut(alloc).set_num(
         StdHeaderKey::Body_Transfer,
-        abs_mptp::spec::StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+        StdHeaderVal::Body_Transfer_Chunked,
     );
 }
 

@@ -62,7 +62,7 @@ pub mod x_deps {
     pub use abs_rpc_serv;
     pub use buffex;
     pub use buffex::x_deps::{abs_async_iter, abs_buff, abs_cancel, anylr, funty, gen_mcf2};
-    pub use denco_macro;
+    pub use denco_derive;
     pub use futures;
     pub use mm_ptr;
     pub use mp_denco;

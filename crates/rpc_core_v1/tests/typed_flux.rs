@@ -12,7 +12,7 @@ use std::alloc::Global;
 
 use abs_denco::{
     driver::buffex::{XtBuffReadDecode, XtBuffWriteEncode},
-    message::{DecodeCtx, TrDecode, TrEncode},
+    message::{DecodeCtx, TrDecode, TrEncodeExt},
 };
 use futures::executor::block_on;
 use mp_denco::message::{MpDecoder, MpEncoder};
@@ -40,7 +40,7 @@ async fn encode_two_(a: &str, b: &str) -> Vec<u8> {
         for text in [a, b] {
             let value = text.to_string();
             let mut encoder = MpEncoder::new(
-                TrEncode::encoder_with_ctx(&value, K_BODY_MESSAGE),
+                value.encoder_with_ctx(K_BODY_MESSAGE),
                 K_BODY_FORMAT,
             );
             sink.encode_async::<_, String>(&mut encoder)

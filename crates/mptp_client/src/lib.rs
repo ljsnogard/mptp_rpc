@@ -66,7 +66,5 @@ pub mod x_deps {
     pub use atomic_sync;
     pub use cantok_rs;
     pub use mptp_smux;
-    pub use mptp_smux::x_deps::{
-        abs_buff, abs_cancel, abs_mm, abs_mptp, abs_str, gen_mcf2, mm_ptr, mptp_wire,
-    };
+    pub use mptp_smux::x_deps::*;
 }

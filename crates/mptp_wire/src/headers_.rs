@@ -8,11 +8,13 @@
 //!
 //! # 键与值
 //!
-//! 键仍然是「数字或字符串」：[`HeaderKey`] 是 [`U16OrStr`] 的别名，数字形态是协议
-//! 标准键值（`u16`），字符串形态是 `abs_str::String<A>`。值改用 [`HeaderVal`]，它只有
-//! 两种形态：
+//! 键仍然是「数字或字符串」：[`HeaderKey`] 是 [`U16OrStr`] 的别名，数字形态是语义
+//! 类型 [`StdHeaderKey`]（线上仍写裸 `u16`），字符串形态是 `abs_str::String<A>`。值改用
+//! [`HeaderVal`]，它有三种形态：
 //!
-//! - [`HeaderVal::from_u16`]：简单标准头值（`Body_Size`、`Body_Transfer`……）；
+//! - [`HeaderVal::Std`]：已登记数字形态，保存 [`StdHeaderVal`]（合法编码来自 `abs_mptp`
+//!   的唯一白名单，未登记的 `u16` 经 [`StdHeaderVal::try_from`] 拒绝；线上仍写裸 `u16`）；
+//! - [`HeaderVal::Num`]：兼容保留的裸 `u16` 数字形态；写上线时仍走同一白名单校验；
 //! - [`HeaderVal::from_obj`]：复杂值，承载 `abs_mptp::spec::ObjEnvelope` 的
 //!   MessagePack 字节流与逻辑类型 `type_id`。
 //!
@@ -38,33 +40,32 @@ use alloc::{
 };
 use core::{
     alloc::{Allocator, AllocatorClone},
+    cmp::Ordering,
     borrow::Borrow,
     fmt,
 };
 
 use abs_denco::{
     TrDecode,
+    adapters::TryFromInto,
     de::{TrBorrowingDecodeMachine, TrBorrowingDecoder},
     en::{EncodeMachineStatus, TrEncodeMachine, TrEncoder},
     message::DecodeCtx,
 };
 use abs_mptp::spec::{
-    HeaderKeyRef, HeaderValueRef, StdHeaderKey, StdHeaderVal, TrHeaders, TrHeadersMut,
-    TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
+    HeaderKeyRef, HeaderValueRef, InvalidStdHeaderCode, StdHeaderKey, StdHeaderVal, TrHeaders,
+    TrHeadersMut, TrNumOrObj, TrNumOrStr, TrTypedEnvelope,
 };
 use abs_str::String;
-use denco_macro::{Decode, Encode, TrHasTypeId};
+use denco_derive::{Decode, Encode, TrHasTypeId};
 
 use super::num_or_str_::U16OrStr;
-use crate::x_deps::{
-    abs_buff::{TrBuffRead, TrBuffWrite},
-    abs_cancel::TrCancellationToken,
-};
 use crate::{
     error_::MessagingError,
-    io_::{
-        decode_value_async_, decode_value_with_prefix_async_, encode_value_async_, format_config_,
-        read_byte_async_, write_all_async_,
+    io_,
+    x_deps::{
+        abs_buff::{TrBuffRead, TrBuffWrite},
+        abs_cancel::TrCancellationToken,
     },
 };
 
@@ -84,11 +85,28 @@ pub type HeaderKey<A> = U16OrStr<String<A>>;
 /// 字节流」这一条协议形状。
 pub const K_TEXT_HEADER_TYPE_ID: u32 = <str as abs_denco::type_id::TrHasTypeId>::TYPE_ID_32;
 
+/// 头值：已登记数字形态（[`HeaderVal::Std`]）、兼容保留的裸数字形态
+/// （[`HeaderVal::Num`]）或带逻辑类型标识的对象形态（[`HeaderVal::Obj`]）。
+///
+/// [`StdHeaderVal`]（以及 [`HeaderVal::try_from`]）只接受 `abs_mptp` 登记的编码；未登记的
+/// `u16` 在 [`HeaderVal::try_from`] / [`StdHeaderVal::try_from`] 处被拒绝；
+/// [`HeaderVal::Num`] 可承载裸 `u16`，但写上线时仍会经过同一白名单校验。对象形态承载已
+/// 分配的 MessagePack 字节流与 `type_id`。
+///
+/// A header value: a validated numeric form ([`HeaderVal::Std`]), a compatibility raw
+/// numeric form ([`HeaderVal::Num`]) or an object form ([`HeaderVal::Obj`]) carrying a
+/// logical type id and allocated MessagePack bytes. [`StdHeaderVal`] and
+/// [`HeaderVal::try_from`] accept only the codes registered in `abs_mptp`; raw
+/// [`HeaderVal::Num`] values are still checked against the same allowlist when written to
+/// the wire.
 pub enum HeaderVal<A = Global>
 where
     A: Allocator,
 {
-    /// 数字形态。
+    /// 数字形态：语义类型 [`StdHeaderVal`]，合法编码来自 `abs_mptp` 的唯一白名单；
+    /// 线上仍写裸 `u16`。
+    Std(StdHeaderVal),
+
     Num(u16),
 
     /// 对象形态：逻辑类型 + 已由 `A` 分配的 MessagePack 字节流。
@@ -96,25 +114,15 @@ where
 }
 
 impl<A: Allocator> HeaderVal<A> {
-    /// 由标准头的固定取值构造数字形态。
+    /// 由已登记的语义头值构造数字形态。
     ///
-    /// Build the numeric form from a standard-header value.
+    /// Build the numeric form from a registered semantic header value.
     pub const fn from_std_header_val(v: StdHeaderVal) -> Self {
-        Self::from_u16(v.into_inner())
+        HeaderVal::<A>::Std(v)
     }
 
-    /// 由裸 `u16` 构造数字形态（不校验它是否是标准值）。
-    ///
-    /// Build the numeric form from a bare `u16` without checking its standard meaning.
-    pub const fn from_u16(num: u16) -> Self {
-        HeaderVal::<A>::Num(num)
-    }
-
-    /// [`HeaderVal::from_u16`] 的兼容别名。
-    ///
-    /// Compatibility alias for [`HeaderVal::from_u16`].
-    pub const fn from_num(num: u16) -> Self {
-        HeaderVal::<A>::Num(num)
+    pub const fn from_number(n: u16) -> Self {
+        HeaderVal::Num(n)
     }
 
     /// 由 `type_id` 与**已分配**的 MessagePack 字节流构造对象形态。
@@ -145,13 +153,40 @@ impl<A: Allocator> HeaderVal<A> {
         HeaderVal::from_obj(K_TEXT_HEADER_TYPE_ID, data)
     }
 
-    /// 数字形态的取值；对象形态返回 `None`。
+    fn from_header_value_ref_in(value: HeaderValueRef<'_>, alloc: A) -> Self {
+        match value {
+            HeaderValueRef::Std(val) => HeaderVal::Std(val),
+            HeaderValueRef::Num(num) => match StdHeaderVal::try_from(num) {
+                Result::Ok(val) => HeaderVal::Std(val),
+                Result::Err(_) => HeaderVal::Num(num),
+            },
+            HeaderValueRef::Text(text) => HeaderVal::from_text(text, alloc),
+            HeaderValueRef::Obj { type_id, data } => {
+                HeaderVal::from_bytes(type_id, data, alloc)
+            }
+        }
+    }
+
+    /// 数字形态的原始 `u16` 取值；对象形态返回 `None`。
     ///
-    /// The numeric value, or `None` for the object form.
+    /// The raw `u16` of the numeric form, or `None` for the object form.
     pub const fn as_num(&self) -> Option<u16> {
         match self {
+            HeaderVal::Std(val) => Option::Some(val.into_inner()),
             HeaderVal::Num(num) => Option::Some(*num),
-            _ => Option::None,
+            HeaderVal::Obj(_) => Option::None,
+        }
+    }
+
+    /// 数字形态的语义类型；裸 `u16` 已登记时也能还原，对象形态返回 `None`。
+    ///
+    /// The semantic numeric value; a registered raw `u16` also resolves, while the object
+    /// form returns `None`.
+    pub fn as_std_header_val(&self) -> Option<StdHeaderVal> {
+        match self {
+            HeaderVal::Std(val) => Option::Some(*val),
+            HeaderVal::Num(num) => StdHeaderVal::try_from(*num).ok(),
+            HeaderVal::Obj(_) => Option::None,
         }
     }
 
@@ -227,6 +262,7 @@ impl<A: Allocator> HeaderVal<A> {
     /// Copy this header value onto another allocator; object payloads are re-allocated.
     pub fn realloc_in<B: Allocator>(&self, alloc: B) -> HeaderVal<B> {
         match self {
+            HeaderVal::Std(val) => HeaderVal::Std(*val),
             HeaderVal::Num(num) => HeaderVal::Num(*num),
             HeaderVal::Obj(obj) => HeaderVal::from_bytes(obj.type_id(), obj.data(), alloc),
         }
@@ -236,7 +272,11 @@ impl<A: Allocator> HeaderVal<A> {
 impl<A: Allocator> fmt::Debug for HeaderVal<A> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            HeaderVal::Num(num) => formatter.debug_tuple("Num").field(num).finish(),
+            HeaderVal::Std(val) => val.fmt(formatter),
+            HeaderVal::Num(num) => formatter
+                .debug_tuple("Num")
+                .field(num)
+                .finish(),
             HeaderVal::Obj(obj) => formatter
                 .debug_struct("Obj")
                 .field("type_id", &obj.type_id())
@@ -249,7 +289,10 @@ impl<A: Allocator> fmt::Debug for HeaderVal<A> {
 impl<A: Allocator> PartialEq for HeaderVal<A> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            (HeaderVal::Std(left), HeaderVal::Std(right)) => left == right,
             (HeaderVal::Num(left), HeaderVal::Num(right)) => left == right,
+            (HeaderVal::Std(left), HeaderVal::Num(right)) => left.as_u16() == right,
+            (HeaderVal::Num(left), HeaderVal::Std(right)) => left == right.as_u16(),
             (HeaderVal::Obj(left), HeaderVal::Obj(right)) => {
                 left.type_id() == right.type_id() && left.data() == right.data()
             }
@@ -269,13 +312,22 @@ impl<A: Allocator> PartialOrd for HeaderVal<A> {
 impl<A: Allocator> Ord for HeaderVal<A> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         match (self, other) {
+            (HeaderVal::Std(left), HeaderVal::Std(right)) => left.cmp(right),
             (HeaderVal::Num(left), HeaderVal::Num(right)) => left.cmp(right),
-            (HeaderVal::Num(_), HeaderVal::Obj(_)) => core::cmp::Ordering::Less,
-            (HeaderVal::Obj(_), HeaderVal::Num(_)) => core::cmp::Ordering::Greater,
+            // --
+            (HeaderVal::Std(left), HeaderVal::Num(right)) => left.as_u16().cmp(right),
+            (HeaderVal::Num(left), HeaderVal::Std(right)) => left.cmp(right.as_u16()),
+            // --
+            (HeaderVal::Num(_), HeaderVal::Obj(_)) => Ordering::Less,
+            (HeaderVal::Obj(_), HeaderVal::Num(_)) => Ordering::Greater,
+            // --
             (HeaderVal::Obj(left), HeaderVal::Obj(right)) => left
                 .type_id()
                 .cmp(&right.type_id())
                 .then_with(|| left.data().cmp(right.data())),
+            // --
+            (HeaderVal::Std(_), HeaderVal::Obj(_)) => Ordering::Less,
+            (HeaderVal::Obj(_), HeaderVal::Std(_)) => Ordering::Greater,
         }
     }
 }
@@ -283,6 +335,7 @@ impl<A: Allocator> Ord for HeaderVal<A> {
 impl<A: Allocator + Clone> Clone for HeaderVal<A> {
     fn clone(&self) -> Self {
         match self {
+            HeaderVal::Std(val) => HeaderVal::Std(*val),
             HeaderVal::Num(num) => HeaderVal::Num(*num),
             HeaderVal::Obj(obj) => HeaderVal::Obj(obj.clone()),
         }
@@ -295,12 +348,25 @@ impl<A: Allocator> From<StdHeaderVal> for HeaderVal<A> {
     }
 }
 
+impl<A: Allocator> TryFrom<u16> for HeaderVal<A> {
+    type Error = InvalidStdHeaderCode;
+
+    /// 数字形态构造走 [`StdHeaderVal::try_from`] 的唯一白名单；未登记的数字头值非法。
+    ///
+    /// Numeric construction goes through the single [`StdHeaderVal::try_from`] allowlist;
+    /// unregistered numeric header values are rejected.
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        Result::Ok(HeaderVal::Std(StdHeaderVal::try_from(value)?))
+    }
+}
+
 impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
     type NumType = u16;
     type ObjType = ObjEnvelope<A>;
 
     fn try_as_num(&self) -> Result<&Self::NumType, &Self::ObjType> {
         match self {
+            HeaderVal::Std(val) => Result::Ok(val.as_u16()),
             HeaderVal::Num(num) => Result::Ok(num),
             HeaderVal::Obj(obj) => Result::Err(obj),
         }
@@ -310,11 +376,13 @@ impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
         match self {
             HeaderVal::Obj(obj) => Result::Ok(obj),
             HeaderVal::Num(num) => Result::Err(num),
+            HeaderVal::Std(val) => Result::Err(val.as_u16()),
         }
     }
 
     fn try_match_num(self) -> Result<Self::NumType, Self::ObjType> {
         match self {
+            HeaderVal::Std(val) => Result::Ok(val.into_inner()),
             HeaderVal::Num(num) => Result::Ok(num),
             HeaderVal::Obj(obj) => Result::Err(obj),
         }
@@ -324,6 +392,7 @@ impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
         match self {
             HeaderVal::Obj(obj) => Result::Ok(obj),
             HeaderVal::Num(num) => Result::Err(num),
+            HeaderVal::Std(val) => Result::Err(val.into_inner()),
         }
     }
 }
@@ -340,18 +409,19 @@ impl<A: Allocator> TrNumOrObj for HeaderVal<A> {
 /// # Examples
 ///
 /// ```
+/// use abs_mptp::spec::{StdHeaderKey, StdHeaderVal};
 /// use mptp_wire::{HeaderKey, HeaderVal, Headers};
 /// use std::alloc::Global;
 ///
 /// let mut headers = Headers::new_in(Global);
-/// headers.set_num(abs_mptp::spec::StdHeaderKey::Body_Size, 12);
-/// headers.set_num(abs_mptp::spec::StdHeaderKey::Body_Type, 1);
+/// headers.set_num(StdHeaderKey::Body_Size, StdHeaderVal::try_from(12).expect("已登记长度"));
+/// headers.set_num(StdHeaderKey::Body_Type, StdHeaderVal::Mime_Body_Type_MsgPack);
 ///
 /// let custom = HeaderKey::from_text("x-custom", Global);
-/// headers.set(custom.clone(), HeaderVal::from_num(7));
+/// headers.set(custom.clone(), HeaderVal::try_from(7).expect("已登记头值"));
 ///
 /// assert_eq!(headers.body_size(), Some(12usize));
-/// assert_eq!(headers.try_get(custom), Some(&HeaderVal::from_num(7)));
+/// assert_eq!(headers.try_get(custom), Some(&HeaderVal::try_from(7).expect("已登记头值")));
 /// ```
 pub struct Headers<A>
 where
@@ -411,12 +481,12 @@ impl<A: AllocatorClone> Headers<A> {
     /// # Examples
     ///
     /// ```
-    /// use abs_mptp::spec::StdHeaderKey;
+    /// use abs_mptp::spec::{StdHeaderKey, StdHeaderVal};
     /// use mptp_wire::Headers;
     /// use std::alloc::Global;
     ///
     /// let mut source = Headers::new_in(Global);
-    /// source.set_num(StdHeaderKey::Body_Size, 12);
+    /// source.set_num(StdHeaderKey::Body_Size, StdHeaderVal::try_from(12).expect("已登记长度"));
     ///
     /// let other = Global;
     /// let copied: Headers<&Global> = source.realloc_in(&other);
@@ -487,13 +557,26 @@ impl<A: AllocatorClone> Headers<A> {
     }
 
     /// 按标准键写一个数字值（覆盖已有值）。
-    pub fn set_num(&mut self, key: StdHeaderKey, num: u16) {
-        self.set(HeaderKey::from(key), HeaderVal::from_u16(num));
+    ///
+    /// 数字值必须是已通过唯一白名单校验的 [`StdHeaderVal`]；从裸 `u16` 构造时使用
+    /// [`StdHeaderVal::try_from`]。
+    ///
+    /// Write a numeric value under a standard key (replacing existing values). The value
+    /// must be a validated [`StdHeaderVal`]; use [`StdHeaderVal::try_from`] for a raw
+    /// `u16`.
+    pub fn set_num(&mut self, key: StdHeaderKey, num: StdHeaderVal) {
+        self.set(HeaderKey::from(key), HeaderVal::Std(num));
     }
 
     /// 按标准键追加一个数字值（保留已有值）。
-    pub fn add_num(&mut self, key: StdHeaderKey, num: u16) {
-        self.add(HeaderKey::from(key), HeaderVal::from_u16(num));
+    ///
+    /// `num` 必须是已登记的 [`StdHeaderVal`]；外部裸 `u16` 先经
+    /// [`StdHeaderVal::try_from`] 校验。
+    ///
+    /// Append a numeric value under a standard key. `num` must be a registered
+    /// [`StdHeaderVal`]; validate raw `u16` through [`StdHeaderVal::try_from`] first.
+    pub fn add_num(&mut self, key: StdHeaderKey, num: StdHeaderVal) {
+        self.add(HeaderKey::from(key), HeaderVal::Std(num));
     }
 
     /// 按任意头键写一个值（覆盖该键的全部旧值）。
@@ -646,7 +729,7 @@ impl<A: AllocatorClone> Headers<A> {
         self.map_
             .iter()
             .filter_map(|(key, values)| match key.as_u16_or_str() {
-                U16OrStr::U16(code) => Option::Some((StdHeaderKey::new(*code), values)),
+                U16OrStr::U16(key) => Option::Some((*key, values)),
                 U16OrStr::Str(_) => Option::None,
             })
             .flat_map(|(key, values)| values.iter().map(move |val| (key, val)))
@@ -672,8 +755,7 @@ impl<A: AllocatorClone> Headers<A> {
         let Option::Some(val) = self.try_get_val(StdHeaderKey::Body_Transfer) else {
             return false;
         };
-        val.as_num()
-            .map(StdHeaderVal::from)
+        val.as_std_header_val()
             .is_some_and(|code| code == StdHeaderVal::Body_Transfer_Chunked)
     }
 }
@@ -685,15 +767,15 @@ impl<A: AllocatorClone> TrHeaders for Headers<A> {
 
     fn try_get_headers(&self, key: HeaderKeyRef<'_>) -> Option<impl Iterator<Item = &Self::Val>> {
         match key {
-            HeaderKeyRef::Num(code) => self
+            HeaderKeyRef::Num(key) => self
                 .map_
-                .get(&HeaderKey::from(code))
+                .get(&HeaderKey::from(key))
                 .map(|values| values.iter()),
-            HeaderKeyRef::Text(name) => self.map_.iter().find_map(|(stored, values)| {
-                match stored.as_u16_or_str() {
-                    U16OrStr::Str(text) if **text == *name => Option::Some(values.iter()),
-                    _ => Option::None,
-                }
+            HeaderKeyRef::Text(name) => self.map_.iter().find_map(|(stored, values)| match stored
+                .as_u16_or_str()
+            {
+                U16OrStr::Str(text) if **text == *name => Option::Some(values.iter()),
+                _ => Option::None,
             }),
         }
     }
@@ -713,16 +795,10 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
     fn add_header(&mut self, key: HeaderKeyRef<'_>, value: HeaderValueRef<'_>) {
         let alloc = self.map_.allocator().clone();
         let key_ = match key {
-            HeaderKeyRef::Num(code) => HeaderKey::from(code),
+            HeaderKeyRef::Num(key) => HeaderKey::from(key),
             HeaderKeyRef::Text(name) => HeaderKey::from_text(name, alloc.clone()),
         };
-        let value_ = match value {
-            HeaderValueRef::Num(code) => HeaderVal::from_u16(code),
-            HeaderValueRef::Text(text) => HeaderVal::from_text(text, alloc.clone()),
-            HeaderValueRef::Obj { type_id, data } => {
-                HeaderVal::from_bytes(type_id, data, alloc.clone())
-            }
-        };
+        let value_ = HeaderVal::from_header_value_ref_in(value, alloc);
         self.add(key_, value_);
     }
 
@@ -733,23 +809,17 @@ impl<A: AllocatorClone> TrHeadersMut for Headers<A> {
     ) -> Option<Self::OwnedValues> {
         let alloc = self.map_.allocator().clone();
         let key_ = match key {
-            HeaderKeyRef::Num(code) => HeaderKey::from(code),
+            HeaderKeyRef::Num(key) => HeaderKey::from(key),
             HeaderKeyRef::Text(name) => HeaderKey::from_text(name, alloc.clone()),
         };
-        let value_ = match value {
-            HeaderValueRef::Num(code) => HeaderVal::from_u16(code),
-            HeaderValueRef::Text(text) => HeaderVal::from_text(text, alloc.clone()),
-            HeaderValueRef::Obj { type_id, data } => {
-                HeaderVal::from_bytes(type_id, data, alloc.clone())
-            }
-        };
+        let value_ = HeaderVal::from_header_value_ref_in(value, alloc);
         self.replace_values_(key_, value_)
     }
 
     fn remove_header(&mut self, key: HeaderKeyRef<'_>) -> Option<Self::OwnedValues> {
         let alloc = self.map_.allocator().clone();
         let key_ = match key {
-            HeaderKeyRef::Num(code) => HeaderKey::from(code),
+            HeaderKeyRef::Num(key) => HeaderKey::from(key),
             HeaderKeyRef::Text(name) => HeaderKey::from_text(name, alloc),
         };
         self.remove_values_(&key_)
@@ -901,16 +971,16 @@ where
 {
     if count <= 15usize {
         let head = [K_MP_FIXMAP_BASE | (count as u8)];
-        return write_all_async_(tx, &head, cancel).await;
+        return io_::write_all_async_(tx, &head, cancel).await;
     }
     if count <= u16::MAX as usize {
         let head = (count as u16).to_be_bytes();
-        return write_all_async_(tx, &[K_MP_MAP16, head[0usize], head[1usize]], cancel).await;
+        return io_::write_all_async_(tx, &[K_MP_MAP16, head[0usize], head[1usize]], cancel).await;
     }
     let head = u32::try_from(count)
         .map_err(|_| MessagingError::Contract)?
         .to_be_bytes();
-    write_all_async_(
+    io_::write_all_async_(
         tx,
         &[
             K_MP_MAP32,
@@ -969,24 +1039,28 @@ where
     for (key, val) in headers.iter() {
         match key.try_as_num() {
             Result::Ok(code) => {
-                let code: u16 = u16::from(Into::<StdHeaderKey>::into(*code));
-                encode_value_async_(tx, &code, cancel.child_token()).await?;
+                let raw: u16 = (*code).into();
+                let key = StdHeaderKey::try_from(raw)
+                    .map_err(|_| MessagingError::InvalidHeaderCode { code: raw })?;
+                io_::encode_value_async_(tx, &key.into_inner(), cancel.child_token()).await?;
             }
             Result::Err(text) => {
-                encode_value_async_(tx, &text, cancel.child_token()).await?;
+                io_::encode_value_async_(tx, &text, cancel.child_token()).await?;
             }
         }
         match val.try_as_num() {
             Result::Ok(num) => {
-                let code = Into::<StdHeaderVal>::into(*num).into_inner();
-                encode_value_async_(tx, &code, cancel.child_token()).await?;
+                let raw: u16 = (*num).into();
+                let value = StdHeaderVal::try_from(raw)
+                    .map_err(|_| MessagingError::InvalidHeaderCode { code: raw })?;
+                io_::encode_value_async_(tx, &value.into_inner(), cancel.child_token()).await?;
             }
             Result::Err(obj) => {
-                write_all_async_(tx, &[K_MP_FIXARRAY2], cancel.child_token()).await?;
+                io_::write_all_async_(tx, &[K_MP_FIXARRAY2], cancel.child_token()).await?;
                 let type_id = obj.type_id();
-                encode_value_async_(tx, &type_id, cancel.child_token()).await?;
+                io_::encode_value_async_(tx, &type_id, cancel.child_token()).await?;
                 let data = obj.data();
-                encode_value_async_(tx, &data, cancel.child_token()).await?;
+                io_::encode_value_async_(tx, &data, cancel.child_token()).await?;
             }
         }
     }
@@ -1004,7 +1078,7 @@ where
     R: TrBuffRead<u8>,
     K: TrCancellationToken,
 {
-    let first = read_byte_async_(rx, cancel.child_token()).await?;
+    let first = io_::read_byte_async_(rx, cancel.child_token()).await?;
     if first == K_MP_NIL {
         return Result::Ok(Option::None);
     }
@@ -1013,22 +1087,22 @@ where
     for _ in 0..count {
         // 头键是叶子级无 tag 联合：token 层按首 tag 收敛到 U16 / STRING，
         // 再交给 `U16OrStr<String<A>>` 的 `TrDecode` 子机。
-        let key = decode_value_async_(
+        let key = io_::decode_value_async_(
             rx,
             <HeaderKey<A> as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-                format_config_().message,
+                io_::format_config_().message,
                 arena.clone(),
             )),
             cancel.child_token(),
         )
         .await?;
 
-        let tag = read_byte_async_(rx, cancel.child_token()).await?;
+        let tag = io_::read_byte_async_(rx, cancel.child_token()).await?;
         let val = if tag == K_MP_FIXARRAY2 {
-            let obj = decode_value_with_prefix_async_(
+            let obj = io_::decode_value_with_prefix_async_(
                 rx,
                 <ObjEnvelope<A> as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-                    format_config_().message,
+                    io_::format_config_().message,
                     arena.clone(),
                 )),
                 Option::Some(tag),
@@ -1037,18 +1111,21 @@ where
             .await?;
             HeaderVal::Obj(obj)
         } else if is_uint_tag_(tag) {
-            HeaderVal::from_u16(
-                decode_value_with_prefix_async_(
-                    rx,
-                    <u16 as TrDecode>::decoder_with_ctx(DecodeCtx::value(
-                        format_config_().message,
-                        Global,
-                    )),
-                    Option::Some(tag),
-                    cancel.child_token(),
-                )
-                .await?,
+            // 数字头值经 denco 的 `TryFromInto<u16>` 适配器调用
+            // `StdHeaderVal::try_from`：合法值原样包成 `StdHeaderVal`，未登记的值由
+            // 适配器上报 `ValidationFailed`，不在这里重新实现校验。
+            let value: StdHeaderVal = io_::decode_value_with_prefix_async_(
+                rx,
+                <TryFromInto<u16> as TrDecode<StdHeaderVal>>::decoder_with_ctx(
+                    DecodeCtx::value(
+                        io_::format_config_().message,
+                        Global, // FIXME: 为什么这里只能是 Global
+                )),
+                Option::Some(tag),
+                cancel.child_token(),
             )
+            .await?;
+            HeaderVal::Std(value)
         } else {
             return Result::Err(MessagingError::BadTag { tag });
         };
@@ -1071,6 +1148,24 @@ mod tests_ {
         abs_buff::{SliceBuffRead, SliceBuffWrite, buffer::TrProducerState},
         abs_cancel::NonCancellableToken,
     };
+
+    /// 测试用：从已登记的裸 `u16` 构造 `HeaderVal`（未登记则 panic）。
+    /// Test helper: build `HeaderVal` from a registered raw `u16` (panics otherwise).
+    fn num_val_(num: u16) -> HeaderVal<Global> {
+        HeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
+
+    /// 测试用：从已登记的裸 `u16` 构造 `StdHeaderVal`（未登记则 panic）。
+    /// Test helper: build `StdHeaderVal` from a registered raw `u16` (panics otherwise).
+    fn std_val_(num: u16) -> StdHeaderVal {
+        StdHeaderVal::try_from(num).expect("测试头值必须已登记进白名单")
+    }
+
+    /// 测试用：从已登记的裸 `u16` 构造 `StdHeaderKey`（未登记则 panic）。
+    /// Test helper: build `StdHeaderKey` from a registered raw `u16` (panics otherwise).
+    fn std_key_(num: u16) -> StdHeaderKey {
+        StdHeaderKey::try_from(num).expect("测试头键必须已登记进白名单")
+    }
 
     /// 立即完成的测试执行器：所有操作都是纯内存的，会一直 `Ready`。
     fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
@@ -1101,13 +1196,13 @@ mod tests_ {
     #[test]
     fn header_accessors_map_values_() {
         let mut headers = Headers::new_in(Global);
-        headers.set_num(StdHeaderKey::Body_Size, 12);
-        headers.set_num(StdHeaderKey::Body_Type, 1u16);
+        headers.set_num(StdHeaderKey::Body_Size, std_val_(12));
+        headers.set_num(StdHeaderKey::Body_Type, std_val_(1u16));
 
         assert_eq!(headers.body_size(), Option::Some(12usize));
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Body_Type),
-            Option::Some(&HeaderVal::from_u16(1u16))
+            Option::Some(&num_val_(1u16))
         );
         assert!(!headers.is_chunked());
     }
@@ -1127,13 +1222,13 @@ mod tests_ {
         let mut chunked = Headers::new_in(Global);
         chunked.set_num(
             StdHeaderKey::Body_Transfer,
-            StdHeaderVal::Body_Transfer_Chunked.into_inner(),
+            StdHeaderVal::Body_Transfer_Chunked,
         );
         assert!(chunked.is_chunked());
         assert_eq!(chunked.body_size(), Option::None);
 
         let mut both = chunked.realloc_in(Global);
-        both.set_num(StdHeaderKey::Body_Size, 8);
+        both.set_num(StdHeaderKey::Body_Size, std_val_(8));
         assert!(both.is_chunked());
         assert_eq!(both.body_size(), Option::Some(8usize));
     }
@@ -1142,28 +1237,25 @@ mod tests_ {
     /// Test that custom numeric keys coexist with standard keys and removal returns the old
     /// values.
     ///
-    /// - 手段：用 `StdHeaderKey::new(0x01)` 写一条自定义头，再删除它。
+    /// - 手段：用 `std_key_(0x01)` 写一条自定义头，再删除它。
     /// - 判断：`try_get_val` 读得到，删除返回只含原值的一项序列，表随之为空。
     ///
-    /// - Means: write a custom header under `StdHeaderKey::new(0x01)` and remove it.
+    /// - Means: write a custom header under `std_key_(0x01)` and remove it.
     /// - Verdict: the lookup finds it, removal hands back a one-item sequence with the old
     ///   value, and the map is empty afterwards.
     #[test]
     fn custom_numeric_key_roundtrips_() {
-        let key = StdHeaderKey::new(0x01);
+        let key = std_key_(0x01);
         let mut headers = Headers::new_in(Global);
-        headers.set_num(key, 0x1234u16);
+        headers.set_num(key, std_val_(0x1234u16));
 
-        assert_eq!(
-            headers.try_get_val(key),
-            Option::Some(&HeaderVal::from_u16(0x1234u16))
-        );
+        assert_eq!(headers.try_get_val(key), Option::Some(&num_val_(0x1234u16)));
         let removed: Vec<HeaderVal<Global>> = headers
             .remove(key)
             .expect("自定义头应当存在")
             .into_iter()
             .collect();
-        assert_eq!(removed, alloc::vec![HeaderVal::from_u16(0x1234u16)]);
+        assert_eq!(removed, alloc::vec![num_val_(0x1234u16)]);
         assert!(headers.is_empty());
     }
 
@@ -1182,12 +1274,9 @@ mod tests_ {
     fn string_key_roundtrips_() {
         let key = HeaderKey::from_text("x-custom", Global);
         let mut headers = Headers::new_in(Global);
-        headers.set(key.clone(), HeaderVal::from_u16(7u16));
+        headers.set(key.clone(), num_val_(7u16));
 
-        assert_eq!(
-            headers.try_get(&key),
-            Option::Some(&HeaderVal::from_u16(7u16))
-        );
+        assert_eq!(headers.try_get(&key), Option::Some(&num_val_(7u16)));
         assert_eq!(headers.len(), 1usize);
         assert_eq!(headers.iter().count(), 1usize);
         assert_eq!(headers.iter_std().count(), 0usize);
@@ -1196,7 +1285,7 @@ mod tests_ {
             .expect("字符串键应当存在")
             .into_iter()
             .collect();
-        assert_eq!(removed, alloc::vec![HeaderVal::from_u16(7u16)]);
+        assert_eq!(removed, alloc::vec![num_val_(7u16)]);
         assert!(headers.is_empty());
     }
 
@@ -1212,7 +1301,7 @@ mod tests_ {
     fn text_header_val_roundtrips_() {
         let val: HeaderVal<Global> = HeaderVal::from_text("text/plain", Global);
         assert_eq!(val.as_text(), Option::Some("text/plain"));
-        assert_eq!(HeaderVal::<Global>::from_u16(7u16).as_text(), Option::None);
+        assert_eq!(num_val_(7u16).as_text(), Option::None);
         assert_eq!(
             HeaderVal::from_bytes(0x1234u32, b"v", Global).as_text(),
             Option::None
@@ -1233,7 +1322,7 @@ mod tests_ {
     #[test]
     fn headers_realloc_in_copies_entries_() {
         let mut source = Headers::new_in(Global);
-        source.set_num(StdHeaderKey::Body_Size, 12u16);
+        source.set_num(StdHeaderKey::Body_Size, std_val_(12u16));
         source.set(
             HeaderKey::from_text("x-custom", Global),
             HeaderVal::from_bytes(0x1234, b"payload", Global),
@@ -1288,7 +1377,7 @@ mod tests_ {
     #[test]
     fn tr_headers_answers_lookups_and_entries_() {
         let mut headers = Headers::new_in(Global);
-        headers.set_num(StdHeaderKey::Body_Type, 1u16);
+        headers.set_num(StdHeaderKey::Body_Type, std_val_(1u16));
         headers.set(
             HeaderKey::from(StdHeaderKey::Cookie),
             HeaderVal::from_bytes(0xabc, b"v", Global),
@@ -1296,7 +1385,7 @@ mod tests_ {
 
         assert_eq!(
             headers.try_get_header(HeaderKeyRef::from(StdHeaderKey::Body_Type)),
-            Option::Some(&HeaderVal::from_u16(1u16))
+            Option::Some(&num_val_(1u16))
         );
 
         let all: Vec<&HeaderVal<Global>> = headers.iter().map(|(_, val)| val).collect();
@@ -1307,9 +1396,9 @@ mod tests_ {
         for (borrowed_key, _) in headers.iter() {
             assert!(matches!(
                 borrowed_key.as_u16_or_str(),
-                U16OrStr::U16(code)
-                    if *code == u16::from(StdHeaderKey::Body_Type)
-                        || *code == u16::from(StdHeaderKey::Cookie)
+                U16OrStr::U16(key)
+                    if *key == StdHeaderKey::Body_Type
+                        || *key == StdHeaderKey::Cookie
             ));
         }
     }
@@ -1329,36 +1418,33 @@ mod tests_ {
     #[test]
     fn duplicate_key_keeps_values_in_order_() {
         let mut headers = Headers::new_in(Global);
-        headers.add_num(StdHeaderKey::Cookie, 1u16);
-        headers.add_num(StdHeaderKey::Cookie, 2u16);
+        headers.add_num(StdHeaderKey::Cookie, std_val_(1u16));
+        headers.add_num(StdHeaderKey::Cookie, std_val_(2u16));
 
         assert_eq!(headers.len(), 2usize);
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Cookie),
-            Option::Some(&HeaderVal::from_u16(1u16))
+            Option::Some(&num_val_(1u16))
         );
         let values: Vec<&HeaderVal<Global>> = headers
             .try_get_vals(StdHeaderKey::Cookie)
             .expect("重复键应当存在")
             .collect();
-        assert_eq!(
-            values,
-            alloc::vec![&HeaderVal::from_u16(1u16), &HeaderVal::from_u16(2u16)]
-        );
+        assert_eq!(values, alloc::vec![&num_val_(1u16), &num_val_(2u16)]);
         let pairs: Vec<u16> = headers
             .iter()
             .filter_map(|(key, val)| match key.as_u16_or_str() {
-                U16OrStr::U16(code) if *code == u16::from(StdHeaderKey::Cookie) => val.as_num(),
+                U16OrStr::U16(key) if *key == StdHeaderKey::Cookie => val.as_num(),
                 _ => Option::None,
             })
             .collect();
         assert_eq!(pairs, alloc::vec![1u16, 2u16]);
 
-        headers.set_num(StdHeaderKey::Cookie, 3u16);
+        headers.set_num(StdHeaderKey::Cookie, std_val_(3u16));
         assert_eq!(headers.len(), 1usize);
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Cookie),
-            Option::Some(&HeaderVal::from_u16(3u16))
+            Option::Some(&num_val_(3u16))
         );
     }
 
@@ -1379,25 +1465,22 @@ mod tests_ {
         let accept = HeaderKeyRef::from(StdHeaderKey::Accept);
 
         let mut headers = Headers::new_in(Global);
-        headers.add_header(accept, HeaderValueRef::from(1u16));
+        headers.add_header(accept, HeaderValueRef::from(std_val_(1u16)));
         assert_eq!(headers.len(), 1usize);
 
-        headers.add_header(accept, HeaderValueRef::from(2u16));
+        headers.add_header(accept, HeaderValueRef::from(std_val_(2u16)));
         assert_eq!(headers.len(), 2usize);
         assert_eq!(
             headers.try_get_val(StdHeaderKey::Accept),
-            Option::Some(&HeaderVal::from_u16(1u16))
+            Option::Some(&num_val_(1u16))
         );
 
         let old: Vec<HeaderVal<Global>> = headers
-            .set_header(accept, HeaderValueRef::from(3u16))
+            .set_header(accept, HeaderValueRef::from(std_val_(3u16)))
             .expect("已有值应当被替换")
             .into_iter()
             .collect();
-        assert_eq!(
-            old,
-            alloc::vec![HeaderVal::from_u16(1u16), HeaderVal::from_u16(2u16)]
-        );
+        assert_eq!(old, alloc::vec![num_val_(1u16), num_val_(2u16)]);
         assert_eq!(headers.len(), 1usize);
 
         let removed: Vec<HeaderVal<Global>> = headers
@@ -1405,7 +1488,7 @@ mod tests_ {
             .expect("已有值应当被删除")
             .into_iter()
             .collect();
-        assert_eq!(removed, alloc::vec![HeaderVal::from_u16(3u16)]);
+        assert_eq!(removed, alloc::vec![num_val_(3u16)]);
         assert!(headers.is_empty());
         assert_eq!(headers.remove_header(accept), Option::None);
     }
@@ -1424,7 +1507,13 @@ mod tests_ {
     fn semantic_header_inputs_cover_custom_keys_() {
         let mut headers = Headers::new_in(Global);
         let key = HeaderKeyRef::from("x-semantic");
-        headers.add_header(key, HeaderValueRef::Obj { type_id: 0xabc, data: b"v" });
+        headers.add_header(
+            key,
+            HeaderValueRef::Obj {
+                type_id: 0xabc,
+                data: b"v",
+            },
+        );
         headers.add_header(key, HeaderValueRef::Text("hello"));
 
         let values: Vec<&HeaderVal<Global>> = headers
@@ -1450,8 +1539,8 @@ mod tests_ {
     #[test]
     fn duplicate_values_survive_realloc_() {
         let mut source = Headers::new_in(Global);
-        source.add_num(StdHeaderKey::Cookie, 4u16);
-        source.add_num(StdHeaderKey::Cookie, 5u16);
+        source.add_num(StdHeaderKey::Cookie, std_val_(4u16));
+        source.add_num(StdHeaderKey::Cookie, std_val_(5u16));
 
         let other = Global;
         let copied: Headers<&Global> = source.realloc_in(&other);
@@ -1479,8 +1568,8 @@ mod tests_ {
     #[test]
     fn duplicate_key_roundtrips_over_wire_() {
         let mut headers = Headers::new_in(Global);
-        headers.add_num(StdHeaderKey::Body_Size, 1u16);
-        headers.add_num(StdHeaderKey::Body_Size, 2u16);
+        headers.add_num(StdHeaderKey::Body_Size, std_val_(1u16));
+        headers.add_num(StdHeaderKey::Body_Size, std_val_(2u16));
         assert_eq!(
             encode_headers_(&headers),
             alloc::vec![0x82, 0xcc, 0xa1, 0x01, 0xcc, 0xa1, 0x02]
@@ -1491,7 +1580,7 @@ mod tests_ {
         assert_eq!(decoded.len(), 2usize);
         assert_eq!(
             decoded.try_get_val(StdHeaderKey::Body_Size),
-            Option::Some(&HeaderVal::from_u16(1u16))
+            Option::Some(&num_val_(1u16))
         );
         let values: Vec<u16> = decoded
             .try_get_vals(StdHeaderKey::Body_Size)
@@ -1546,7 +1635,10 @@ mod tests_ {
         ];
         for (key, expected) in numeric_cases {
             let mut headers = Headers::<Global>::new_in(Global);
-            headers.set(U16OrStr::U16(key), HeaderVal::from_u16(7u16));
+            headers.set(
+                U16OrStr::try_from(key).expect("测试键必须已登记"),
+                num_val_(7u16),
+            );
             assert_eq!(
                 encode_headers_(&headers),
                 expected,
@@ -1567,7 +1659,7 @@ mod tests_ {
         ];
         for (text, expected) in text_cases {
             let mut headers = Headers::<Global>::new_in(Global);
-            headers.set(U16OrStr::from_text(text, Global), HeaderVal::from_u16(7u16));
+            headers.set(U16OrStr::from_text(text, Global), num_val_(7u16));
             assert_eq!(
                 encode_headers_(&headers),
                 expected,
@@ -1606,19 +1698,22 @@ mod tests_ {
     fn u16_or_str_key_decodes_without_tag_() {
         for (key, bytes) in [
             (
-                U16OrStr::<abs_str::str_alloc::String<Global>>::U16(0x05u16),
+                U16OrStr::<String<Global>>::try_from(0x05u16).expect("0x05 已登记"),
                 &[0x81u8, 0x05, 0x07][..],
             ),
-            (U16OrStr::U16(0xA1u16), &[0x81, 0xcc, 0xA1, 0x07][..]),
             (
-                U16OrStr::U16(0x1234u16),
+                U16OrStr::try_from(0xA1u16).expect("测试键必须已登记"),
+                &[0x81, 0xcc, 0xA1, 0x07][..],
+            ),
+            (
+                U16OrStr::try_from(0x1234u16).expect("测试键必须已登记"),
                 &[0x81, 0xcd, 0x12, 0x34, 0x07][..],
             ),
         ] {
             let decoded = decode_headers_(bytes).expect("数字键头表");
             let (decoded_key, decoded_val) = decoded.iter().next().expect("应有一个头");
             assert_eq!(decoded_key, &key, "数字键应解回 U16 形态");
-            assert_eq!(decoded_val, &HeaderVal::from_u16(7u16));
+            assert_eq!(decoded_val, &num_val_(7u16));
         }
 
         for (text, bytes) in [
@@ -1637,7 +1732,7 @@ mod tests_ {
                 &U16OrStr::from_text(text, Global),
                 "字符串键应解回 Str 形态"
             );
-            assert_eq!(decoded_val, &HeaderVal::from_u16(7u16));
+            assert_eq!(decoded_val, &num_val_(7u16));
         }
     }
 
@@ -1679,5 +1774,267 @@ mod tests_ {
             NonCancellableToken::new(),
         ));
         assert!(matches!(result, Result::Err(MessagingError::Decode(_))));
+    }
+
+    /// 验证语义头键 / 头值在整张头表的线上往返中保持 `StdHeaderKey` / `StdHeaderVal` 形态。
+    /// Verify semantic header keys/values keep their `StdHeaderKey` / `StdHeaderVal` forms
+    /// across a full header-map wire round-trip.
+    ///
+    /// - 目标 / Goal：`U16OrStr::U16(StdHeaderKey)` 与 `HeaderVal::Num(StdHeaderVal)`
+    ///   经 `write_headers_async_` / `read_headers_async_` 后仍是同一语义值；全部标准键与
+    ///   标准值都能由 `u16` 往返还原。 / `U16OrStr::U16(StdHeaderKey)` and
+    ///   `HeaderVal::Num(StdHeaderVal)` keep their semantic values across the header-map
+    ///   wire round-trip; every standard key/value round-trips through `u16`.
+    /// - 手段 / Method：把所有标准键常量写入头表（值统一用已登记的标准值 `0x01`），再把
+    ///   所有标准值常量逐个挂到标准键上；编码后解码并逐个断言。 / Write every standard
+    ///   key constant (value = registered `0x01`) plus every standard value constant under
+    ///   distinct standard keys, encode, decode, then assert each.
+    /// - 判定 / Criteria：所有标准键解码后仍是同一 `StdHeaderKey` 且值保持 `0x01`；所有
+    ///   标准头值解码后 `as_std_header_val()` 等于原常量，`as_num()` 与原 `u16` 一致。 /
+    ///   Every standard key decodes to the same `StdHeaderKey` with value `0x01`; every
+    ///   standard value satisfies `as_std_header_val() == Some(constant)` and `as_num()`
+    ///   equals its `u16`.
+    #[test]
+    fn typed_std_header_wire_roundtrip_() {
+        let standard_keys = [
+            StdHeaderKey::Reserved,
+            StdHeaderKey::Body_Size,
+            StdHeaderKey::Body_Type,
+            StdHeaderKey::Data_Type_Id,
+            StdHeaderKey::Created_At,
+            StdHeaderKey::Body_Transfer,
+            StdHeaderKey::User_Agent,
+            StdHeaderKey::Accept,
+            StdHeaderKey::Authorization,
+            StdHeaderKey::Cookie,
+            StdHeaderKey::Forwarded,
+            StdHeaderKey::Server,
+            StdHeaderKey::Location,
+            StdHeaderKey::Last_Modified,
+            StdHeaderKey::Set_Cookie,
+            StdHeaderKey::ETag,
+            StdHeaderKey::Cache_Ctrl,
+            StdHeaderKey::Expires,
+            StdHeaderKey::Auth_Challenge,
+        ];
+        let standard_values = [
+            StdHeaderVal::Mime_Body_Type_MsgPack,
+            StdHeaderVal::Mime_Body_Type_Json,
+            StdHeaderVal::User_Cookie_Client,
+            StdHeaderVal::User_Proxy_Client,
+            StdHeaderVal::Body_Transfer_Chunked,
+        ];
+        let mut keys = Headers::<Global>::new_in(Global);
+        for &key in &standard_keys {
+            keys.set(U16OrStr::<String<Global>>::U16(key), num_val_(0x01u16));
+        }
+        let decoded_keys = decode_headers_(&encode_headers_(&keys)).expect("标准键头表应可解码");
+        assert!(
+            decoded_keys
+                .iter()
+                .all(|(key, _)| matches!(key, U16OrStr::U16(_)))
+        );
+        for &key in &standard_keys {
+            let value = decoded_keys.try_get_val(key).expect("标准键应存在");
+            assert_eq!(value.as_num(), Option::Some(0x01u16));
+            assert_eq!(value.as_std_header_val(), Option::Some(std_val_(0x01u16)));
+        }
+
+        let value_keys = [
+            StdHeaderKey::Cookie,
+            StdHeaderKey::Accept,
+            StdHeaderKey::Authorization,
+            StdHeaderKey::User_Agent,
+            StdHeaderKey::Server,
+        ];
+        let mut values = Headers::<Global>::new_in(Global);
+        for (&key, &value) in value_keys.iter().zip(standard_values.iter()) {
+            values.set_num(key, value);
+        }
+        let decoded_values =
+            decode_headers_(&encode_headers_(&values)).expect("标准值头表应可解码");
+        for (&key, &value) in value_keys.iter().zip(standard_values.iter()) {
+            let found = decoded_values.try_get_val(key).expect("标准值条目应存在");
+            assert_eq!(found.as_std_header_val(), Option::Some(value));
+            assert_eq!(found.as_num(), Option::Some(value.into_inner()));
+        }
+    }
+
+    /// 验证已登记的自定义数字键与数字头值能经线上往返还原。
+    /// Verify registered custom numeric keys and numeric header values round-trip over the
+    /// wire.
+    ///
+    /// - 目标 / Goal：`0x01` / `0x05` / `0x9E` / `0x1234` 这些已登记自定义键，以及
+    ///   `0x00` / `0x03` / `0x04` / `0x05` / `0x07` / `0x08` / `0x09` / `0x0C` / `0x0E` /
+    ///   `0x03E7` / `0x1234` 这些已登记数字头值，经 `U16OrStr::try_from` /
+    ///   `HeaderVal::try_from` 构造并编码、解码后仍是同一 `u16`。 / Registered custom
+    ///   keys (`0x01`, `0x05`, `0x9E`, `0x1234`) and numeric values (`0x00`, `0x03`,
+    ///   `0x04`, `0x05`, `0x07`, `0x08`, `0x09`, `0x0C`, `0x0E`, `0x03E7`, `0x1234`) built
+    ///   through
+    ///   `U16OrStr::try_from` / `HeaderVal::try_from` round-trip to the same `u16`.
+    /// - 手段 / Method：逐组写入单 entry 头表，`encode_headers_` 后 `decode_headers_`，
+    ///   比较键和值的原始 `u16`。 / Write one entry per pair, encode and decode, then
+    ///   compare the raw `u16` key and value.
+    /// - 判定 / Criteria：键为 `U16OrStr::U16` 且 `into_inner()` 等于输入；值为
+    ///   `HeaderVal::Num` 且 `as_num()` 等于输入。 / The key is a semantic `U16` equal to
+    ///   the input, and the value's `as_num()` equals the input.
+    #[test]
+    fn registered_custom_numeric_headers_roundtrip_() {
+        for key in [0x01u16, 0x05, 0x9E, 0x1234] {
+            for value in [
+                0x00u16, 0x03, 0x04, 0x05, 0x07, 0x08, 0x09, 0x0C, 0x0E, 0x03E7, 0x1234,
+            ] {
+                let mut headers = Headers::<Global>::new_in(Global);
+                headers.set(
+                    U16OrStr::<String<Global>>::try_from(key).expect("测试键必须已登记"),
+                    HeaderVal::try_from(value).expect("测试头值必须已登记"),
+                );
+                let decoded =
+                    decode_headers_(&encode_headers_(&headers)).expect("已登记头应可解码");
+                let (decoded_key, decoded_val) = decoded.iter().next().expect("应有一个头");
+                assert!(
+                    matches!(decoded_key, U16OrStr::U16(found) if found.into_inner() == key),
+                    "键 {key:#06x} 应解回同一数字键"
+                );
+                assert_eq!(decoded_val.as_num(), Option::Some(value));
+            }
+        }
+    }
+
+    /// 验证未登记的数字头键与数字头值在解码时被拒绝。
+    /// Verify that unregistered numeric header keys and values are rejected while decoding.
+    ///
+    /// - 目标 / Goal：严格白名单只接受 `abs_mptp` 登记的值；线上出现未登记编码时，
+    ///   `read_headers_async_` 报 [`MessagingError::Decode`]，且错误来自
+    ///   `StdHeaderKey::try_from`（键）或 `TryFromInto<u16>` 适配器（值），不是
+    ///   `mptp_wire` 自己另写校验。 / The strict allowlist accepts only codes registered
+    ///   in `abs_mptp`; an unregistered code on the wire makes `read_headers_async_` return
+    ///   [`MessagingError::Decode`], produced by `StdHeaderKey::try_from` (key) or the
+    ///   `TryFromInto<u16>` adapter (value), not by logic re-implemented in `mptp_wire`.
+    /// - 手段 / Method：构造手写头表字节：键 `0x42`（未登记数字键）与 `Body_Size` 键 +
+    ///   值 `0x06`（未登记数字头值），分别解码并检查错误文本。 / Hand-write header-map
+    ///   bytes with key `0x42` (unregistered) and with `Body_Size` plus value `0x06`
+    ///   (unregistered), decode both, and inspect the error text.
+    /// - 判定 / Criteria：两者都是 `MessagingError::Decode`；键错误的 `Display` 含
+    ///   `StdHeaderKey`，值错误的 `Display` 含 `TryFromInto`。 / Both are
+    ///   `MessagingError::Decode`; the key error's `Display` contains `StdHeaderKey` and
+    ///   the value error's contains `TryFromInto`.
+    #[test]
+    fn unregistered_header_codes_are_rejected_() {
+        let invalid_key = [0x81u8, 0x42, 0x01];
+        let mut src = SliceBuffRead::new(&invalid_key[..]);
+        let err = block_on_(super::read_headers_async_(
+            &mut src,
+            &Global,
+            NonCancellableToken::new(),
+        ))
+        .expect_err("未登记数字键应被拒绝");
+        assert!(
+            matches!(err, MessagingError::Decode(_)),
+            "实际错误：{err:?}"
+        );
+        assert!(
+            alloc::format!("{err}").contains("StdHeaderKey"),
+            "实际错误：{err}"
+        );
+
+        let invalid_value = [0x81u8, 0xcc, 0xA1, 0x06];
+        let mut src = SliceBuffRead::new(&invalid_value[..]);
+        let err = block_on_(super::read_headers_async_(
+            &mut src,
+            &Global,
+            NonCancellableToken::new(),
+        ))
+        .expect_err("未登记数字头值应被拒绝");
+        assert!(
+            matches!(err, MessagingError::Decode(_)),
+            "实际错误：{err:?}"
+        );
+        assert!(
+            alloc::format!("{err}").contains("TryFromInto"),
+            "实际错误：{err}"
+        );
+    }
+
+    /// 测试用派生结构：字段直接是 `StdHeaderKey` / `StdHeaderVal`，只靠 denco 的
+    /// `TryFromInto<u16>` 适配器调用 `abs_mptp` 的 `TryFrom` / `Into` 转换。
+    /// Test-only derived struct: fields are directly `StdHeaderKey` / `StdHeaderVal`;
+    /// denco's `TryFromInto<u16>` adapter calls `abs_mptp`'s `TryFrom` / `Into` conversions.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct StdHeaderFields(
+        #[denco(as = TryFromInto<u16>)] StdHeaderKey,
+        #[denco(as = TryFromInto<u16>)] StdHeaderVal,
+    );
+
+    /// 验证派生字段经 denco 的 `TryFromInto<u16>` 适配器调用 `abs_mptp` 的转换实现。
+    /// Verify derived fields call `abs_mptp`'s conversion impls through denco's
+    /// `TryFromInto<u16>` adapter.
+    ///
+    /// - 目标 / Goal：`abs_mptp` 不依赖 denco，`mptp_wire` 也不做本地包装；派生结构体的
+    ///   字段直接写 `StdHeaderKey` / `StdHeaderVal`，合法值往返，非法值由 denco 经
+    ///   `TryFromInto` 调用 `TryFrom<u16>` 后报 `ValidationFailed("TryFromInto")`。 /
+    ///   `abs_mptp` does not depend on denco and `mptp_wire` adds no local wrapper; derived
+    ///   fields are directly `StdHeaderKey` / `StdHeaderVal`, valid values round-trip, and
+    ///   invalid values are rejected by denco after `TryFromInto` calls `TryFrom<u16>`.
+    /// - 手段 / Method：用 `io_::encode_value_async_` 编码 `StdHeaderFields(Body_Size,
+    ///   Body_Transfer_Chunked)` 再解码；随后对未登记键 `0x42` 与未登记值 `0x06` 的手写
+    ///   字节解码并检查错误文本。 / Encode and decode `StdHeaderFields(Body_Size,
+    ///   Body_Transfer_Chunked)` through `io_::encode_value_async_`; then decode
+    ///   hand-written bytes with unregistered key `0x42` and value `0x06` and inspect the
+    ///   error text.
+    /// - 判定 / Criteria：合法值编码为 `[0x92, 0xcc, 0xA1, 0x20]` 并原样解回；非法输入
+    ///   报 `MessagingError::Decode` 且文本含 `TryFromInto`。 / The valid value encodes to
+    ///   `[0x92, 0xcc, 0xA1, 0x20]` and decodes back unchanged; invalid inputs yield
+    ///   `MessagingError::Decode` whose text contains `TryFromInto`.
+    #[test]
+    fn derived_std_header_fields_use_abs_mptp_try_from_() {
+        let value = StdHeaderFields(StdHeaderKey::Body_Size, StdHeaderVal::Body_Transfer_Chunked);
+        let mut storage = [0u8; 64usize];
+        let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
+        let written = block_on_(io_::encode_value_async_(
+            &mut sink,
+            &value,
+            NonCancellableToken::new(),
+        ))
+        .expect("派生字段编码应当成功");
+        let left = sink.producer_state().expect("切片设备恒有状态").0;
+        assert_eq!(storage.len() - left, written);
+        let bytes = &storage[..written];
+        assert_eq!(bytes, &[0x92u8, 0xcc, 0xA1, 0x20]);
+
+        let parser = <StdHeaderFields as TrDecode>::decoder_with_ctx(DecodeCtx::value(
+            io_::format_config_().message,
+            Global,
+        ));
+        let mut src = SliceBuffRead::new(bytes);
+        let decoded: StdHeaderFields = block_on_(io_::decode_value_async_(
+            &mut src,
+            parser,
+            NonCancellableToken::new(),
+        ))
+        .expect("合法语义值应能解码");
+        assert_eq!(decoded, value);
+
+        for bad in [&[0x92u8, 0x42, 0x20][..], &[0x92, 0xcc, 0xA1, 0x06][..]] {
+            let parser = <StdHeaderFields as TrDecode>::decoder_with_ctx(DecodeCtx::value(
+                io_::format_config_().message,
+                Global,
+            ));
+            let mut src = SliceBuffRead::new(bad);
+            let err = block_on_(io_::decode_value_async_(
+                &mut src,
+                parser,
+                NonCancellableToken::new(),
+            ))
+            .expect_err("未登记语义值应被拒绝");
+            assert!(
+                matches!(err, MessagingError::Decode(_)),
+                "实际错误：{err:?}"
+            );
+            assert!(
+                alloc::format!("{err}").contains("TryFromInto"),
+                "实际错误：{err}"
+            );
+        }
     }
 }

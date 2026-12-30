@@ -65,7 +65,7 @@ pub use crate::{
         abs_mm::CoreAlloc,
         abs_mptp::spec::Status,
         abs_smux::conn::TrConnection,
-        denco_macro::{Decode, Encode},
+        denco_derive::{Decode, Encode},
         gen_mcf2::gen_may_cancel_future,
         mm_ptr::Shared,
         mptp_smux::{

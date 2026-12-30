@@ -14,6 +14,8 @@
 #![feature(impl_trait_in_assoc_type)]
 #![feature(allocator_ext)]
 #![recursion_limit = "256"]
+// 测试显式 `impl Future` 返回形状（非 async fn）的中间件实现，覆盖作者 trait 的普通函数形态。
+#![allow(clippy::manual_async_fn)]
 
 extern crate alloc;
 
@@ -26,7 +28,7 @@ use rpc_core_v1::{
     serving::TrReplyError,
     x_deps::{
         abs_mptp::spec::Status,
-        denco_macro::{Decode, Encode, TrHasTypeId},
+        denco_derive::{Decode, Encode, TrHasTypeId},
     },
 };
 use rpc_svc_macro::rpc;

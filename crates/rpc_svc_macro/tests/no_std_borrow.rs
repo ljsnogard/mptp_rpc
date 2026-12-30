@@ -20,7 +20,7 @@ use alloc::string::String;
 use abs_cancel::TrMayCancel;
 use rpc_core_v1::{
     messaging::RpcResult,
-    x_deps::denco_macro::{Decode, Encode, TrHasTypeId},
+    x_deps::denco_derive::{Decode, Encode, TrHasTypeId},
 };
 use rpc_svc_macro::rpc;
 

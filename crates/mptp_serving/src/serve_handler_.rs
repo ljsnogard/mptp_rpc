@@ -37,7 +37,7 @@
 use core::alloc::AllocatorClone;
 
 use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::spec::{Status, access_method::AccessMethod};
+use abs_mptp::spec::{Status, StdHeaderKey, access_method::AccessMethod};
 use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 use mptp_smux::{
@@ -194,11 +194,19 @@ where
         'f: 'x,
     {
         let allowed = ctx.route_allowed_methods();
+        let Result::Ok(allow_key) = StdHeaderKey::try_from(K_TMP_ALLOW_HEADER_KEY) else {
+            // 0x9E 必须留在 `abs_mptp` 白名单里；万一被移除，按方法不允许上报而不是
+            // 静默丢掉 `Allow` 头。
+            return Result::Err(ServeError::NotAllowed {
+                method: ctx.method(),
+                allow: allowed,
+            });
+        };
         let alloc = ctx.session().allocator();
         let allow_text = allowed.to_allow_value();
         let mut prefix = ResponsePrefix::new(Status::MethodNotAllowed);
         prefix.headers_mut(alloc.clone()).set(
-            HeaderKey::from_num(K_TMP_ALLOW_HEADER_KEY),
+            HeaderKey::from(allow_key),
             HeaderVal::from_text(allow_text.as_str(), alloc),
         );
         let cancel = ctx.cancel();
