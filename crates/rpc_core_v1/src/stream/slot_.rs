@@ -391,8 +391,7 @@ where
 
     type Err = StreamError;
 
-    type NextAsync<'x>
-        = StreamFuture<'x, Slot<'f, T, W>>
+    type NextAsync<'x> = StreamFuture<'x, Slot<'f, T, W>>
     where
         Self: 'x;
 

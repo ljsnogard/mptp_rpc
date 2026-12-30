@@ -36,7 +36,7 @@ mod request_;
 
 pub use body_::{
     BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody, Suffix,
-    TrRequestBodySend, TrRequestSuffixSend,
+    TrSendRequestBody, TrSendRequestSuffix,
 };
 pub use request_::{RequestBuilder, Response, TrMptpClientBumpExt};
 

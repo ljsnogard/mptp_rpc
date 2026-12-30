@@ -40,8 +40,8 @@ use mptp_wire::{HeaderKey, HeaderVal, RequestPrefix};
 
 use crate::{
     body_::{
-        BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody, TrRequestBodySend, TrRequestSuffixSend,
-        bytes_body_, chunked_body_, sized_body_, suffix_,
+        self, BytesBody, ChunkedBody, NilBody, NoSuffix, SizedBody,
+        TrSendRequestBody, TrSendRequestSuffix,
     },
     x_deps::{abs_buff, abs_cancel, abs_mptp, gen_mcf2, mptp_wire}
 };
@@ -179,7 +179,7 @@ where
             client_: self.client_,
             bump_: self.bump_,
             prefix_,
-            body_: bytes_body_(bytes),
+            body_: body_::bytes_body_(bytes),
             suffix_: self.suffix_,
         }
     }
@@ -200,7 +200,7 @@ where
             client_: self.client_,
             bump_: self.bump_,
             prefix_,
-            body_: sized_body_(src, size),
+            body_: body_::sized_body_(src, size),
             suffix_: self.suffix_,
         }
     }
@@ -220,7 +220,7 @@ where
             client_: self.client_,
             bump_: self.bump_,
             prefix_,
-            body_: chunked_body_(src),
+            body_: body_::chunked_body_(src),
             suffix_: self.suffix_,
         }
     }
@@ -238,7 +238,7 @@ where
             bump_: self.bump_,
             prefix_: self.prefix_,
             body_: self.body_,
-            suffix_: suffix_(src),
+            suffix_: body_::suffix_(src),
         }
     }
 
@@ -247,8 +247,8 @@ where
     where
         C: 'a,
         B: 'a,
-        Body: TrRequestBodySend<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
-        Suffix: TrRequestSuffixSend<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
+        Body: TrSendRequestBody<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
+        Suffix: TrSendRequestSuffix<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
         C::Roundtrip<'a, RequestPrefix<B>>:
             TrRoundtripSession<'a, C::Config, Err = C::Err> + TrMptpCloseReqSession<'a, C::Config>,
     {
@@ -266,11 +266,11 @@ async fn send_request_async_<'a, C, B, Body, Suffix, K>(
 where
     C: 'a + TrMptpClient,
     B: 'a + TrBumpListAlloc + AllocatorClone + Send + Sync,
-    Body: TrRequestBodySend<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
-    Suffix: TrRequestSuffixSend<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
+    Body: TrSendRequestBody<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
+    Suffix: TrSendRequestSuffix<'a, C::Config, C::Roundtrip<'a, RequestPrefix<B>>> + 'a,
     C::Roundtrip<'a, RequestPrefix<B>>:
         TrRoundtripSession<'a, C::Config, Err = C::Err> + TrMptpCloseReqSession<'a, C::Config>,
-    K: TrCancellationToken + 'a,
+    K: 'a + TrCancellationToken,
 {
     let RequestBuilder {
         client_,
@@ -280,25 +280,25 @@ where
         mut suffix_,
     } = builder;
     let mut session = C::request_roundtrip_async(client_, prefix_)
-        .may_cancel_with(cancel.child_token())
+        .may_cancel_with(cancel.clone_token())
         .await?;
     if session.state() == RoundtripState::SendingBody {
         body_
             .send_body_async(&mut session)
-            .may_cancel_with(cancel.child_token())
+            .may_cancel_with(cancel.clone_token())
             .await?;
     }
     suffix_
         .send_suffix_async(&mut session)
-        .may_cancel_with(cancel.child_token())
+        .may_cancel_with(cancel.clone_token())
         .await?;
     session
         .close_req_async()
-        .may_cancel_with(cancel.child_token())
+        .may_cancel_with(cancel.clone_token())
         .await?;
     let prefix_ = session
         .recv_resp_prefix_async()
-        .may_cancel_with(cancel.child_token())
+        .may_cancel_with(cancel)
         .await?;
     Result::Ok(Response {
         session_: session,

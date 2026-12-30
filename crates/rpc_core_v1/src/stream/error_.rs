@@ -159,8 +159,8 @@ where
     C: TrCancellationToken + 'a,
     CF: Future + 'a,
 {
-    type MayCancelFuture<'f, D>
-        = StreamFuture<'a, T, D, <D::ChildToken as TrCancellationToken>::Cancellation>
+    type MayCancelFuture<'f, D> =
+        StreamFuture<'a, T, D, <D as TrCancellationToken>::Cancellation>
     where
         'f: 'a,
         Self: 'f,

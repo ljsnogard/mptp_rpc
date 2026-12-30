@@ -119,7 +119,7 @@ pub struct Suffix<'a, R> {
 /// {
 /// }
 /// ```
-pub trait TrRequestBodySend<'a, C, S>
+pub trait TrSendRequestBody<'a, C, S>
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -157,7 +157,7 @@ where
 /// {
 /// }
 /// ```
-pub trait TrRequestSuffixSend<'a, C, S>
+pub trait TrSendRequestSuffix<'a, C, S>
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -179,7 +179,7 @@ where
         S::Err: 'f;
 }
 
-impl<'a, C, S> TrRequestBodySend<'a, C, S> for NilBody
+impl<'a, C, S> TrSendRequestBody<'a, C, S> for NilBody
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -199,7 +199,7 @@ where
     }
 }
 
-impl<'b, 'a, C, S> TrRequestBodySend<'a, C, S> for BytesBody<'b>
+impl<'b, 'a, C, S> TrSendRequestBody<'a, C, S> for BytesBody<'b>
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -219,7 +219,7 @@ where
     }
 }
 
-impl<'b, 'a, C, S, R> TrRequestBodySend<'a, C, S> for SizedBody<'b, R>
+impl<'b, 'a, C, S, R> TrSendRequestBody<'a, C, S> for SizedBody<'b, R>
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -241,7 +241,7 @@ where
     }
 }
 
-impl<'b, 'a, C, S, R> TrRequestBodySend<'a, C, S> for ChunkedBody<'b, R>
+impl<'b, 'a, C, S, R> TrSendRequestBody<'a, C, S> for ChunkedBody<'b, R>
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -262,7 +262,7 @@ where
     }
 }
 
-impl<'a, C, S> TrRequestSuffixSend<'a, C, S> for NoSuffix
+impl<'a, C, S> TrSendRequestSuffix<'a, C, S> for NoSuffix
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
@@ -285,7 +285,7 @@ where
     }
 }
 
-impl<'b, 'a, C, S, R> TrRequestSuffixSend<'a, C, S> for Suffix<'b, R>
+impl<'b, 'a, C, S, R> TrSendRequestSuffix<'a, C, S> for Suffix<'b, R>
 where
     C: client_config::TrConfig,
     S: TrRoundtripSession<'a, C>,
